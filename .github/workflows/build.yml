@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   analyze_and_test:
     name: Analyze & Test
@@ -29,8 +32,16 @@ jobs:
     name: Build Android APK
     needs: analyze_and_test
     runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read App Version
+        id: meta
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -57,8 +68,40 @@ jobs:
       - name: Build Android Release APK
         run: flutter build apk --release
 
-      - name: Upload Android APK
+      - name: Rename Release APK
+        run: |
+          mkdir -p release_apk
+          cp build/app/outputs/flutter-apk/app-release.apk "release_apk/Zalo-tools-DNT-Mobile-v${{ steps.meta.outputs.version }}.apk"
+
+      - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Zalo-tools-DNT-Mobile-v1.0.4-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: Zalo-tools-DNT-Mobile-v${{ steps.meta.outputs.version }}-APK
+          path: release_apk/*.apk
+
+  publish_release:
+    name: Publish Direct APK Release
+    needs: build_android
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Zalo-tools-DNT-Mobile-v${{ needs.build_android.outputs.app_version }}-APK
+          path: release_apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build_android.outputs.app_version }}
+          name: Zalo tools - DNT-Mobile v${{ needs.build_android.outputs.app_version }}
+          body: |
+            Bản cài đặt trực tiếp Android APK cho **Zalo tools - DNT-Mobile v${{ needs.build_android.outputs.app_version }}**.
+            Bấm trực tiếp vào file `.apk` bên dưới để tải về và cài đặt trên điện thoại Android.
+          files: release_apk/*.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
