@@ -22,6 +22,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late ReminderAlertMode _defaultReminderMode;
   late int _defaultLeadMinutes;
   late double _ttsSpeechRate;
+  late bool _instantVoiceNotify;
+  late bool _smartVoiceSummary;
+  late bool _urgentRepeatThreeTimes;
+  late int _urgentRepeatInterval;
 
   @override
   void initState() {
@@ -37,6 +41,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _defaultReminderMode = s.defaultReminderMode;
     _defaultLeadMinutes = s.defaultLeadMinutes;
     _ttsSpeechRate = s.ttsSpeechRate;
+    _instantVoiceNotify = s.instantVoiceNotifyEnabled;
+    _smartVoiceSummary = s.smartVoiceSummaryEnabled;
+    _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
+    _urgentRepeatInterval = s.urgentRepeatIntervalMinutes;
   }
 
   @override
@@ -58,6 +66,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       defaultReminderMode: _defaultReminderMode,
       defaultLeadMinutes: _defaultLeadMinutes,
       ttsSpeechRate: _ttsSpeechRate,
+      instantVoiceNotifyEnabled: _instantVoiceNotify,
+      smartVoiceSummaryEnabled: _smartVoiceSummary,
+      urgentRepeatThreeTimes: _urgentRepeatThreeTimes,
+      urgentRepeatIntervalMinutes: _urgentRepeatInterval,
     );
     await widget.controller.updateSettings(updated);
     if (mounted) {
@@ -246,6 +258,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final activeId = c.settings.activeProfile?.id ?? c.settings.activeApiId;
 
     const leadPresets = [0, 5, 10, 15, 30, 60, 1440];
+    const urgentIntervals = [1, 2, 5, 10];
 
     return Scaffold(
       appBar: AppBar(
@@ -427,7 +440,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     _showApiEditorDialog(existing: api),
                               ),
                               IconButton(
-                                icon: const Icon(Icons.delete_outline, size: 18),
+                                icon:
+                                    const Icon(Icons.delete_outline, size: 18),
                                 onPressed: () => c.deleteApiProfile(api.id),
                               ),
                             ],
@@ -453,7 +467,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 16),
 
-          // 3. BÁO THỨC & NHẮC NHỞ TIẾNG VIỆT
+          // 3. BÁO THỨC, GIỌNG NÓI & THÔNG BÁO THÔNG MINH
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -464,13 +478,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     children: [
                       Icon(Icons.alarm_on),
                       SizedBox(width: 8),
-                      Text(
-                        'Báo thức & Nhắc nhở Tiếng Việt mặc định',
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 15),
+                      Expanded(
+                        child: Text(
+                          'Báo thức & Giọng nói Tiếng Việt thông minh',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
                       ),
                     ],
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Thông báo tức thời bằng giọng nói'),
+                    subtitle: const Text(
+                      'Đọc ngay bằng giọng Tiếng Việt khi có tin nhắn/file hữu ích mới từ nhóm theo dõi',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _instantVoiceNotify,
+                    onChanged: (v) => setState(() => _instantVoiceNotify = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                        'Tóm tắt thông minh nội dung mới nhận bằng giọng nói'),
+                    subtitle: const Text(
+                      'AI cô đọng ý chính tự nhiên, dễ nghe thay vì đọc nguyên văn tin nhắn dài',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _smartVoiceSummary,
+                    onChanged: (v) => setState(() => _smartVoiceSummary = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Thông báo 3 lần cho việc gấp'),
+                    subtitle: const Text(
+                      'Tự động nhắc 3 lần liên tiếp kèm chuông báo thức & giọng nói cho việc khẩn/hạn sát',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _urgentRepeatThreeTimes,
+                    onChanged: (v) =>
+                        setState(() => _urgentRepeatThreeTimes = v),
+                  ),
+                  if (_urgentRepeatThreeTimes) ...[
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<int>(
+                      initialValue:
+                          urgentIntervals.contains(_urgentRepeatInterval)
+                              ? _urgentRepeatInterval
+                              : 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Khoảng cách giữa 3 lần nhắc việc gấp',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: urgentIntervals
+                          .map((m) => DropdownMenuItem(
+                                value: m,
+                                child: Text('Cách nhau $m phút (3 lần)'),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _urgentRepeatInterval = v);
+                        }
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 6),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Tự động đặt báo thức từ tin nhắn/file'),
@@ -538,17 +612,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: _ttsSpeechRate.clamp(0.30, 0.75),
                       onChanged: (v) => setState(() => _ttsSpeechRate = v),
                     ),
-                    trailing: OutlinedButton.icon(
-                      onPressed: () async {
-                        await widget.controller.updateSettings(
-                          widget.controller.settings
-                              .copyWith(ttsSpeechRate: _ttsSpeechRate),
-                        );
-                        await widget.controller.speakSampleVietnamese();
-                      },
-                      icon: const Icon(Icons.volume_up, size: 16),
-                      label: const Text('Nghe thử'),
-                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await widget.controller.updateSettings(
+                            widget.controller.settings
+                                .copyWith(ttsSpeechRate: _ttsSpeechRate),
+                          );
+                          await widget.controller.speakSampleVietnamese();
+                        },
+                        icon: const Icon(Icons.volume_up, size: 16),
+                        label: const Text('Nghe thử giọng Việt'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          await widget.controller.updateSettings(
+                            widget.controller.settings.copyWith(
+                              ttsSpeechRate: _ttsSpeechRate,
+                              urgentRepeatIntervalMinutes:
+                                  _urgentRepeatInterval,
+                            ),
+                          );
+                          await widget.controller.testUrgentThreeTimes();
+                        },
+                        icon: const Icon(Icons.notifications_active, size: 16),
+                        label: const Text('Thử nhắc 3 lần'),
+                      ),
+                    ],
                   ),
                 ],
               ),

@@ -12,6 +12,7 @@ class ReminderItem {
   final ReminderAlertMode alertMode;
   final ReminderRepeat repeat;
   final String spokenMessage;
+  final bool isUrgent;
   final bool enabled;
   final bool isAutoExtracted;
   final DateTime createdAt;
@@ -28,6 +29,7 @@ class ReminderItem {
     this.alertMode = ReminderAlertMode.alarmFullScreenVoice,
     this.repeat = ReminderRepeat.once,
     this.spokenMessage = '',
+    this.isUrgent = false,
     this.enabled = true,
     this.isAutoExtracted = false,
     required this.createdAt,
@@ -40,11 +42,13 @@ class ReminderItem {
     if (spokenMessage.trim().isNotEmpty) return spokenMessage.trim();
     final hh = scheduledAt.hour.toString().padLeft(2, '0');
     final mm = scheduledAt.minute.toString().padLeft(2, '0');
-    final leadText = leadMinutes > 0 ? 'Còn $leadMinutes phút nữa đến giờ ' : 'Đến giờ ';
+    final prefix = isUrgent ? 'Thông báo khẩn cấp! ' : '';
+    final leadText =
+        leadMinutes > 0 ? 'Còn $leadMinutes phút nữa đến giờ ' : 'Đến giờ ';
     final groupText = sourceTarget.isNotEmpty && sourceTarget != 'Thủ công'
         ? ', từ nhóm $sourceTarget'
         : '';
-    return '$leadText$title lúc $hh giờ $mm phút$groupText.';
+    return '$prefix$leadText$title lúc $hh giờ $mm phút$groupText.';
   }
 
   ReminderItem copyWith({
@@ -57,6 +61,7 @@ class ReminderItem {
     ReminderAlertMode? alertMode,
     ReminderRepeat? repeat,
     String? spokenMessage,
+    bool? isUrgent,
     bool? enabled,
   }) {
     return ReminderItem(
@@ -71,6 +76,7 @@ class ReminderItem {
       alertMode: alertMode ?? this.alertMode,
       repeat: repeat ?? this.repeat,
       spokenMessage: spokenMessage ?? this.spokenMessage,
+      isUrgent: isUrgent ?? this.isUrgent,
       enabled: enabled ?? this.enabled,
       isAutoExtracted: isAutoExtracted,
       createdAt: createdAt,
@@ -89,6 +95,7 @@ class ReminderItem {
         'alertMode': alertMode.name,
         'repeat': repeat.name,
         'spokenMessage': spokenMessage,
+        'isUrgent': isUrgent,
         'enabled': enabled,
         'isAutoExtracted': isAutoExtracted,
         'createdAt': createdAt.toIso8601String(),
@@ -105,9 +112,10 @@ class ReminderItem {
       (e) => e.name == repStr,
       orElse: () => ReminderRepeat.once,
     );
-    final id = json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}';
+    final id =
+        json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}';
     final notifId = (json['notificationId'] as num?)?.toInt() ??
-        (id.hashCode.abs() % 900000) + 10000;
+        (id.hashCode.abs() % 200000) * 4 + 10000;
     return ReminderItem(
       id: id,
       notificationId: notifId,
@@ -115,16 +123,17 @@ class ReminderItem {
       description: json['description'] as String? ?? '',
       sourceTarget: json['sourceTarget'] as String? ?? 'Zalo',
       sender: json['sender'] as String? ?? '',
-      scheduledAt:
-          DateTime.tryParse(json['scheduledAt'] as String? ?? '') ?? DateTime.now(),
+      scheduledAt: DateTime.tryParse(json['scheduledAt'] as String? ?? '') ??
+          DateTime.now(),
       leadMinutes: (json['leadMinutes'] as num?)?.toInt() ?? 15,
       alertMode: alertMode,
       repeat: repeat,
       spokenMessage: json['spokenMessage'] as String? ?? '',
+      isUrgent: json['isUrgent'] as bool? ?? false,
       enabled: json['enabled'] as bool? ?? true,
       isAutoExtracted: json['isAutoExtracted'] as bool? ?? false,
-      createdAt:
-          DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+          DateTime.now(),
     );
   }
 }

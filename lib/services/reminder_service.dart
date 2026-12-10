@@ -18,9 +18,12 @@ class ReminderService {
 
   bool _initialized = false;
   Timer? _foregroundTimer;
+  final List<Timer> _urgentVoiceTimers = [];
   List<ReminderItem> _trackedReminders = const [];
   final Set<String> _spokenKeys = {};
   double _speechRate = 0.48;
+  bool _urgentRepeatEnabled = true;
+  int _urgentRepeatIntervalMinutes = 2;
 
   static const String _alarmSoundUri = 'content://settings/system/alarm_alert';
 
@@ -94,15 +97,24 @@ class ReminderService {
       final now = DateTime.now();
       for (final item in _trackedReminders) {
         if (!item.enabled || !item.alertMode.usesVoice) continue;
-        final trigger = _nextTriggerForForeground(item, now);
-        if (trigger == null) continue;
-        final diffSec = now.difference(trigger).inSeconds;
-        if (diffSec >= 0 && diffSec <= 45) {
-          final key =
-              '${item.id}_${trigger.year}_${trigger.month}_${trigger.day}_${trigger.hour}_${trigger.minute}';
-          if (_spokenKeys.add(key)) {
-            speakVietnamese(item.effectiveSpokenMessage,
-                speechRate: _speechRate);
+        final baseTrigger = _nextTriggerForForeground(item, now);
+        if (baseTrigger == null) continue;
+
+        final repeatCount =
+            (item.isUrgent && _urgentRepeatEnabled) ? 3 : 1;
+        for (var k = 0; k < repeatCount; k++) {
+          final trigger = baseTrigger
+              .add(Duration(minutes: k * _urgentRepeatIntervalMinutes));
+          final diffSec = now.difference(trigger).inSeconds;
+          if (diffSec >= 0 && diffSec <= 45) {
+            final key =
+                '${item.id}_r${k}_${trigger.year}_${trigger.month}_${trigger.day}_${trigger.hour}_${trigger.minute}';
+            if (_spokenKeys.add(key)) {
+              final suffix =
+                  repeatCount > 1 ? ' (Nhắc khẩn cấp lần ${k + 1} trên 3).' : '';
+              speakVietnamese('${item.effectiveSpokenMessage}$suffix',
+                  speechRate: _speechRate);
+            }
           }
         }
       }
@@ -144,8 +156,18 @@ class ReminderService {
     }
   }
 
-  NotificationDetails _buildNotificationDetails(ReminderItem item) {
-    final mode = item.alertMode;
+  Future<void> stopSpeaking() async {
+    try {
+      await _tts.stop();
+    } catch (_) {}
+  }
+
+  NotificationDetails _buildDetails({
+    required String title,
+    required String body,
+    required String summaryText,
+    required ReminderAlertMode mode,
+  }) {
     final useAlarm = mode.usesAlarmStream;
     final useFullScreen = mode.usesFullScreen;
     final channelId = useFullScreen
@@ -153,11 +175,9 @@ class ReminderService {
         : (useAlarm ? 'zalo_dnt_alarm_sound' : 'zalo_dnt_reminder_normal');
     final channelName = useFullScreen
         ? 'Báo thức toàn màn hình Zalo DNT'
-        : (useAlarm ? 'Chuông nhắc việc Zalo DNT' : 'Thông báo nhắc việc Zalo DNT');
-
-    final bodyText = item.description.isNotEmpty
-        ? '${item.description}\nNguồn: ${item.sourceTarget}'
-        : item.effectiveSpokenMessage;
+        : (useAlarm
+            ? 'Chuông nhắc việc Zalo DNT'
+            : 'Thông báo nhắc việc Zalo DNT');
 
     final androidDetails = AndroidNotificationDetails(
       channelId,
@@ -166,7 +186,8 @@ class ReminderService {
       importance: useAlarm || useFullScreen ? Importance.max : Importance.high,
       priority: useAlarm || useFullScreen ? Priority.max : Priority.high,
       playSound: true,
-      sound: useAlarm ? const UriAndroidNotificationSound(_alarmSoundUri) : null,
+      sound:
+          useAlarm ? const UriAndroidNotificationSound(_alarmSoundUri) : null,
       enableVibration: true,
       vibrationPattern: useAlarm
           ? Int64List.fromList([0, 500, 250, 500, 250, 700])
@@ -175,13 +196,14 @@ class ReminderService {
           ? AudioAttributesUsage.alarm
           : AudioAttributesUsage.notification,
       fullScreenIntent: useFullScreen,
-      category:
-          useAlarm ? AndroidNotificationCategory.alarm : AndroidNotificationCategory.reminder,
+      category: useAlarm
+          ? AndroidNotificationCategory.alarm
+          : AndroidNotificationCategory.reminder,
       autoCancel: true,
       styleInformation: BigTextStyleInformation(
-        bodyText,
-        contentTitle: '🔔 ${item.title}',
-        summaryText: '${item.sourceTarget} • ${mode.shortLabel}',
+        body,
+        contentTitle: title,
+        summaryText: summaryText,
       ),
     );
 
@@ -194,12 +216,170 @@ class ReminderService {
     return NotificationDetails(android: androidDetails, iOS: iosDetails);
   }
 
-  Future<bool> scheduleReminder(
-    ReminderItem item, {
+  NotificationDetails _buildNotificationDetails(ReminderItem item) {
+    final bodyText = item.description.isNotEmpty
+        ? '${item.description}\nNguồn: ${item.sourceTarget}'
+        : item.effectiveSpokenMessage;
+    return _buildDetails(
+      title: item.isUrgent ? '🚨 GẤP: ${item.title}' : '🔔 ${item.title}',
+      body: bodyText,
+      summaryText: '${item.sourceTarget} • ${item.alertMode.shortLabel}',
+      mode: item.alertMode,
+    );
+  }
+
+  /// Thông báo tức thời kèm đọc giọng nói Tiếng Việt ngay lập tức
+  Future<void> notifyInstantVoice({
+    required String title,
+    required String body,
+    required String spokenText,
+    required String sourceTarget,
+    bool speakNow = true,
     double speechRate = 0.48,
   }) async {
     await initialize();
     _speechRate = speechRate.clamp(0.25, 0.85);
+    final notifId = 900000 + (DateTime.now().millisecondsSinceEpoch % 50000);
+    final details = _buildDetails(
+      title: '💬 $title',
+      body: body,
+      summaryText: '$sourceTarget • Thông báo tức thời',
+      mode: ReminderAlertMode.voiceVi,
+    );
+    try {
+      await _plugin.show(
+        notifId,
+        '💬 $title',
+        body,
+        details,
+        payload: spokenText,
+      );
+    } catch (e) {
+      debugPrint('notifyInstantVoice show error: $e');
+    }
+    if (speakNow && spokenText.trim().isNotEmpty) {
+      await speakVietnamese(spokenText, speechRate: _speechRate);
+    }
+  }
+
+  /// Thông báo 3 lần liên tiếp cho việc gấp (Lần 1 ngay lập tức, Lần 2 & 3 cách nhau intervalMinutes)
+  Future<void> notifyUrgentThreeTimes({
+    required String title,
+    required String body,
+    required String spokenText,
+    required String sourceTarget,
+    int intervalMinutes = 2,
+    bool speakVoice = true,
+    double speechRate = 0.48,
+  }) async {
+    await initialize();
+    _speechRate = speechRate.clamp(0.25, 0.85);
+    final safeGap = intervalMinutes.clamp(1, 30);
+    final baseId = 950000 + ((DateTime.now().millisecondsSinceEpoch ~/ 1000) % 10000) * 4;
+    final details = _buildDetails(
+      title: '🚨 VIỆC GẤP: $title',
+      body: body,
+      summaryText: '$sourceTarget • Nhắc khẩn cấp 3 lần',
+      mode: ReminderAlertMode.alarmFullScreenVoice,
+    );
+
+    // Lần 1/3: phát ngay lập tức
+    try {
+      await _plugin.show(
+        baseId,
+        '🚨 VIỆC GẤP (1/3): $title',
+        body,
+        details,
+        payload: spokenText,
+      );
+    } catch (e) {
+      debugPrint('Urgent alert 1/3 failed: $e');
+    }
+    if (speakVoice && spokenText.trim().isNotEmpty) {
+      await speakVietnamese('Thông báo việc gấp lần 1: $spokenText',
+          speechRate: _speechRate);
+    }
+
+    // Lần 2/3 và Lần 3/3: lên lịch hệ thống + hẹn timer đọc giọng nói nếu app đang mở
+    final now = DateTime.now();
+    for (var k = 1; k <= 2; k++) {
+      final fireAt = now.add(Duration(minutes: k * safeGap));
+      final attemptTitle = '🚨 VIỆC GẤP (${k + 1}/3): $title';
+      final attemptSpoken = 'Nhắc lại việc gấp lần ${k + 1}: $spokenText';
+      await _zonedScheduleSafe(
+        id: baseId + k,
+        title: attemptTitle,
+        body: body,
+        when: fireAt,
+        details: details,
+        payload: attemptSpoken,
+      );
+
+      if (speakVoice && spokenText.trim().isNotEmpty) {
+        final timer = Timer(Duration(minutes: k * safeGap), () {
+          speakVietnamese(attemptSpoken, speechRate: _speechRate);
+        });
+        _urgentVoiceTimers.add(timer);
+      }
+    }
+  }
+
+  Future<bool> _zonedScheduleSafe({
+    required int id,
+    required String title,
+    required String body,
+    required DateTime when,
+    required NotificationDetails details,
+    required String payload,
+    DateTimeComponents? matchComponents,
+  }) async {
+    final tzDate = tz.TZDateTime.from(when, tz.local);
+    try {
+      await _plugin.zonedSchedule(
+        id,
+        title,
+        body,
+        tzDate,
+        details,
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+        matchDateTimeComponents: matchComponents,
+        payload: payload,
+      );
+      return true;
+    } catch (_) {
+      try {
+        await _plugin.zonedSchedule(
+          id,
+          title,
+          body,
+          tzDate,
+          details,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+          matchDateTimeComponents: matchComponents,
+          payload: payload,
+        );
+        return true;
+      } catch (e2) {
+        debugPrint('Schedule notification failed: $e2');
+        return false;
+      }
+    }
+  }
+
+  Future<bool> scheduleReminder(
+    ReminderItem item, {
+    double speechRate = 0.48,
+    bool urgentRepeatEnabled = true,
+    int urgentRepeatIntervalMinutes = 2,
+  }) async {
+    await initialize();
+    _speechRate = speechRate.clamp(0.25, 0.85);
+    _urgentRepeatEnabled = urgentRepeatEnabled;
+    _urgentRepeatIntervalMinutes = urgentRepeatIntervalMinutes.clamp(1, 30);
     await cancelReminder(item.notificationId);
     if (!item.enabled) return false;
 
@@ -211,7 +391,8 @@ class ReminderService {
         return false;
       }
     } else if (item.repeat == ReminderRepeat.daily) {
-      target = DateTime(now.year, now.month, now.day, target.hour, target.minute);
+      target =
+          DateTime(now.year, now.month, now.day, target.hour, target.minute);
       if (!target.isAfter(now.add(const Duration(seconds: 3)))) {
         target = target.add(const Duration(days: 1));
       }
@@ -226,7 +407,6 @@ class ReminderService {
       target = candidate;
     }
 
-    final tzDate = tz.TZDateTime.from(target, tz.local);
     final details = _buildNotificationDetails(item);
     final matchComponents = item.repeat == ReminderRepeat.daily
         ? DateTimeComponents.time
@@ -234,49 +414,37 @@ class ReminderService {
             ? DateTimeComponents.dayOfWeekAndTime
             : null);
 
-    final title = '🔔 ${item.title}';
-    final body = item.effectiveSpokenMessage;
+    final repeatCount = (item.isUrgent && _urgentRepeatEnabled) ? 3 : 1;
+    var anyScheduled = false;
 
-    try {
-      await _plugin.zonedSchedule(
-        item.notificationId,
-        title,
-        body,
-        tzDate,
-        details,
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-        matchDateTimeComponents: matchComponents,
-        payload: item.alertMode.usesVoice ? item.effectiveSpokenMessage : '',
+    for (var k = 0; k < repeatCount; k++) {
+      final fireAt =
+          target.add(Duration(minutes: k * _urgentRepeatIntervalMinutes));
+      final attemptTag = repeatCount > 1 ? ' (${k + 1}/3)' : '';
+      final title = item.isUrgent
+          ? '🚨 GẤP$attemptTag: ${item.title}'
+          : '🔔 ${item.title}';
+      final body = item.effectiveSpokenMessage;
+      final ok = await _zonedScheduleSafe(
+        id: item.notificationId + k,
+        title: title,
+        body: body,
+        when: fireAt,
+        details: details,
+        payload: item.alertMode.usesVoice ? body : '',
+        matchComponents: matchComponents,
       );
-      return true;
-    } catch (_) {
-      try {
-        await _plugin.zonedSchedule(
-          item.notificationId,
-          title,
-          body,
-          tzDate,
-          details,
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          uiLocalNotificationDateInterpretation:
-              UILocalNotificationDateInterpretation.absoluteTime,
-          matchDateTimeComponents: matchComponents,
-          payload: item.alertMode.usesVoice ? item.effectiveSpokenMessage : '',
-        );
-        return true;
-      } catch (e2) {
-        debugPrint('Schedule reminder failed: $e2');
-        return false;
-      }
+      if (ok) anyScheduled = true;
     }
+    return anyScheduled;
   }
 
   Future<void> cancelReminder(int notificationId) async {
-    try {
-      await _plugin.cancel(notificationId);
-    } catch (_) {}
+    for (var k = 0; k < 3; k++) {
+      try {
+        await _plugin.cancel(notificationId + k);
+      } catch (_) {}
+    }
   }
 
   Future<int> rescheduleAll(
@@ -286,14 +454,20 @@ class ReminderService {
     await initialize();
     _trackedReminders = List<ReminderItem>.from(items);
     _speechRate = settings.ttsSpeechRate;
+    _urgentRepeatEnabled = settings.urgentRepeatThreeTimes;
+    _urgentRepeatIntervalMinutes = settings.urgentRepeatIntervalMinutes;
     try {
       await _plugin.cancelAll();
     } catch (_) {}
     var count = 0;
     for (final item in items) {
       if (item.enabled) {
-        final ok =
-            await scheduleReminder(item, speechRate: settings.ttsSpeechRate);
+        final ok = await scheduleReminder(
+          item,
+          speechRate: settings.ttsSpeechRate,
+          urgentRepeatEnabled: settings.urgentRepeatThreeTimes,
+          urgentRepeatIntervalMinutes: settings.urgentRepeatIntervalMinutes,
+        );
         if (ok) count++;
       }
     }
@@ -325,5 +499,9 @@ class ReminderService {
 
   void dispose() {
     _foregroundTimer?.cancel();
+    for (final t in _urgentVoiceTimers) {
+      t.cancel();
+    }
+    _urgentVoiceTimers.clear();
   }
 }

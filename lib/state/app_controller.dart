@@ -12,6 +12,7 @@ import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import '../services/ai_service.dart';
 import '../services/file_parser_service.dart';
+import '../services/message_filter_service.dart';
 import '../services/permission_service.dart';
 import '../services/reminder_service.dart';
 import '../services/storage_service.dart';
@@ -30,6 +31,7 @@ class AppController extends ChangeNotifier {
   List<ReminderItem> reminders = [];
   List<FileAnalysis> fileAnalyses = [];
   String dailySummary = '';
+  String lastSmartVoiceSummary = '';
   PermissionStatusSnapshot permissions = const PermissionStatusSnapshot();
 
   bool isInitialized = false;
@@ -42,11 +44,16 @@ class AppController extends ChangeNotifier {
   Timer? _scanTimer;
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedFileKeys = {};
+  final Set<String> _messageSignatures = {};
 
   Future<void> init() async {
     settings = await _storage.loadSettings();
     targets = await _storage.loadTargets();
-    messages = await _storage.loadMessages();
+    final loadedMessages = await _storage.loadMessages();
+    messages = MessageFilterService.sanitizeAndFilterMessages(loadedMessages);
+    if (messages.length != loadedMessages.length) {
+      await _storage.saveMessages(messages);
+    }
     tasks = await _storage.loadTasks();
     reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
@@ -54,6 +61,7 @@ class AppController extends ChangeNotifier {
 
     for (final m in messages) {
       _processedMessageIds.add('${m.targetName}::${m.id}');
+      _messageSignatures.add(MessageFilterService.contentSignature(m));
     }
     for (final f in fileAnalyses) {
       _processedFileKeys.add('${f.sourceTarget}::${f.fileName}');
@@ -358,7 +366,8 @@ class AppController extends ChangeNotifier {
           existing.sourceTarget.toLowerCase() ==
               item.sourceTarget.toLowerCase() &&
           existing.title.toLowerCase() == item.title.toLowerCase() &&
-          existing.scheduledAt.difference(item.scheduledAt).abs().inMinutes <= 5);
+          existing.scheduledAt.difference(item.scheduledAt).abs().inMinutes <=
+              5);
       if (duplicate) continue;
       reminders = [item, ...reminders];
       added++;
@@ -367,6 +376,54 @@ class AppController extends ChangeNotifier {
       reminders.sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
       await _storage.saveReminders(reminders);
       await _reminderService.rescheduleAll(reminders, settings);
+    }
+  }
+
+  Future<void> _dispatchSmartAlerts({
+    required String targetName,
+    required String summary,
+    required String voiceSummary,
+    required List<WorkTask> newTasks,
+    required List<ReminderItem> newReminders,
+  }) async {
+    final spoken = settings.smartVoiceSummaryEnabled &&
+            voiceSummary.trim().isNotEmpty
+        ? voiceSummary.trim()
+        : 'Nhóm $targetName vừa có tin nhắn mới. $summary';
+
+    lastSmartVoiceSummary = spoken;
+
+    final urgentTasks =
+        newTasks.where((t) => t.priority == TaskPriority.high).toList();
+    final hasUrgentReminder = newReminders.any((r) => r.isUrgent);
+
+    if ((urgentTasks.isNotEmpty || hasUrgentReminder) &&
+        settings.urgentRepeatThreeTimes) {
+      final urgentTitle = urgentTasks.isNotEmpty
+          ? urgentTasks.first.title
+          : 'Có việc gấp từ $targetName';
+      await _reminderService.notifyUrgentThreeTimes(
+        title: urgentTitle,
+        body: summary,
+        spokenText: spoken,
+        sourceTarget: targetName,
+        intervalMinutes: settings.urgentRepeatIntervalMinutes,
+        speakVoice:
+            settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled,
+        speechRate: settings.ttsSpeechRate,
+      );
+      return;
+    }
+
+    if (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled) {
+      await _reminderService.notifyInstantVoice(
+        title: 'Tin mới từ $targetName',
+        body: summary,
+        spokenText: spoken,
+        sourceTarget: targetName,
+        speakNow: true,
+        speechRate: settings.ttsSpeechRate,
+      );
     }
   }
 
@@ -397,11 +454,20 @@ class AppController extends ChangeNotifier {
       if (_processedMessageIds.contains(uniqueKey)) continue;
 
       _processedMessageIds.add(uniqueKey);
-      final msg = ZaloMessage.fromJson({
+      final parsedMsg = ZaloMessage.fromJson({
         ...raw,
         'targetName': targetName,
         'capturedAt': DateTime.now().toIso8601String(),
       });
+      final msg = MessageFilterService.sanitizeMessage(parsedMsg);
+      if (!MessageFilterService.isUsefulMessage(msg)) {
+        continue;
+      }
+      final sig = MessageFilterService.contentSignature(msg);
+      if (_messageSignatures.contains(sig)) {
+        continue;
+      }
+      _messageSignatures.add(sig);
       newMessages.add(msg);
 
       for (final att in msg.attachments) {
@@ -466,6 +532,16 @@ class AppController extends ChangeNotifier {
       }
       if (result.reminders.isNotEmpty) {
         await _mergeExtractedReminders(result.reminders);
+      }
+
+      if (hasIncomingFromOthers) {
+        await _dispatchSmartAlerts(
+          targetName: targetName,
+          summary: result.summary,
+          voiceSummary: result.voiceSummary,
+          newTasks: result.tasks,
+          newReminders: result.reminders,
+        );
       }
 
       if (canAutoReply &&
@@ -558,18 +634,23 @@ class AppController extends ChangeNotifier {
       fileAnalyses = [analysis, ...fileAnalyses];
       await _storage.saveFileAnalyses(fileAnalyses);
 
+      final newTasks = <WorkTask>[];
       if (res.extractedTasks.isNotEmpty) {
-        final newTasks = res.extractedTasks.map((t) {
-          return WorkTask(
-            id: '${DateTime.now().microsecondsSinceEpoch}_${t.hashCode}',
-            title: t,
-            description: 'Trích xuất từ file: $fileName',
-            sourceTarget: targetName,
-            assignee: sender,
-            priority: TaskPriority.medium,
-            createdAt: DateTime.now(),
+        for (final t in res.extractedTasks) {
+          newTasks.add(
+            WorkTask(
+              id: '${DateTime.now().microsecondsSinceEpoch}_${t.hashCode}',
+              title: t,
+              description: 'Trích xuất từ file: $fileName',
+              sourceTarget: targetName,
+              assignee: sender,
+              requiredDocs: fileName,
+              category: TaskCategory.submission,
+              priority: TaskPriority.medium,
+              createdAt: DateTime.now(),
+            ),
           );
-        }).toList();
+        }
         tasks = [...newTasks, ...tasks];
         await _storage.saveTasks(tasks);
       }
@@ -577,6 +658,14 @@ class AppController extends ChangeNotifier {
       if (res.reminders.isNotEmpty) {
         await _mergeExtractedReminders(res.reminders);
       }
+
+      await _dispatchSmartAlerts(
+        targetName: targetName,
+        summary: 'File "$fileName": ${res.summary}',
+        voiceSummary: res.voiceSummary,
+        newTasks: newTasks,
+        newReminders: res.reminders,
+      );
 
       statusLog = 'Đã phân tích xong file "$fileName" (${res.usedApiName}).';
     } catch (e) {
@@ -618,7 +707,8 @@ class AppController extends ChangeNotifier {
     } else {
       updatedList.add(profile);
     }
-    final nextActive = settings.activeApiId.isEmpty ? profile.id : settings.activeApiId;
+    final nextActive =
+        settings.activeApiId.isEmpty ? profile.id : settings.activeApiId;
     await updateSettings(
       settings.copyWith(apiProfiles: updatedList, activeApiId: nextActive),
     );
@@ -686,11 +776,45 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  Future<void> speakSampleVietnamese() async {
-    await _reminderService.speakVietnamese(
-      'Xin chào! Đây là giọng đọc tiếng Việt nhắc nhở công việc và lịch hẹn từ Zalo tools DNT Mobile.',
+  Future<void> testUrgentThreeTimes() async {
+    await _reminderService.notifyUrgentThreeTimes(
+      title: 'Thử nhắc việc gấp 3 lần',
+      body:
+          'Hệ thống sẽ nhắc lại 3 lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút kèm giọng đọc Tiếng Việt.',
+      spokenText:
+          'Đây là thông báo thử nghiệm cho công việc gấp. Hệ thống sẽ nhắc lại 3 lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút.',
+      sourceTarget: 'Kiểm tra hệ thống',
+      intervalMinutes: settings.urgentRepeatIntervalMinutes,
+      speakVoice: true,
       speechRate: settings.ttsSpeechRate,
     );
+  }
+
+  Future<void> speakSampleVietnamese() async {
+    await _reminderService.speakVietnamese(
+      'Xin chào! Đây là giọng đọc tiếng Việt nhắc nhở công việc và tóm tắt thông minh từ Zalo tools DNT Mobile.',
+      speechRate: settings.ttsSpeechRate,
+    );
+  }
+
+  Future<void> speakText(String text) async {
+    await _reminderService.speakVietnamese(
+      text,
+      speechRate: settings.ttsSpeechRate,
+    );
+  }
+
+  Future<void> stopSpeaking() async {
+    await _reminderService.stopSpeaking();
+  }
+
+  Future<void> speakLatestVoiceSummary() async {
+    final text = lastSmartVoiceSummary.trim().isNotEmpty
+        ? lastSmartVoiceSummary.trim()
+        : (dailySummary.trim().isNotEmpty
+            ? dailySummary.trim()
+            : 'Hiện chưa có nội dung tóm tắt mới nào từ Zalo.');
+    await speakText(text);
   }
 
   // --- Quản lý nhóm & công việc ---
@@ -737,6 +861,25 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> addOrUpdateTask(WorkTask task) async {
+    final idx = tasks.indexWhere((t) => t.id == task.id);
+    if (idx >= 0) {
+      tasks[idx] = task;
+    } else {
+      tasks = [task, ...tasks];
+    }
+    await _storage.saveTasks(tasks);
+    notifyListeners();
+  }
+
+  Future<void> updateTaskStatus(String taskId, TaskStatus newStatus) async {
+    tasks = tasks
+        .map((t) => t.id == taskId ? t.copyWith(status: newStatus) : t)
+        .toList();
+    await _storage.saveTasks(tasks);
+    notifyListeners();
+  }
+
   Future<void> toggleTaskCompleted(String taskId) async {
     tasks = tasks
         .map((t) =>
@@ -750,6 +893,30 @@ class AppController extends ChangeNotifier {
     tasks = tasks.where((t) => t.id != taskId).toList();
     await _storage.saveTasks(tasks);
     notifyListeners();
+  }
+
+  Future<void> deleteMessage(String messageId) async {
+    messages = messages.where((m) => m.id != messageId).toList();
+    await _storage.saveMessages(messages);
+    notifyListeners();
+  }
+
+  Future<void> clearAllMessages() async {
+    messages = [];
+    _messageSignatures.clear();
+    await _storage.saveMessages(messages);
+    notifyListeners();
+  }
+
+  Future<int> cleanAndFilterMessages() async {
+    final before = messages.length;
+    messages = MessageFilterService.sanitizeAndFilterMessages(messages);
+    _messageSignatures
+      ..clear()
+      ..addAll(messages.map(MessageFilterService.contentSignature));
+    await _storage.saveMessages(messages);
+    notifyListeners();
+    return before - messages.length;
   }
 
   Future<void> updateSettings(AppSettings newSettings) async {

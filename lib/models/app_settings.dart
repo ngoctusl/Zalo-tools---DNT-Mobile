@@ -146,7 +146,8 @@ class AiApiProfile {
       model.trim().isEmpty ? provider.defaultModel : model.trim();
 
   String get effectiveBaseUrl {
-    final raw = baseUrl.trim().isEmpty ? provider.defaultBaseUrl : baseUrl.trim();
+    final raw =
+        baseUrl.trim().isEmpty ? provider.defaultBaseUrl : baseUrl.trim();
     return raw.replaceAll(RegExp(r'/+$'), '');
   }
 
@@ -210,6 +211,10 @@ class AppSettings {
   final ReminderAlertMode defaultReminderMode;
   final int defaultLeadMinutes;
   final double ttsSpeechRate;
+  final bool instantVoiceNotifyEnabled;
+  final bool smartVoiceSummaryEnabled;
+  final bool urgentRepeatThreeTimes;
+  final int urgentRepeatIntervalMinutes;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -217,7 +222,8 @@ class AppSettings {
     this.autoFallbackApi = true,
     this.systemPrompt =
         'Bạn là trợ lý AI chuyên đọc hiểu tin nhắn và tài liệu Zalo bằng tiếng Việt. '
-            'Hãy tóm tắt ngắn gọn, trích xuất chính xác các đầu việc cần làm, người phụ trách, hạn chót và lịch hẹn (ngày giờ cụ thể để đặt báo thức nhắc nhở). '
+            'Hãy tóm tắt ngắn gọn, phân loại rõ các đầu việc cần làm (Họp/Lịch hẹn, Nộp báo cáo, Chuyên môn, Chủ nhiệm, Hành chính), '
+            'người phụ trách, địa điểm, tài liệu cần chuẩn bị, hạn chót và lịch hẹn cụ thể để đặt báo thức nhắc nhở. '
             'Khi được yêu cầu trả lời tự động, hãy trả lời lịch sự, súc tích, đúng trọng tâm.',
     this.useDesktopUserAgent = true,
     this.autoScanEnabled = true,
@@ -227,6 +233,10 @@ class AppSettings {
     this.defaultReminderMode = ReminderAlertMode.alarmFullScreenVoice,
     this.defaultLeadMinutes = 15,
     this.ttsSpeechRate = 0.48,
+    this.instantVoiceNotifyEnabled = true,
+    this.smartVoiceSummaryEnabled = true,
+    this.urgentRepeatThreeTimes = true,
+    this.urgentRepeatIntervalMinutes = 2,
   });
 
   AiApiProfile? get activeProfile {
@@ -266,6 +276,10 @@ class AppSettings {
     ReminderAlertMode? defaultReminderMode,
     int? defaultLeadMinutes,
     double? ttsSpeechRate,
+    bool? instantVoiceNotifyEnabled,
+    bool? smartVoiceSummaryEnabled,
+    bool? urgentRepeatThreeTimes,
+    int? urgentRepeatIntervalMinutes,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -282,6 +296,14 @@ class AppSettings {
       defaultReminderMode: defaultReminderMode ?? this.defaultReminderMode,
       defaultLeadMinutes: defaultLeadMinutes ?? this.defaultLeadMinutes,
       ttsSpeechRate: ttsSpeechRate ?? this.ttsSpeechRate,
+      instantVoiceNotifyEnabled:
+          instantVoiceNotifyEnabled ?? this.instantVoiceNotifyEnabled,
+      smartVoiceSummaryEnabled:
+          smartVoiceSummaryEnabled ?? this.smartVoiceSummaryEnabled,
+      urgentRepeatThreeTimes:
+          urgentRepeatThreeTimes ?? this.urgentRepeatThreeTimes,
+      urgentRepeatIntervalMinutes:
+          urgentRepeatIntervalMinutes ?? this.urgentRepeatIntervalMinutes,
     );
   }
 
@@ -298,6 +320,10 @@ class AppSettings {
         'defaultReminderMode': defaultReminderMode.name,
         'defaultLeadMinutes': defaultLeadMinutes,
         'ttsSpeechRate': ttsSpeechRate,
+        'instantVoiceNotifyEnabled': instantVoiceNotifyEnabled,
+        'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
+        'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
+        'urgentRepeatIntervalMinutes': urgentRepeatIntervalMinutes,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -310,8 +336,8 @@ class AppSettings {
           .toList();
     }
 
-    // Tự động chuyển đổi dữ liệu cấu hình 1 API từ bản cũ sang danh sách nhiều API
-    if (profiles.isEmpty && (json['apiKey'] as String? ?? '').trim().isNotEmpty) {
+    if (profiles.isEmpty &&
+        (json['apiKey'] as String? ?? '').trim().isNotEmpty) {
       final pStr = json['provider'] as String? ?? 'gemini';
       final provider = AiProvider.values.firstWhere(
         (e) => e.name == pStr,
@@ -353,8 +379,16 @@ class AppSettings {
       autoScheduleReminders: json['autoScheduleReminders'] as bool? ?? true,
       defaultReminderMode: reminderMode,
       defaultLeadMinutes: (json['defaultLeadMinutes'] as num?)?.toInt() ?? 15,
-      ttsSpeechRate:
-          ((json['ttsSpeechRate'] as num?)?.toDouble() ?? 0.48).clamp(0.25, 0.85),
+      ttsSpeechRate: ((json['ttsSpeechRate'] as num?)?.toDouble() ?? 0.48)
+          .clamp(0.25, 0.85),
+      instantVoiceNotifyEnabled:
+          json['instantVoiceNotifyEnabled'] as bool? ?? true,
+      smartVoiceSummaryEnabled:
+          json['smartVoiceSummaryEnabled'] as bool? ?? true,
+      urgentRepeatThreeTimes: json['urgentRepeatThreeTimes'] as bool? ?? true,
+      urgentRepeatIntervalMinutes:
+          ((json['urgentRepeatIntervalMinutes'] as num?)?.toInt() ?? 2)
+              .clamp(1, 30),
     );
   }
 }

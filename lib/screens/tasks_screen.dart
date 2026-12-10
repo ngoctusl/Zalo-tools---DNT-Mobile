@@ -15,7 +15,8 @@ class TasksScreen extends StatefulWidget {
 }
 
 class _TasksScreenState extends State<TasksScreen> {
-  String _filter = 'pending'; // all | pending | done | high
+  String _filter = 'pending'; // pending | high | in_progress | done | all
+  TaskCategory? _categoryFilter; // null = tất cả danh mục
 
   Color _priorityColor(TaskPriority p) {
     switch (p) {
@@ -39,11 +40,250 @@ class _TasksScreenState extends State<TasksScreen> {
     }
   }
 
+  Color _statusColor(TaskStatus s) {
+    switch (s) {
+      case TaskStatus.todo:
+        return Colors.blueGrey.shade600;
+      case TaskStatus.inProgress:
+        return Colors.blue.shade700;
+      case TaskStatus.done:
+        return Colors.green.shade700;
+    }
+  }
+
+  TaskStatus _nextStatus(TaskStatus s) {
+    switch (s) {
+      case TaskStatus.todo:
+        return TaskStatus.inProgress;
+      case TaskStatus.inProgress:
+        return TaskStatus.done;
+      case TaskStatus.done:
+        return TaskStatus.todo;
+    }
+  }
+
+  IconData _categoryIcon(TaskCategory cat) {
+    switch (cat) {
+      case TaskCategory.meeting:
+        return Icons.groups_outlined;
+      case TaskCategory.submission:
+        return Icons.assignment_turned_in_outlined;
+      case TaskCategory.teaching:
+        return Icons.menu_book_outlined;
+      case TaskCategory.homeroom:
+        return Icons.school_outlined;
+      case TaskCategory.admin:
+        return Icons.folder_open_outlined;
+    }
+  }
+
   String _leadLabel(int mins) {
     if (mins <= 0) return 'Đúng giờ';
     if (mins == 60) return 'Trước 1 giờ';
     if (mins == 1440) return 'Trước 1 ngày';
     return 'Trước $mins phút';
+  }
+
+  Future<void> _openTaskEditor({WorkTask? existing}) async {
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    final sourceCtrl =
+        TextEditingController(text: existing?.sourceTarget ?? 'Thủ công');
+    final assigneeCtrl = TextEditingController(text: existing?.assignee ?? '');
+    final deadlineCtrl = TextEditingController(text: existing?.deadline ?? '');
+    final locationCtrl = TextEditingController(text: existing?.location ?? '');
+    final docsCtrl = TextEditingController(text: existing?.requiredDocs ?? '');
+    final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+
+    var category = existing?.category ?? TaskCategory.admin;
+    var priority = existing?.priority ?? TaskPriority.medium;
+    var status = existing?.status ?? TaskStatus.todo;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(
+              existing == null ? 'Thêm công việc mới' : 'Chỉnh sửa công việc'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên công việc *',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: descCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Nội dung chi tiết',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<TaskCategory>(
+                  initialValue: category,
+                  decoration: const InputDecoration(
+                    labelText: 'Phân loại công việc',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: TaskCategory.values
+                      .map((cat) => DropdownMenuItem(
+                            value: cat,
+                            child: Text(cat.displayName),
+                          ))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setDlg(() => category = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<TaskPriority>(
+                        initialValue: priority,
+                        decoration: const InputDecoration(
+                          labelText: 'Mức độ',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: TaskPriority.values
+                            .map((p) => DropdownMenuItem(
+                                  value: p,
+                                  child: Text(_priorityLabel(p)),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setDlg(() => priority = v);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<TaskStatus>(
+                        initialValue: status,
+                        decoration: const InputDecoration(
+                          labelText: 'Trạng thái',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: TaskStatus.values
+                            .map((st) => DropdownMenuItem(
+                                  value: st,
+                                  child: Text(st.displayName),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setDlg(() => status = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: deadlineCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Hạn hoàn thành (VD: 15:00 ngày 12/12)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: locationCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Địa điểm / Phòng họp / Link',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: assigneeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Người giao / Phụ trách',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: docsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Hồ sơ / Tài liệu cần chuẩn bị',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: sourceCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nguồn (Nhóm Zalo / Cá nhân)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Ghi chú bổ sung',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (titleCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Lưu'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true && titleCtrl.text.trim().isNotEmpty) {
+      final task = WorkTask(
+        id: existing?.id ?? 'task_${DateTime.now().microsecondsSinceEpoch}',
+        title: titleCtrl.text.trim(),
+        description: descCtrl.text.trim(),
+        sourceTarget: sourceCtrl.text.trim().isEmpty
+            ? 'Thủ công'
+            : sourceCtrl.text.trim(),
+        assignee: assigneeCtrl.text.trim(),
+        deadline: deadlineCtrl.text.trim(),
+        location: locationCtrl.text.trim(),
+        requiredDocs: docsCtrl.text.trim(),
+        notes: notesCtrl.text.trim(),
+        category: category,
+        priority: priority,
+        status: status,
+        createdAt: existing?.createdAt ?? DateTime.now(),
+      );
+      await widget.controller.addOrUpdateTask(task);
+    }
   }
 
   Future<void> _openReminderEditor({
@@ -60,12 +300,13 @@ class _TasksScreenState extends State<TasksScreen> {
     final spokenCtrl = TextEditingController(
       text: existing?.spokenMessage ?? '',
     );
-    var scheduledAt = existing?.scheduledAt ??
-        DateTime.now().add(const Duration(hours: 1));
+    var scheduledAt =
+        existing?.scheduledAt ?? DateTime.now().add(const Duration(hours: 1));
     var leadMinutes = existing?.leadMinutes ?? s.defaultLeadMinutes;
     var alertMode = existing?.alertMode ?? s.defaultReminderMode;
     var repeat = existing?.repeat ?? ReminderRepeat.once;
     var enabled = existing?.enabled ?? true;
+    var isUrgent = existing?.isUrgent ?? (fromTask?.priority == TaskPriority.high);
     final sourceTarget =
         existing?.sourceTarget ?? fromTask?.sourceTarget ?? 'Thủ công';
 
@@ -161,9 +402,8 @@ class _TasksScreenState extends State<TasksScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
-                  initialValue: leadPresets.contains(leadMinutes)
-                      ? leadMinutes
-                      : 15,
+                  initialValue:
+                      leadPresets.contains(leadMinutes) ? leadMinutes : 15,
                   decoration: const InputDecoration(
                     labelText: 'Thời điểm nhắc trước',
                     border: OutlineInputBorder(),
@@ -220,10 +460,21 @@ class _TasksScreenState extends State<TasksScreen> {
                   controller: spokenCtrl,
                   maxLines: 2,
                   decoration: const InputDecoration(
-                    labelText: 'Câu đọc giọng nói Tiếng Việt (để trống để tự tạo)',
+                    labelText:
+                        'Câu đọc giọng nói Tiếng Việt (để trống để tự tạo)',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Việc gấp (nhắc 3 lần liên tiếp)'),
+                  subtitle: Text(
+                    'Cách nhau ${s.urgentRepeatIntervalMinutes} phút/lần',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: isUrgent,
+                  onChanged: (v) => setDlg(() => isUrgent = v),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -255,7 +506,7 @@ class _TasksScreenState extends State<TasksScreen> {
       final id = existing?.id ??
           'rem_${DateTime.now().microsecondsSinceEpoch}_${titleCtrl.text.hashCode.abs()}';
       final notifId = existing?.notificationId ??
-          (id.hashCode.abs() % 800000) + 20000;
+          ((id.hashCode.abs() % 200000) + 5000) * 4;
       final item = ReminderItem(
         id: id,
         notificationId: notifId,
@@ -270,6 +521,7 @@ class _TasksScreenState extends State<TasksScreen> {
         spokenMessage: spokenCtrl.text.trim(),
         enabled: enabled,
         isAutoExtracted: existing?.isAutoExtracted ?? false,
+        isUrgent: isUrgent,
         createdAt: existing?.createdAt ?? DateTime.now(),
       );
       await widget.controller.addOrUpdateReminder(item);
@@ -285,10 +537,73 @@ class _TasksScreenState extends State<TasksScreen> {
     }
   }
 
+  Widget _buildStatTile(String label, int count, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withValues(alpha: 0.28)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              '$count',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: color),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDetailLine(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 15, color: Colors.grey.shade700),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '$label: $value',
+              style: TextStyle(fontSize: 12.5, color: Colors.grey.shade800),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTasksTab(BuildContext context) {
     final c = widget.controller;
+    final urgentCount = c.tasks
+        .where((t) => t.priority == TaskPriority.high && !t.isCompleted)
+        .length;
+    final inProgressCount =
+        c.tasks.where((t) => t.status == TaskStatus.inProgress).length;
+    final todoCount = c.tasks.where((t) => t.status == TaskStatus.todo).length;
+    final doneCount = c.tasks.where((t) => t.status == TaskStatus.done).length;
+
     final filtered = c.tasks.where((t) {
+      if (_categoryFilter != null && t.category != _categoryFilter) {
+        return false;
+      }
       if (_filter == 'pending') return !t.isCompleted;
+      if (_filter == 'in_progress') return t.status == TaskStatus.inProgress;
       if (_filter == 'done') return t.isCompleted;
       if (_filter == 'high') {
         return t.priority == TaskPriority.high && !t.isCompleted;
@@ -296,177 +611,354 @@ class _TasksScreenState extends State<TasksScreen> {
       return true;
     }).toList();
 
-    return Column(
-      children: [
-        if (c.dailySummary.isNotEmpty)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context)
-                  .colorScheme
-                  .secondaryContainer
-                  .withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return Scaffold(
+      body: Column(
+        children: [
+          // Thanh thống kê nhanh
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            child: Row(
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.summarize, size: 18),
-                    SizedBox(width: 6),
-                    Text(
-                      'Bản tóm tắt công việc AI',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ],
+                _buildStatTile('Việc gấp', urgentCount, Colors.red.shade600),
+                const SizedBox(width: 6),
+                _buildStatTile(
+                    'Đang làm', inProgressCount, Colors.blue.shade700),
+                const SizedBox(width: 6),
+                _buildStatTile('Chưa làm', todoCount, Colors.orange.shade800),
+                const SizedBox(width: 6),
+                _buildStatTile('Đã xong', doneCount, Colors.green.shade700),
+              ],
+            ),
+          ),
+          // Thanh nghe tóm tắt giọng Việt nhanh
+          if (c.lastSmartVoiceSummary.isNotEmpty || c.dailySummary.isNotEmpty)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context)
+                    .colorScheme
+                    .secondaryContainer
+                    .withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.record_voice_over, size: 18),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          'Tóm tắt thông minh AI',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => c.speakLatestVoiceSummary(),
+                        icon: const Icon(Icons.volume_up, size: 16),
+                        label: const Text('Nghe'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Dừng đọc',
+                        icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => c.stopSpeaking(),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    c.lastSmartVoiceSummary.isNotEmpty
+                        ? c.lastSmartVoiceSummary
+                        : c.dailySummary,
+                    style: const TextStyle(fontSize: 12.5, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+          // Bộ lọc trạng thái / mức độ
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Chưa xong'),
+                  selected: _filter == 'pending',
+                  onSelected: (_) => setState(() => _filter = 'pending'),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  c.dailySummary,
-                  style: const TextStyle(fontSize: 13, height: 1.4),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Việc gấp'),
+                  selected: _filter == 'high',
+                  onSelected: (_) => setState(() => _filter = 'high'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Đang làm'),
+                  selected: _filter == 'in_progress',
+                  onSelected: (_) => setState(() => _filter = 'in_progress'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Đã xong'),
+                  selected: _filter == 'done',
+                  onSelected: (_) => setState(() => _filter = 'done'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Tất cả'),
+                  selected: _filter == 'all',
+                  onSelected: (_) => setState(() => _filter = 'all'),
                 ),
               ],
             ),
           ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: const Text('Chưa xong'),
-                selected: _filter == 'pending',
-                onSelected: (_) => setState(() => _filter = 'pending'),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('Việc gấp'),
-                selected: _filter == 'high',
-                onSelected: (_) => setState(() => _filter = 'high'),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('Đã xong'),
-                selected: _filter == 'done',
-                onSelected: (_) => setState(() => _filter = 'done'),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('Tất cả'),
-                selected: _filter == 'all',
-                onSelected: (_) => setState(() => _filter = 'all'),
-              ),
-            ],
+          // Bộ lọc danh mục công việc
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+            child: Row(
+              children: [
+                FilterChip(
+                  label: const Text('Mọi loại'),
+                  selected: _categoryFilter == null,
+                  onSelected: (_) => setState(() => _categoryFilter = null),
+                  visualDensity: VisualDensity.compact,
+                ),
+                ...TaskCategory.values.map((cat) => Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: FilterChip(
+                        avatar: Icon(_categoryIcon(cat), size: 15),
+                        label: Text(cat.shortLabel),
+                        selected: _categoryFilter == cat,
+                        onSelected: (_) => setState(() => _categoryFilter =
+                            _categoryFilter == cat ? null : cat),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    )),
+              ],
+            ),
           ),
-        ),
-        Expanded(
-          child: filtered.isEmpty
-              ? const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text(
-                      'Chưa có đầu việc nào ở mục này.\nKhi có tin nhắn hoặc file mới từ nhóm theo dõi, AI sẽ tự động tổng hợp vào đây.',
-                      textAlign: TextAlign.center,
+          Expanded(
+            child: filtered.isEmpty
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Chưa có đầu việc nào ở mục này.\nAI sẽ tự tổng hợp từ tin nhắn/file hữu ích hoặc bạn bấm "Thêm việc" ở góc dưới.',
+                        textAlign: TextAlign.center,
+                      ),
                     ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(8),
-                  itemCount: filtered.length,
-                  itemBuilder: (context, idx) {
-                    final t = filtered[idx];
-                    return Card(
-                      child: ListTile(
-                        leading: Checkbox(
-                          value: t.isCompleted,
-                          onChanged: (_) => c.toggleTaskCompleted(t.id),
-                        ),
-                        title: Text(
-                          t.title,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            decoration: t.isCompleted
-                                ? TextDecoration.lineThrough
-                                : null,
-                          ),
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (t.description.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(t.description),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(10, 2, 10, 80),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, idx) {
+                      final t = filtered[idx];
+                      return Card(
+                        margin: const EdgeInsets.symmetric(vertical: 5),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Checkbox(
+                                    value: t.isCompleted,
+                                    visualDensity: VisualDensity.compact,
+                                    onChanged: (_) =>
+                                        c.toggleTaskCompleted(t.id),
+                                  ),
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Text(
+                                        t.title,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14.5,
+                                          decoration: t.isCompleted
+                                              ? TextDecoration.lineThrough
+                                              : null,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            const SizedBox(height: 6),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                Chip(
-                                  label: Text(
-                                    _priorityLabel(t.priority),
+                              if (t.description.isNotEmpty)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(8, 2, 4, 4),
+                                  child: Text(
+                                    t.description,
                                     style: const TextStyle(
-                                        fontSize: 11, color: Colors.white),
+                                      fontSize: 13,
+                                      height: 1.35,
+                                    ),
                                   ),
-                                  backgroundColor: _priorityColor(t.priority),
-                                  visualDensity: VisualDensity.compact,
-                                  padding: EdgeInsets.zero,
                                 ),
-                                Chip(
-                                  label: Text(
-                                    t.sourceTarget,
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                  padding: EdgeInsets.zero,
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (t.deadline.isNotEmpty)
+                                      _buildDetailLine(
+                                        Icons.schedule,
+                                        'Hạn',
+                                        t.deadline,
+                                      ),
+                                    if (t.location.isNotEmpty)
+                                      _buildDetailLine(
+                                        Icons.location_on_outlined,
+                                        'Địa điểm',
+                                        t.location,
+                                      ),
+                                    if (t.assignee.isNotEmpty)
+                                      _buildDetailLine(
+                                        Icons.person_outline,
+                                        'Phụ trách',
+                                        t.assignee,
+                                      ),
+                                    if (t.requiredDocs.isNotEmpty)
+                                      _buildDetailLine(
+                                        Icons.folder_copy_outlined,
+                                        'Hồ sơ / Tài liệu',
+                                        t.requiredDocs,
+                                      ),
+                                    if (t.notes.isNotEmpty)
+                                      _buildDetailLine(
+                                        Icons.sticky_note_2_outlined,
+                                        'Ghi chú',
+                                        t.notes,
+                                      ),
+                                  ],
                                 ),
-                                if (t.deadline.isNotEmpty)
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
                                   Chip(
-                                    avatar:
-                                        const Icon(Icons.schedule, size: 14),
                                     label: Text(
-                                      t.deadline,
+                                      _priorityLabel(t.priority),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    backgroundColor: _priorityColor(t.priority),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  ActionChip(
+                                    label: Text(
+                                      t.status.displayName,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: _statusColor(t.status),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    side: BorderSide(
+                                        color: _statusColor(t.status)),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () => c.updateTaskStatus(
+                                      t.id,
+                                      _nextStatus(t.status),
+                                    ),
+                                  ),
+                                  Chip(
+                                    avatar: Icon(_categoryIcon(t.category),
+                                        size: 14),
+                                    label: Text(
+                                      t.category.shortLabel,
                                       style: const TextStyle(fontSize: 11),
                                     ),
                                     visualDensity: VisualDensity.compact,
                                     padding: EdgeInsets.zero,
                                   ),
-                                Text(
-                                  DateFormat('dd/MM HH:mm').format(t.createdAt),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.grey.shade600,
+                                  Chip(
+                                    label: Text(
+                                      t.sourceTarget,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
                                   ),
-                                ),
-                              ],
-                            ),
-                          ],
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    DateFormat('dd/MM HH:mm')
+                                        .format(t.createdAt),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  IconButton(
+                                    tooltip: 'Đọc công việc bằng giọng Việt',
+                                    icon: const Icon(Icons.volume_up_outlined,
+                                        size: 19),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => c.speakText(
+                                        t.buildSpokenDescription()),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Đặt báo thức cho việc này',
+                                    icon: const Icon(Icons.alarm_add, size: 19),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () =>
+                                        _openReminderEditor(fromTask: t),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Sửa chi tiết',
+                                    icon: const Icon(Icons.edit_outlined,
+                                        size: 19),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () =>
+                                        _openTaskEditor(existing: t),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Xóa',
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 19),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => c.deleteTask(t.id),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              tooltip: 'Đặt báo thức cho việc này',
-                              icon: const Icon(Icons.alarm_add, size: 20),
-                              onPressed: () =>
-                                  _openReminderEditor(fromTask: t),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 20),
-                              onPressed: () => c.deleteTask(t.id),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _openTaskEditor(),
+        icon: const Icon(Icons.add_task),
+        label: const Text('Thêm việc'),
+      ),
     );
   }
 
@@ -518,9 +1010,11 @@ class _TasksScreenState extends State<TasksScreen> {
                               r.alertMode.usesVoice
                                   ? Icons.record_voice_over
                                   : Icons.alarm,
-                              color: r.enabled
-                                  ? Theme.of(context).colorScheme.primary
-                                  : Colors.grey,
+                              color: r.isUrgent
+                                  ? Colors.red.shade600
+                                  : (r.enabled
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Colors.grey),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -554,13 +1048,27 @@ class _TasksScreenState extends State<TasksScreen> {
                         ),
                         if (r.description.isNotEmpty) ...[
                           const SizedBox(height: 4),
-                          Text(r.description, style: const TextStyle(fontSize: 13)),
+                          Text(r.description,
+                              style: const TextStyle(fontSize: 13)),
                         ],
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 6,
                           runSpacing: 4,
                           children: [
+                            if (r.isUrgent)
+                              Chip(
+                                label: const Text(
+                                  'Gấp • Nhắc 3 lần',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                backgroundColor: Colors.red.shade600,
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                              ),
                             Chip(
                               label: Text(r.alertMode.shortLabel,
                                   style: const TextStyle(fontSize: 11)),
@@ -637,6 +1145,11 @@ class _TasksScreenState extends State<TasksScreen> {
         appBar: AppBar(
           title: const Text('Công việc & Báo thức'),
           actions: [
+            IconButton(
+              tooltip: 'Nghe tóm tắt thông minh bằng giọng Việt',
+              icon: const Icon(Icons.record_voice_over),
+              onPressed: () => c.speakLatestVoiceSummary(),
+            ),
             TextButton.icon(
               onPressed: c.isAnalyzing ? null : () => c.refreshDailySummary(),
               icon: c.isAnalyzing
@@ -651,7 +1164,9 @@ class _TasksScreenState extends State<TasksScreen> {
           ],
           bottom: TabBar(
             tabs: [
-              Tab(text: 'Công việc (${c.tasks.where((t) => !t.isCompleted).length})'),
+              Tab(
+                  text:
+                      'Công việc (${c.tasks.where((t) => !t.isCompleted).length})'),
               Tab(text: 'Lịch hẹn & Báo thức ($activeRemindersCount)'),
             ],
           ),

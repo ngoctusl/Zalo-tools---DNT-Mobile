@@ -25,6 +25,93 @@ class ZaloJsBridge {
     return (str || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
+  function extractTimeHHMM(raw) {
+    var m = (raw || '').match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
+    return m ? m[0] : '';
+  }
+
+  function isNoiseFileName(name) {
+    var lower = (name || '').trim().toLowerCase();
+    if (!lower) return true;
+    var bad = [
+      'lưu về máy', 'tải về', 'tải xuống', 'tải về để xem lâu dài',
+      'xem', 'mở', 'chia sẻ', 'chuyển tiếp', 'hd', 'file', 'attachment'
+    ];
+    if (bad.indexOf(lower) !== -1) return true;
+    if (/^\d+(?:[.,]\d+)?\s*(b|kb|mb|gb|tb)$/i.test(lower)) return true;
+    if (/^\d{1,2}:\d{2}$/.test(lower)) return true;
+    return false;
+  }
+
+  function extractCleanNodeText(node, senderName) {
+    if (!node) return '';
+    try {
+      var clone = node.cloneNode(true);
+      var removeSelectors = [
+        '.message-sender-name',
+        '.chat-sender',
+        '[class*="sender-name"]',
+        '.card-send-time',
+        '.card-send-time__sendTime',
+        '.chat-time',
+        '[class*="sendTime"]',
+        '[class*="reaction"]',
+        '[class*="emoji-list"]',
+        '[class*="msg-action"]',
+        '[class*="message-action"]',
+        '[class*="file-message__actions"]',
+        '[class*="card-file__actions"]',
+        'button'
+      ];
+      removeSelectors.forEach(function(sel) {
+        clone.querySelectorAll(sel).forEach(function(el) {
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+        });
+      });
+
+      var raw = (clone.innerText || clone.textContent || '').trim();
+      raw = raw.replace(/\/-[a-zA-Z0-9_]+/g, ' ');
+      raw = raw.replace(/(^|\s)(:>|:[oO]|:-?\(\(|:-?[hH]|:\)\)|:-\(|:-\)|;-\))(?=\s|$)/g, ' ');
+
+      var noiseLines = {
+        'tải về để xem lâu dài': true,
+        'lưu về máy': true,
+        'tải về': true,
+        'tải xuống': true,
+        'chuyển tiếp': true,
+        'trả lời': true,
+        'thu hồi': true,
+        'đã xem': true,
+        'đã nhận': true,
+        'đã gửi': true,
+        'đang gửi': true,
+        'xem thêm': true,
+        'hd': true
+      };
+
+      var senderLower = (senderName || '').trim().toLowerCase();
+      var lines = raw.split(/\r?\n/);
+      var out = [];
+      var skippedSender = false;
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].replace(/\s+/g, ' ').trim();
+        if (!line) continue;
+        var lower = line.toLowerCase();
+        if (!skippedSender && senderLower && lower === senderLower) {
+          skippedSender = true;
+          continue;
+        }
+        if (noiseLines[lower]) continue;
+        if (/^\d+(?:[.,]\d+)?\s*(b|kb|mb|gb|tb)$/i.test(lower)) continue;
+        if (/^\d{1,2}:\d{2}(\s*(hôm qua|hôm nay|am|pm))?$/i.test(lower)) continue;
+        out.push(line);
+      }
+      return out.join('\n').trim();
+    } catch (e) {
+      return '';
+    }
+  }
+
   function extractConversationTitle(el) {
     if (!el) return '';
     var titleEl = el.querySelector(
@@ -102,31 +189,45 @@ class ZaloJsBridge {
         var senderEl = node.querySelector('.message-sender-name, .chat-sender, [class*="sender-name"]');
         var sender = isSelf ? 'Tôi' : (senderEl ? normalizeTitle(senderEl.innerText || '') : targetName);
 
-        var timeEl = node.querySelector('.card-send-time__sendTime, .chat-time, [class*="time"]');
-        var timeLabel = timeEl ? normalizeTitle(timeEl.innerText || '') : '';
+        // Chỉ lấy đúng HH:mm, tránh match nhầm container lớn chứa chữ "time"
+        var timeEl = node.querySelector('.card-send-time__sendTime, .chat-time, span[class*="sendTime"], [data-id*="Time"]');
+        var timeLabel = timeEl ? extractTimeHHMM(timeEl.innerText || timeEl.textContent || '') : '';
+        if (!timeLabel) {
+          timeLabel = extractTimeHHMM(node.innerText || '');
+        }
 
         var textEl = node.querySelector('.text, .card--text, [data-id="div_ReceivedMsg_Text"], [data-id="div_SentMsg_Text"]');
-        var text = textEl ? (textEl.innerText || '').trim() : (node.innerText || '').trim();
+        var text = extractCleanNodeText(textEl || node, sender);
 
         var attachments = [];
-        var fileCards = node.querySelectorAll('.card--file, [class*="file-message"], a[download], a[href*="zdn.vn"], a[href*="blob:"]');
+        var seenAtts = {};
+        var fileCards = node.querySelectorAll('.card--file, [data-id*="File"], a[download], a[href*="zdn.vn"], a[href*="blob:"]');
         fileCards.forEach(function(fc) {
-          var fNameEl = fc.querySelector('.file-message__name, .file-name, [class*="file-name"], [title]');
-          var fName = fNameEl ? ((fNameEl.getAttribute('title') || fNameEl.innerText || '').trim()) : '';
-          var href = fc.getAttribute('href') || (fc.querySelector('a') ? fc.querySelector('a').getAttribute('href') : '') || '';
+          var fNameEl = fc.querySelector('.file-message__name, .file-name, [class*="file-name"], .truncate');
+          var fName = fNameEl ? normalizeTitle(fNameEl.getAttribute('title') || fNameEl.innerText || '') : '';
+          if (!fName && fc.tagName === 'A') {
+            fName = normalizeTitle(fc.getAttribute('download') || fc.getAttribute('title') || fc.innerText || '');
+          }
+          var href = fc.getAttribute('href') || (fc.querySelector('a[href]') ? fc.querySelector('a[href]').getAttribute('href') : '') || '';
           if (!fName && href) {
-            fName = href.split('/').pop().split('?')[0] || 'attachment';
+            fName = (href.split('/').pop() || '').split('?')[0];
           }
-          if (fName || href) {
-            attachments.push({ name: fName || 'file', url: href, mimeType: '', sizeLabel: '' });
-          }
+          if (isNoiseFileName(fName)) return;
+          var key = fName.toLowerCase();
+          if (seenAtts[key]) return;
+          seenAtts[key] = true;
+          attachments.push({ name: fName, url: href, mimeType: '', sizeLabel: '' });
         });
 
         var imgs = node.querySelectorAll('img[src*="zdn.vn"], img[src^="blob:"]');
         imgs.forEach(function(img, imgIdx) {
           var src = img.getAttribute('src') || '';
-          if (src && img.width > 60 && img.height > 60) {
-            attachments.push({ name: 'image_' + i + '_' + imgIdx + '.jpg', url: src, mimeType: 'image/jpeg', sizeLabel: '' });
+          if (src && img.width > 80 && img.height > 80) {
+            var imgName = 'image_' + i + '_' + imgIdx + '.jpg';
+            if (!seenAtts[imgName]) {
+              seenAtts[imgName] = true;
+              attachments.push({ name: imgName, url: src, mimeType: 'image/jpeg', sizeLabel: '' });
+            }
           }
         });
 

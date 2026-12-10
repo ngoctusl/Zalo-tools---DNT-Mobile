@@ -64,6 +64,11 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Nghe tóm tắt thông minh mới nhất',
+            icon: const Icon(Icons.record_voice_over),
+            onPressed: () => c.speakLatestVoiceSummary(),
+          ),
+          IconButton(
             tooltip: 'Quét hội thoại & tin nhắn ngay',
             icon: c.isAnalyzing
                 ? const SizedBox(

@@ -9,6 +9,7 @@ import 'file_parser_service.dart';
 
 class AiBatchAnalysisResult {
   final String summary;
+  final String voiceSummary;
   final List<WorkTask> tasks;
   final List<ReminderItem> reminders;
   final String? suggestedReply;
@@ -16,6 +17,7 @@ class AiBatchAnalysisResult {
 
   const AiBatchAnalysisResult({
     required this.summary,
+    this.voiceSummary = '',
     required this.tasks,
     this.reminders = const [],
     this.suggestedReply,
@@ -25,6 +27,7 @@ class AiBatchAnalysisResult {
 
 class AiFileAnalysisResult {
   final String summary;
+  final String voiceSummary;
   final List<String> keyPoints;
   final List<String> extractedTasks;
   final List<ReminderItem> reminders;
@@ -32,6 +35,7 @@ class AiFileAnalysisResult {
 
   const AiFileAnalysisResult({
     required this.summary,
+    this.voiceSummary = '',
     required this.keyPoints,
     required this.extractedTasks,
     this.reminders = const [],
@@ -54,6 +58,22 @@ class AiService {
     ];
     final formatted = DateFormat('yyyy-MM-dd HH:mm').format(now);
     return '$formatted (${weekdays[now.weekday]}, múi giờ Việt Nam UTC+7)';
+  }
+
+  TaskCategory _parseCategory(String? raw) {
+    final v = (raw ?? '').trim().toLowerCase();
+    switch (v) {
+      case 'meeting':
+        return TaskCategory.meeting;
+      case 'submission':
+        return TaskCategory.submission;
+      case 'teaching':
+        return TaskCategory.teaching;
+      case 'homeroom':
+        return TaskCategory.homeroom;
+      default:
+        return TaskCategory.admin;
+    }
   }
 
   Future<AiBatchAnalysisResult> analyzeMessages({
@@ -85,12 +105,16 @@ $transcript
 Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng cấu trúc sau:
 {
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
+  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ nhóm $targetName và nhấn mạnh nếu có việc gấp",
   "tasks": [
     {
       "title": "Tên đầu việc ngắn gọn",
       "description": "Chi tiết yêu cầu",
       "assignee": "Người được giao hoặc liên quan (nếu có)",
       "deadline": "Thời hạn dạng dễ đọc (nếu có, không thì để rỗng)",
+      "location": "Địa điểm họp / phòng / link trực tuyến (nếu có)",
+      "requiredDocs": "Tài liệu / hồ sơ / file cần chuẩn bị (nếu có)",
+      "category": "meeting | submission | teaching | homeroom | admin",
       "priority": "high | medium | low"
     }
   ],
@@ -98,7 +122,8 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     {
       "title": "Tên lịch hẹn / cuộc họp / hạn nộp cần đặt báo thức",
       "description": "Chi tiết ngắn gọn",
-      "scheduledAt": "YYYY-MM-DDTHH:mm:00 (quy đổi chính xác theo thời gian hiện tại; chỉ tạo mục này khi có mốc thời gian cụ thể hoặc suy ra được rõ ràng như '8h sáng mai', '14h chiều nay', 'thứ 6 lúc 9h')",
+      "scheduledAt": "YYYY-MM-DDTHH:mm:00 (quy đổi chính xác theo thời gian hiện tại; chỉ tạo mục này khi có mốc thời gian cụ thể hoặc suy ra được rõ ràng)",
+      "isUrgent": true,
       "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt để đọc thành tiếng khi đến giờ"
     }
   ],
@@ -113,6 +138,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     final decoded = _extractJsonMap(callResult.text);
 
     final summary = decoded['summary']?.toString() ?? 'Đã phân tích tin nhắn.';
+    final voiceSummary = (decoded['voiceSummary']?.toString() ?? '').trim();
     final rawTasks = decoded['tasks'] as List<dynamic>? ?? [];
     final tasks = rawTasks.whereType<Map<String, dynamic>>().map((t) {
       final pStr = (t['priority'] ?? 'medium').toString().toLowerCase();
@@ -126,6 +152,9 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         sourceTarget: targetName,
         assignee: (t['assignee'] ?? '').toString(),
         deadline: (t['deadline'] ?? '').toString(),
+        location: (t['location'] ?? '').toString(),
+        requiredDocs: (t['requiredDocs'] ?? '').toString(),
+        category: _parseCategory(t['category']?.toString()),
         priority: priority,
         createdAt: DateTime.now(),
       );
@@ -147,6 +176,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
 
     return AiBatchAnalysisResult(
       summary: summary,
+      voiceSummary: voiceSummary.isNotEmpty ? voiceSummary : summary,
       tasks: tasks,
       reminders: reminders,
       suggestedReply: suggestedReply,
@@ -171,6 +201,7 @@ Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/h�
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu)",
+  "voiceSummary": "Tóm tắt ngắn gọn tự nhiên bằng tiếng Việt (1-3 câu, không markdown hay emoji) để đọc thành tiếng cho người dùng nghe điểm quan trọng nhất của file này",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
   "reminders": [
@@ -178,6 +209,7 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
       "title": "Lịch họp / hạn nộp trong tài liệu (nếu có mốc ngày giờ cụ thể)",
       "description": "Chi tiết ngắn gọn",
       "scheduledAt": "YYYY-MM-DDTHH:mm:00",
+      "isUrgent": true,
       "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt"
     }
   ]
@@ -197,8 +229,12 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
       sender: payload.fileName,
     );
 
+    final summary = decoded['summary']?.toString() ?? callResult.text;
+    final voiceSummary = (decoded['voiceSummary']?.toString() ?? '').trim();
+
     return AiFileAnalysisResult(
-      summary: decoded['summary']?.toString() ?? callResult.text,
+      summary: summary,
+      voiceSummary: voiceSummary.isNotEmpty ? voiceSummary : summary,
       keyPoints: (decoded['keyPoints'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
@@ -221,15 +257,18 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 
     final listText = tasks
         .map((t) =>
-            '- [${t.isCompleted ? "XONG" : "CHƯA XONG"}] (${t.priority.name.toUpperCase()}) '
-            '${t.title} | Nhóm: ${t.sourceTarget} | Hạn: ${t.deadline.isEmpty ? "Không rõ" : t.deadline} | Chi tiết: ${t.description}')
+            '- [${t.status.label}] (${t.priority.name.toUpperCase()} | ${t.category.label}) '
+            '${t.title} | Nhóm: ${t.sourceTarget} | Hạn: ${t.deadline.isEmpty ? "Không rõ" : t.deadline}'
+            '${t.location.isNotEmpty ? " | Địa điểm: ${t.location}" : ""}'
+            '${t.requiredDocs.isNotEmpty ? " | Hồ sơ: ${t.requiredDocs}" : ""}'
+            ' | Chi tiết: ${t.description}')
         .join('\n');
 
     final prompt = '''
 Dưới đây là danh sách các công việc được tổng hợp từ các nhóm Zalo đang theo dõi:
 $listText
 
-Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo mức độ ưu tiên (Việc gấp / Việc cần làm / Việc đã xong) bằng tiếng Việt để người dùng nắm bắt nhanh trong ngày.
+Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo mức độ ưu tiên (Việc gấp / Việc đang làm & cần làm / Việc đã xong) bằng tiếng Việt để người dùng nắm bắt nhanh trong ngày và có thể nghe đọc bằng giọng nói.
 ''';
 
     final res = await _callTextWithFallback(
@@ -253,12 +292,11 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       if (title.isEmpty || dtStr.isEmpty) continue;
       final parsed = DateTime.tryParse(dtStr);
       if (parsed == null) continue;
-      // Chỉ nhận lịch trong tương lai hoặc trong vòng 10 phút gần đây
       if (parsed.isBefore(now.subtract(const Duration(minutes: 10)))) continue;
 
       final id =
           'rem_${DateTime.now().microsecondsSinceEpoch}_${title.hashCode.abs()}';
-      final notifId = (id.hashCode.abs() % 800000) + 20000;
+      final notifId = (id.hashCode.abs() % 200000) * 4 + 20000;
       items.add(
         ReminderItem(
           id: id,
@@ -272,6 +310,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           alertMode: settings.defaultReminderMode,
           repeat: ReminderRepeat.once,
           spokenMessage: (raw['spokenMessage'] ?? '').toString().trim(),
+          isUrgent: raw['isUrgent'] == true,
           enabled: settings.autoScheduleReminders,
           isAutoExtracted: true,
           createdAt: now,
@@ -347,7 +386,8 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
         lastError = e;
       }
     }
-    throw Exception('Không thể phân tích file qua các API đã cấu hình: $lastError');
+    throw Exception(
+        'Không thể phân tích file qua các API đã cấu hình: $lastError');
   }
 
   Future<String> _callTextOnProfile({
@@ -394,7 +434,6 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
       return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
     } else {
-      // Groq, ChatGPT (OpenAI), và Custom đều chuẩn OpenAI Chat Completions
       final url = Uri.parse('${profile.effectiveBaseUrl}/chat/completions');
       final response = await http
           .post(
@@ -542,7 +581,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       final decoded = jsonDecode(cleaned);
       if (decoded is Map<String, dynamic>) return decoded;
     } catch (_) {}
-    return {'summary': raw, 'tasks': [], 'reminders': []};
+    return {'summary': raw, 'voiceSummary': raw, 'tasks': [], 'reminders': []};
   }
 }
 
