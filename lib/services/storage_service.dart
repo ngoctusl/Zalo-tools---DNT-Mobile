@@ -1,0 +1,139 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/app_settings.dart';
+import '../models/file_analysis.dart';
+import '../models/monitored_target.dart';
+import '../models/work_task.dart';
+import '../models/zalo_message.dart';
+
+class StorageService {
+  static const _kSettings = 'zalo_ai_settings_v1';
+  static const _kTargets = 'zalo_ai_targets_v1';
+  static const _kMessages = 'zalo_ai_messages_v1';
+  static const _kTasks = 'zalo_ai_tasks_v1';
+  static const _kFiles = 'zalo_ai_files_v1';
+  static const _kDailySummary = 'zalo_ai_daily_summary_v1';
+
+  Future<AppSettings> loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kSettings);
+    if (raw == null || raw.isEmpty) return const AppSettings();
+    try {
+      return AppSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return const AppSettings();
+    }
+  }
+
+  Future<void> saveSettings(AppSettings settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSettings, jsonEncode(settings.toJson()));
+  }
+
+  Future<List<MonitoredTarget>> loadTargets() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kTargets);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(MonitoredTarget.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveTargets(List<MonitoredTarget> targets) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kTargets,
+      jsonEncode(targets.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<ZaloMessage>> loadMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kMessages);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(ZaloMessage.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveMessages(List<ZaloMessage> messages) async {
+    final prefs = await SharedPreferences.getInstance();
+    final capped = messages.length > 300
+        ? messages.sublist(messages.length - 300)
+        : messages;
+    await prefs.setString(
+      _kMessages,
+      jsonEncode(capped.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<WorkTask>> loadTasks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kTasks);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(WorkTask.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveTasks(List<WorkTask> tasks) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kTasks,
+      jsonEncode(tasks.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<FileAnalysis>> loadFileAnalyses() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kFiles);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(FileAnalysis.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveFileAnalyses(List<FileAnalysis> analyses) async {
+    final prefs = await SharedPreferences.getInstance();
+    final capped =
+        analyses.length > 100 ? analyses.sublist(analyses.length - 100) : analyses;
+    await prefs.setString(
+      _kFiles,
+      jsonEncode(capped.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<String> loadDailySummary() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_kDailySummary) ?? '';
+  }
+
+  Future<void> saveDailySummary(String summary) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kDailySummary, summary);
+  }
+}
