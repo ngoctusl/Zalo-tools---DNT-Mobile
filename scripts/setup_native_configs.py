@@ -1,12 +1,38 @@
 #!/usr/bin/env python3
 """
-Tự động cấu hình AndroidManifest.xml, gradle.properties, settings.gradle, build.gradle(.kts),
-và ios/Runner/Info.plist sau khi chạy `flutter create --platforms=android .`
+Tự động cấu hình Android/iOS và vá tương thích AGP 9+ sau khi chạy
+`flutter create` và `flutter pub get`.
 """
+import os
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def patch_pub_cache_proguard():
+    """Vá proguard-android.txt cũ trong pub-cache sang proguard-android-optimize.txt cho AGP 9+."""
+    pub_cache = Path(os.environ.get("PUB_CACHE") or (Path.home() / ".pub-cache"))
+    hosted = pub_cache / "hosted" / "pub.dev"
+    if not hosted.exists():
+        return
+    patched = 0
+    for gradle_file in hosted.rglob("build.gradle*"):
+        if not gradle_file.is_file():
+            continue
+        try:
+            text = gradle_file.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        if "proguard-android.txt" in text:
+            new_text = text.replace(
+                "proguard-android.txt", "proguard-android-optimize.txt"
+            )
+            gradle_file.write_text(new_text, encoding="utf-8")
+            patched += 1
+            print(f"[OK] Patched proguard-android.txt in {gradle_file}")
+    if patched == 0:
+        print("[INFO] No legacy proguard-android.txt found in pub-cache")
 
 
 def configure_android():
@@ -34,27 +60,20 @@ def configure_android():
             r'android:label="[^"]*"',
             'android:label="Zalo tools - DNT-Mobile"',
             content,
+            count=1,
         )
         manifest_path.write_text(content, encoding="utf-8")
-        print(f"Updated {manifest_path}")
+        print(f"[OK] Updated {manifest_path}")
 
-    gradle_props = ROOT / "android/gradle.properties"
-    if gradle_props.exists():
-        gp = gradle_props.read_text(encoding="utf-8")
-        if "android.enableJetifier=" in gp:
-            gp = re.sub(
-                r"android\.enableJetifier\s*=\s*\w+",
-                "android.enableJetifier=false",
-                gp,
-            )
-        else:
-            gp += "\nandroid.enableJetifier=false\n"
-
-        if "android.useAndroidX=" not in gp:
-            gp += "android.useAndroidX=true\n"
-
-        gradle_props.write_text(gp, encoding="utf-8")
-        print(f"Updated {gradle_props}")
+    # Vá proguard-android.txt trong app/build.gradle(.kts) nếu có
+    for app_gradle in ["build.gradle", "build.gradle.kts"]:
+        ag_path = ROOT / "android/app" / app_gradle
+        if ag_path.exists():
+            g = ag_path.read_text(encoding="utf-8")
+            if "proguard-android.txt" in g:
+                g = g.replace("proguard-android.txt", "proguard-android-optimize.txt")
+                ag_path.write_text(g, encoding="utf-8")
+                print(f"[OK] Patched proguard in {ag_path}")
 
     # Nâng compileSdk >= 36 cho mọi plugin subproject nếu có plugin nào khai báo thấp hơn (VD: jni 35 -> 36)
     for root_gradle in ["build.gradle", "build.gradle.kts"]:
@@ -108,7 +127,7 @@ subprojects {
 }
 '''
             rg_path.write_text(rg, encoding="utf-8")
-            print(f"Updated {rg_path}")
+            print(f"[OK] Updated {rg_path}")
 
 
 def configure_ios():
@@ -132,9 +151,10 @@ def configure_ios():
             "<string>Zalo tools - DNT-Mobile</string>",
         )
         plist_path.write_text(plist, encoding="utf-8")
-        print(f"Updated {plist_path}")
+        print(f"[OK] Updated {plist_path}")
 
 
 if __name__ == "__main__":
+    patch_pub_cache_proguard()
     configure_android()
     configure_ios()
