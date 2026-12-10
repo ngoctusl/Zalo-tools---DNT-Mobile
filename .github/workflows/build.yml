@@ -58,5 +58,5 @@ jobs:
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: Zalo-tools-DNT-Mobile-v1.0.2-APK
+          name: Zalo-tools-DNT-Mobile-v1.0.3-APK
           path: build/app/outputs/flutter-apk/app-release.apk
