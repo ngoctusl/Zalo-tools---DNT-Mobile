@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../services/zalo_js_bridge.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 
 class ZaloWebScreen extends StatefulWidget {
   final AppController controller;
@@ -48,48 +49,90 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
     final c = widget.controller;
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        titleSpacing: 14,
+        title: Row(
           children: [
-            const Text('Zalo Web Monitor', style: TextStyle(fontSize: 17)),
-            if (c.activeChatTitle.isNotEmpty)
-              Text(
-                'Đang mở: ${c.activeChatTitle}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.primary,
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF0068FF), Color(0xFF38BDF8)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                 ),
+                borderRadius: BorderRadius.circular(10),
               ),
+              child: const Icon(
+                Icons.chat_bubble_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Zalo Web',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    c.activeChatTitle.isNotEmpty
+                        ? c.activeChatTitle
+                        : 'Chạm nhóm để theo dõi tự động',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: c.activeChatTitle.isNotEmpty
+                          ? AppTheme.primary
+                          : AppTheme.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
         actions: [
           IconButton(
             tooltip: 'Nghe tóm tắt thông minh mới nhất',
-            icon: const Icon(Icons.record_voice_over),
+            icon: const Icon(Icons.record_voice_over_rounded, size: 21),
             onPressed: () => c.speakLatestVoiceSummary(),
           ),
           IconButton(
             tooltip: 'Quét hội thoại & tin nhắn ngay',
             icon: c.isAnalyzing
                 ? const SizedBox(
-                    width: 20,
-                    height: 20,
+                    width: 18,
+                    height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.radar),
+                : const Icon(Icons.radar_rounded, size: 21),
             onPressed: () => c.triggerScanNow(),
           ),
           IconButton(
             tooltip: 'Tải lại Zalo Web',
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded, size: 21),
             onPressed: () => _webController?.reload(),
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: AppTheme.border),
+        ),
       ),
       body: Column(
         children: [
           if (_progress > 0 && _progress < 1.0)
-            LinearProgressIndicator(value: _progress, minHeight: 2),
+            LinearProgressIndicator(
+              value: _progress,
+              minHeight: 2.5,
+              backgroundColor: AppTheme.primarySoft,
+            ),
           Expanded(
             child: InAppWebView(
               initialUrlRequest: URLRequest(
@@ -128,15 +171,23 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              border: Border(top: BorderSide(color: AppTheme.border)),
+            ),
             child: Row(
               children: [
-                Icon(
-                  c.settings.autoScanEnabled
-                      ? Icons.sync
-                      : Icons.pause_circle_outline,
-                  size: 16,
-                  color: Theme.of(context).colorScheme.primary,
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: c.isAnalyzing
+                        ? AppTheme.warning
+                        : (c.settings.autoScanEnabled
+                            ? AppTheme.success
+                            : AppTheme.textSecondary),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -144,17 +195,30 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                     c.statusLog,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textPrimary,
+                    ),
                   ),
                 ),
-                TextButton(
+                const SizedBox(width: 8),
+                FilledButton.tonal(
                   onPressed: () => c.setTabIndex(1),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.primarySoft,
+                    foregroundColor: AppTheme.primary,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     minimumSize: const Size(0, 28),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
-                  child: const Text('Chọn nhóm', style: TextStyle(fontSize: 12)),
+                  child: const Text(
+                    'Chọn nhóm',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
                 ),
               ],
             ),

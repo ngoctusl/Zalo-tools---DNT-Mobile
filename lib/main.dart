@@ -5,6 +5,7 @@ import 'screens/targets_screen.dart';
 import 'screens/tasks_screen.dart';
 import 'screens/zalo_web_screen.dart';
 import 'state/app_controller.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -56,17 +57,67 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
     return MaterialApp(
       title: 'Zalo tools - DNT-Mobile',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF0068FF),
-        useMaterial3: true,
-        brightness: Brightness.light,
-      ),
+      theme: AppTheme.lightTheme,
       home: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
           if (!_controller.isInitialized) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
+            return Scaffold(
+              backgroundColor: AppTheme.background,
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF0068FF), Color(0xFF38BDF8)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(22),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppTheme.primary.withValues(alpha: 0.25),
+                            blurRadius: 18,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.auto_awesome,
+                        color: Colors.white,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Zalo tools - DNT-Mobile',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Đang khởi tạo trợ lý công việc & báo thức...',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    ),
+                  ],
+                ),
+              ),
             );
           }
 
@@ -88,48 +139,67 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                 SettingsScreen(controller: _controller),
               ],
             ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: _controller.currentTabIndex,
-              onDestinationSelected: _controller.setTabIndex,
-              destinations: [
-                const NavigationDestination(
-                  icon: Icon(Icons.chat_outlined),
-                  selectedIcon: Icon(Icons.chat),
-                  label: 'Zalo Web',
+            bottomNavigationBar: Container(
+              decoration: const BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: AppTheme.border, width: 1),
                 ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: monitoredCount > 0,
-                    label: Text('$monitoredCount'),
-                    child: const Icon(Icons.groups_outlined),
+              ),
+              child: NavigationBar(
+                selectedIndex: _controller.currentTabIndex,
+                onDestinationSelected: _controller.setTabIndex,
+                destinations: [
+                  const NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline_rounded),
+                    selectedIcon: Icon(Icons.chat_bubble_rounded),
+                    label: 'Zalo Web',
                   ),
-                  selectedIcon: const Icon(Icons.groups),
-                  label: 'Theo dõi',
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: pendingTasksCount > 0,
-                    label: Text('$pendingTasksCount'),
-                    child: const Icon(Icons.alarm_on_outlined),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: monitoredCount > 0,
+                      label: Text('$monitoredCount'),
+                      child: const Icon(Icons.groups_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: monitoredCount > 0,
+                      label: Text('$monitoredCount'),
+                      child: const Icon(Icons.groups_rounded),
+                    ),
+                    label: 'Theo dõi',
                   ),
-                  selectedIcon: const Icon(Icons.alarm_on),
-                  label: 'Việc & Hẹn',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.analytics_outlined),
-                  selectedIcon: Icon(Icons.analytics),
-                  label: 'Phân tích',
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: missingPerms > 0,
-                    label: Text('$missingPerms'),
-                    child: const Icon(Icons.settings_outlined),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: pendingTasksCount > 0,
+                      label: Text('$pendingTasksCount'),
+                      child: const Icon(Icons.task_alt_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: pendingTasksCount > 0,
+                      label: Text('$pendingTasksCount'),
+                      child: const Icon(Icons.task_alt_rounded),
+                    ),
+                    label: 'Việc & Hẹn',
                   ),
-                  selectedIcon: const Icon(Icons.settings),
-                  label: 'Cài đặt',
-                ),
-              ],
+                  const NavigationDestination(
+                    icon: Icon(Icons.auto_stories_outlined),
+                    selectedIcon: Icon(Icons.auto_stories_rounded),
+                    label: 'Phân tích',
+                  ),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: missingPerms > 0,
+                      label: Text('$missingPerms'),
+                      child: const Icon(Icons.tune_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: missingPerms > 0,
+                      label: Text('$missingPerms'),
+                      child: const Icon(Icons.tune_rounded),
+                    ),
+                    label: 'Cài đặt',
+                  ),
+                ],
+              ),
             ),
           );
         },

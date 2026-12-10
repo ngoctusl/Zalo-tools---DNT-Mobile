@@ -11,6 +11,8 @@ enum TaskCategory {
 }
 
 extension TaskStatusMeta on TaskStatus {
+  String get displayName => label;
+
   String get label {
     switch (this) {
       case TaskStatus.todo:
@@ -24,6 +26,8 @@ extension TaskStatusMeta on TaskStatus {
 }
 
 extension TaskCategoryMeta on TaskCategory {
+  String get displayName => label;
+
   String get label {
     switch (this) {
       case TaskCategory.meeting:
