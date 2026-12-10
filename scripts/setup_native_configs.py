@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tự động cấu hình AndroidManifest.xml, build.gradle(.kts), và ios/Runner/Info.plist
+Tự động cấu hình AndroidManifest.xml, settings.gradle, build.gradle(.kts), và ios/Runner/Info.plist
 sau khi chạy `flutter create --platforms=android .` (hoặc android,ios khi cần)
 """
 import re
@@ -32,11 +32,38 @@ def configure_android():
             )
         content = re.sub(
             r'android:label="[^"]*"',
-            'android:label="Zalo tools - DNT"',
+            'android:label="Zalo tools - DNT-Mobile"',
             content,
         )
         manifest_path.write_text(content, encoding="utf-8")
         print(f"Updated {manifest_path}")
+
+    # Nâng Android Gradle Plugin (AGP) lên 8.2.2 để tương thích androidx.webkit:webkit:1.14.0 (>= 8.1.1)
+    for settings_name in ["settings.gradle", "settings.gradle.kts"]:
+        settings_path = ROOT / "android" / settings_name
+        if settings_path.exists():
+            s = settings_path.read_text(encoding="utf-8")
+            s_new = re.sub(
+                r'(id\s*\(?\s*["\']com\.android\.application["\']\s*\)?\s+version\s+["\'])8\.[01]\.\d+(["\'])',
+                r"\g<1>8.2.2\g<2>",
+                s,
+            )
+            if s_new != s:
+                settings_path.write_text(s_new, encoding="utf-8")
+                print(f"Updated AGP version in {settings_path} -> 8.2.2")
+
+    for root_gradle in ["build.gradle", "build.gradle.kts"]:
+        rg_path = ROOT / "android" / root_gradle
+        if rg_path.exists():
+            rg = rg_path.read_text(encoding="utf-8")
+            rg_new = re.sub(
+                r'(com\.android\.tools\.build:gradle:)8\.[01]\.\d+',
+                r"\g<1>8.2.2",
+                rg,
+            )
+            if rg_new != rg:
+                rg_path.write_text(rg_new, encoding="utf-8")
+                print(f"Updated AGP classpath in {rg_path} -> 8.2.2")
 
     for gradle_name in ["build.gradle", "build.gradle.kts"]:
         gradle_path = ROOT / "android/app" / gradle_name
@@ -68,7 +95,10 @@ def configure_ios():
 
         if "NSAppTransportSecurity" not in plist:
             plist = plist.replace("</dict>\n</plist>", f"{additions}\n</dict>\n</plist>")
-        plist = plist.replace("<string>zalo_ai_assistant</string>", "<string>Zalo tools - DNT</string>")
+        plist = plist.replace(
+            "<string>zalo_ai_assistant</string>",
+            "<string>Zalo tools - DNT-Mobile</string>",
+        )
         plist_path.write_text(plist, encoding="utf-8")
         print(f"Updated {plist_path}")
 
