@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:webview_flutter/webview_flutter.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:http/http.dart' as http;
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
 import '../models/monitored_target.dart';
@@ -30,7 +31,7 @@ class AppController extends ChangeNotifier {
   String statusLog = 'Sẵn sàng kết nối Zalo Web.';
   int currentTabIndex = 0;
 
-  WebViewController? _webController;
+  InAppWebViewController? _webController;
   Timer? _scanTimer;
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedFileKeys = {};
@@ -60,7 +61,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void attachWebView(WebViewController controller) {
+  void attachWebView(InAppWebViewController controller) {
     _webController = controller;
   }
 
@@ -81,9 +82,11 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      await wc.runJavaScript(ZaloJsBridge.initScript);
-      await wc.runJavaScript('window.__zaloWatchScanConversations();');
-      await wc.runJavaScript('window.__zaloWatchScanActiveChat();');
+      await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+      await wc.evaluateJavascript(
+          source: 'window.__zaloWatchScanConversations();');
+      await wc.evaluateJavascript(
+          source: 'window.__zaloWatchScanActiveChat();');
     } catch (e) {
       if (!silent) {
         statusLog = 'Lỗi quét Zalo Web: $e';
@@ -95,10 +98,113 @@ class AppController extends ChangeNotifier {
   Future<void> openTargetInWebView(String targetName) async {
     final wc = _webController;
     if (wc == null) return;
-    await wc.runJavaScript(ZaloJsBridge.buildOpenConversationCall(targetName));
+    await wc.evaluateJavascript(
+      source: ZaloJsBridge.buildOpenConversationCall(targetName),
+    );
     currentTabIndex = 0;
     statusLog = 'Đã chuyển tới hội thoại "$targetName"';
     notifyListeners();
+  }
+
+  Future<void> handleDirectDownload(DownloadStartRequest req) async {
+    final urlStr = req.url.toString();
+    final suggested = req.suggestedFilename?.trim();
+    final fileName = (suggested != null && suggested.isNotEmpty)
+        ? suggested
+        : (req.url.pathSegments.isNotEmpty
+            ? req.url.pathSegments.last
+            : 'zalo_file_${DateTime.now().millisecondsSinceEpoch}');
+    final targetName =
+        activeChatTitle.isNotEmpty ? activeChatTitle : 'Zalo Web';
+
+    statusLog = 'Đang tải trực tiếp "$fileName" từ Zalo Web...';
+    notifyListeners();
+
+    try {
+      final bytes = await _downloadWithSessionCookies(urlStr);
+      if (bytes != null && bytes.isNotEmpty) {
+        await analyzeFileBytes(
+          fileName: fileName,
+          bytes: bytes,
+          targetName: targetName,
+          mimeHint: req.mimeType,
+        );
+      } else {
+        statusLog = 'Không tải được file "$fileName" từ Zalo Web.';
+        notifyListeners();
+      }
+    } catch (e) {
+      statusLog = 'Lỗi tải trực tiếp "$fileName": $e';
+      notifyListeners();
+    }
+  }
+
+  Future<Uint8List?> _downloadWithSessionCookies(String urlStr) async {
+    final uri = Uri.tryParse(urlStr);
+    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      return null;
+    }
+    final cookies =
+        await CookieManager.instance().getCookies(url: WebUri(urlStr));
+    final zaloCookies = await CookieManager.instance()
+        .getCookies(url: WebUri('https://chat.zalo.me'));
+    final merged = <String, String>{};
+    for (final c in zaloCookies) {
+      merged[c.name] = '${c.value}';
+    }
+    for (final c in cookies) {
+      merged[c.name] = '${c.value}';
+    }
+    final cookieHeader =
+        merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+    final resp = await http.get(
+      uri,
+      headers: {
+        if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+        'User-Agent': ZaloJsBridge.desktopUserAgent,
+        'Referer': 'https://chat.zalo.me/',
+      },
+    ).timeout(const Duration(seconds: 30));
+
+    if (resp.statusCode >= 200 && resp.statusCode < 300) {
+      return resp.bodyBytes;
+    }
+    return null;
+  }
+
+  Future<void> _fetchAttachmentSmart({
+    required String url,
+    required String fileName,
+    required String targetName,
+    required String sender,
+    String? mimeHint,
+  }) async {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      try {
+        final bytes = await _downloadWithSessionCookies(url);
+        if (bytes != null && bytes.isNotEmpty) {
+          await analyzeFileBytes(
+            fileName: fileName,
+            bytes: bytes,
+            targetName: targetName,
+            sender: sender,
+            mimeHint: mimeHint,
+          );
+          return;
+        }
+      } catch (_) {
+        // Rơi về tải qua JS trong phiên WebView nếu CDN yêu cầu context trang
+      }
+    }
+    await _webController?.evaluateJavascript(
+      source: ZaloJsBridge.buildFetchFileCall(
+        url: url,
+        fileName: fileName,
+        targetName: targetName,
+        sender: sender,
+      ),
+    );
   }
 
   Future<void> handleJsMessage(String rawJson) async {
@@ -209,17 +315,18 @@ class AppController extends ChangeNotifier {
       });
       newMessages.add(msg);
 
-      // Tự động tải file đính kèm trong tin nhắn mới
+      // Tự động tải file đính kèm trong tin nhắn mới (ưu tiên tải trực tiếp kèm cookie)
       for (final att in msg.attachments) {
         final fileKey = '$targetName::${att.name}';
         if (att.url.isNotEmpty && !_processedFileKeys.contains(fileKey)) {
           _processedFileKeys.add(fileKey);
-          _webController?.runJavaScript(
-            ZaloJsBridge.buildFetchFileCall(
+          unawaited(
+            _fetchAttachmentSmart(
               url: att.url,
               fileName: att.name,
               targetName: targetName,
               sender: msg.sender,
+              mimeHint: att.mimeType,
             ),
           );
         }
@@ -252,7 +359,8 @@ class AppController extends ChangeNotifier {
                 settings.autoReplyCooldownSeconds);
 
     isAnalyzing = true;
-    statusLog = 'AI đang phân tích ${newMessages.length} tin nhắn từ "$targetName"...';
+    statusLog =
+        'AI đang phân tích ${newMessages.length} tin nhắn từ "$targetName"...';
     notifyListeners();
 
     try {
@@ -272,8 +380,8 @@ class AppController extends ChangeNotifier {
       if (canAutoReply &&
           result.suggestedReply != null &&
           result.suggestedReply!.isNotEmpty) {
-        await _webController?.runJavaScript(
-          ZaloJsBridge.buildSendReplyCall(result.suggestedReply!),
+        await _webController?.evaluateJavascript(
+          source: ZaloJsBridge.buildSendReplyCall(result.suggestedReply!),
         );
         targets[targetIndex] = targets[targetIndex].copyWith(
           lastAutoReplyAt: DateTime.now(),
@@ -281,7 +389,8 @@ class AppController extends ChangeNotifier {
         await _storage.saveTargets(targets);
       }
 
-      statusLog = 'Đã phân tích "$targetName": +${result.tasks.length} đầu việc.';
+      statusLog =
+          'Đã phân tích "$targetName": +${result.tasks.length} đầu việc.';
     } catch (e) {
       statusLog = 'Lỗi phân tích AI: $e';
     } finally {
@@ -321,7 +430,8 @@ class AppController extends ChangeNotifier {
     String? mimeHint,
   }) async {
     if (settings.apiKey.trim().isEmpty) {
-      statusLog = 'Cần nhập API Key ở tab Cài đặt để phân tích file "$fileName".';
+      statusLog =
+          'Cần nhập API Key ở tab Cài đặt để phân tích file "$fileName".';
       notifyListeners();
       return;
     }

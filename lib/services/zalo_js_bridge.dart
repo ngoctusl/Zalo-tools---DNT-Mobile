@@ -12,8 +12,11 @@ class ZaloJsBridge {
 
   function postToFlutter(payload) {
     try {
-      if (window.ZaloBridge && typeof window.ZaloBridge.postMessage === 'function') {
-        window.ZaloBridge.postMessage(JSON.stringify(payload));
+      var serialized = JSON.stringify(payload);
+      if (window.flutter_inappwebview && typeof window.flutter_inappwebview.callHandler === 'function') {
+        window.flutter_inappwebview.callHandler('ZaloBridge', serialized);
+      } else if (window.ZaloBridge && typeof window.ZaloBridge.postMessage === 'function') {
+        window.ZaloBridge.postMessage(serialized);
       }
     } catch (e) {}
   }

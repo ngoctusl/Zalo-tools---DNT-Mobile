@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:webview_flutter/webview_flutter.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../services/zalo_js_bridge.dart';
 import '../state/app_controller.dart';
 
@@ -13,38 +13,34 @@ class ZaloWebScreen extends StatefulWidget {
 }
 
 class _ZaloWebScreenState extends State<ZaloWebScreen> {
-  late final WebViewController _webController;
-  bool _isLoading = true;
+  InAppWebViewController? _webController;
+  double _progress = 0.0;
 
-  @override
-  void initState() {
-    super.initState();
-    _webController = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..addJavaScriptChannel(
-        'ZaloBridge',
-        onMessageReceived: (JavaScriptMessage message) {
-          widget.controller.handleJsMessage(message.message);
-        },
-      )
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onPageStarted: (_) {
-            if (mounted) setState(() => _isLoading = true);
-          },
-          onPageFinished: (_) async {
-            if (mounted) setState(() => _isLoading = false);
-            await _webController.runJavaScript(ZaloJsBridge.initScript);
-            await widget.controller.triggerScanNow(silent: true);
-          },
-        ),
-      );
-
-    if (widget.controller.settings.useDesktopUserAgent) {
-      _webController.setUserAgent(ZaloJsBridge.desktopUserAgent);
-    }
-    _webController.loadRequest(Uri.parse('https://chat.zalo.me'));
-    widget.controller.attachWebView(_webController);
+  InAppWebViewSettings _buildSettings() {
+    final useDesktop = widget.controller.settings.useDesktopUserAgent;
+    return InAppWebViewSettings(
+      javaScriptEnabled: true,
+      domStorageEnabled: true,
+      databaseEnabled: true,
+      useWideViewPort: true,
+      loadWithOverviewMode: true,
+      supportZoom: true,
+      builtInZoomControls: true,
+      displayZoomControls: false,
+      thirdPartyCookiesEnabled: true,
+      mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+      allowFileAccessFromFileURLs: true,
+      allowUniversalAccessFromFileURLs: true,
+      allowsInlineMediaPlayback: true,
+      mediaPlaybackRequiresUserGesture: false,
+      javaScriptCanOpenWindowsAutomatically: true,
+      supportMultipleWindows: false,
+      useOnDownloadStart: true,
+      preferredContentMode: useDesktop
+          ? UserPreferredContentMode.DESKTOP
+          : UserPreferredContentMode.RECOMMENDED,
+      userAgent: useDesktop ? ZaloJsBridge.desktopUserAgent : null,
+    );
   }
 
   @override
@@ -81,14 +77,49 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
           IconButton(
             tooltip: 'Tải lại Zalo Web',
             icon: const Icon(Icons.refresh),
-            onPressed: () => _webController.reload(),
+            onPressed: () => _webController?.reload(),
           ),
         ],
       ),
       body: Column(
         children: [
-          if (_isLoading) const LinearProgressIndicator(minHeight: 2),
-          Expanded(child: WebViewWidget(controller: _webController)),
+          if (_progress > 0 && _progress < 1.0)
+            LinearProgressIndicator(value: _progress, minHeight: 2),
+          Expanded(
+            child: InAppWebView(
+              initialUrlRequest: URLRequest(
+                url: WebUri('https://chat.zalo.me'),
+              ),
+              initialSettings: _buildSettings(),
+              onWebViewCreated: (controller) {
+                _webController = controller;
+                controller.addJavaScriptHandler(
+                  handlerName: 'ZaloBridge',
+                  callback: (args) {
+                    if (args.isNotEmpty) {
+                      widget.controller.handleJsMessage(args.first.toString());
+                    }
+                    return null;
+                  },
+                );
+                widget.controller.attachWebView(controller);
+              },
+              onProgressChanged: (controller, progress) {
+                if (mounted) {
+                  setState(() => _progress = progress / 100.0);
+                }
+              },
+              onLoadStop: (controller, url) async {
+                if (mounted) setState(() => _progress = 1.0);
+                await controller.evaluateJavascript(
+                    source: ZaloJsBridge.initScript);
+                await widget.controller.triggerScanNow(silent: true);
+              },
+              onDownloadStartRequest: (controller, req) async {
+                await widget.controller.handleDirectDownload(req);
+              },
+            ),
+          ),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

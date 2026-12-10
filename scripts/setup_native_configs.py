@@ -74,59 +74,6 @@ def configure_android():
                 ag_path.write_text(g, encoding="utf-8")
                 print(f"[OK] Patched proguard in {ag_path}")
 
-    for root_gradle in ["build.gradle", "build.gradle.kts"]:
-        rg_path = ROOT / "android" / root_gradle
-        if rg_path.exists():
-            rg = rg_path.read_text(encoding="utf-8")
-            if "Bumped compileSdk for" not in rg:
-                if root_gradle.endswith(".kts"):
-                    rg += '''
-subprojects {
-    if (!state.executed && name != "app") {
-        afterEvaluate {
-            val androidExt = extensions.findByName("android")
-            if (androidExt != null) {
-                try {
-                    val getCompileSdk = androidExt.javaClass.methods.firstOrNull {
-                        it.name == "getCompileSdk" && it.parameterCount == 0
-                    }
-                    val current = (getCompileSdk?.invoke(androidExt) as? Number)?.toInt() ?: 0
-                    if (current < 36) {
-                        val setCompileSdk = androidExt.javaClass.methods.firstOrNull {
-                            it.name == "setCompileSdk" && it.parameterCount == 1 &&
-                                (it.parameterTypes[0] == Int::class.javaPrimitiveType ||
-                                    it.parameterTypes[0] == Int::class.javaObjectType)
-                        }
-                        setCompileSdk?.invoke(androidExt, 36)
-                        println("Bumped compileSdk for ${project.name} from $current to 36")
-                    }
-                } catch (e: Exception) {
-                    println("Skip compileSdk bump for ${project.name}: ${e.message}")
-                }
-            }
-        }
-    }
-}
-'''
-                else:
-                    rg += '''
-subprojects {
-    if (!state.executed && name != "app") {
-        afterEvaluate { project ->
-            if (project.hasProperty("android")) {
-                def current = project.android.compileSdk ?: 0
-                if (current < 36) {
-                    project.android.compileSdk = 36
-                    println("Bumped compileSdk for ${project.name} from ${current} to 36")
-                }
-            }
-        }
-    }
-}
-'''
-            rg_path.write_text(rg, encoding="utf-8")
-            print(f"[OK] Updated {rg_path}")
-
 
 def configure_main_activity():
     kotlin_root = ROOT / "android/app/src/main/kotlin"
