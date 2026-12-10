@@ -36,7 +36,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Zalo Watch AI',
+      title: 'Zalo tools - DNT-Mobile',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorSchemeSeed: const Color(0xFF0068FF),

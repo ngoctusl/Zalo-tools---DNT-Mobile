@@ -38,7 +38,7 @@ def configure_android():
         manifest_path.write_text(content, encoding="utf-8")
         print(f"Updated {manifest_path}")
 
-    # Tắt Jetifier và thêm ignorelist cho byte-buddy để tránh lỗi JetifyTransform (class file version 68)
+    # Tắt Jetifier và thêm ignorelist cho byte-buddy
     gradle_props = ROOT / "android/gradle.properties"
     if gradle_props.exists():
         gp = gradle_props.read_text(encoding="utf-8")
@@ -74,7 +74,8 @@ def configure_android():
                 settings_path.write_text(s_new, encoding="utf-8")
                 print(f"Updated AGP version in {settings_path} -> 8.2.2")
 
-    # Tắt task lint release trên các plugin phụ để tránh xung đột unit test classpath
+    # Dự phòng: tự động nâng compileSdk >= 36 cho mọi plugin subproject nếu có plugin nào khai báo thấp hơn
+    # và tắt task Lint phụ trên subprojects để tránh lỗi classpath khi build release
     for root_gradle in ["build.gradle", "build.gradle.kts"]:
         rg_path = ROOT / "android" / root_gradle
         if rg_path.exists():
@@ -84,42 +85,64 @@ def configure_android():
                 r"\g<1>8.2.2",
                 rg,
             )
-            if "generateReleaseLintModel" not in rg:
+            if "Bumped compileSdk for" not in rg:
                 if root_gradle.endswith(".kts"):
-                    rg += (
-                        '\nsubprojects {\n'
-                        '    tasks.configureEach {\n'
-                        '        if (name.contains("Lint")) {\n'
-                        '            enabled = false\n'
-                        '        }\n'
-                        '    }\n'
-                        '}\n'
-                    )
+                    rg += '''
+subprojects {
+    if (!state.executed && name != "app") {
+        afterEvaluate {
+            val androidExt = extensions.findByName("android")
+            if (androidExt != null) {
+                try {
+                    val getCompileSdk = androidExt.javaClass.methods.firstOrNull {
+                        it.name == "getCompileSdk" && it.parameterCount == 0
+                    }
+                    val current = (getCompileSdk?.invoke(androidExt) as? Number)?.toInt() ?: 0
+                    if (current < 36) {
+                        val setCompileSdk = androidExt.javaClass.methods.firstOrNull {
+                            it.name == "setCompileSdk" && it.parameterCount == 1 &&
+                                (it.parameterTypes[0] == Int::class.javaPrimitiveType ||
+                                    it.parameterTypes[0] == Int::class.javaObjectType)
+                        }
+                        setCompileSdk?.invoke(androidExt, 36)
+                        println("Bumped compileSdk for ${project.name} from $current to 36")
+                    }
+                } catch (e: Exception) {
+                    println("Skip compileSdk bump for ${project.name}: ${e.message}")
+                }
+            }
+        }
+    }
+    tasks.configureEach {
+        if (name.contains("Lint")) {
+            enabled = false
+        }
+    }
+}
+'''
                 else:
-                    rg += (
-                        '\nsubprojects {\n'
-                        '    tasks.configureEach { task ->\n'
-                        '        if (task.name.contains("Lint")) {\n'
-                        '            task.enabled = false\n'
-                        '        }\n'
-                        '    }\n'
-                        '}\n'
-                    )
+                    rg += '''
+subprojects {
+    if (!state.executed && name != "app") {
+        afterEvaluate { project ->
+            if (project.hasProperty("android")) {
+                def current = project.android.compileSdk ?: 0
+                if (current < 36) {
+                    project.android.compileSdk = 36
+                    println("Bumped compileSdk for ${project.name} from ${current} to 36")
+                }
+            }
+        }
+    }
+    tasks.configureEach { task ->
+        if (task.name.contains("Lint")) {
+            task.enabled = false
+        }
+    }
+}
+'''
             rg_path.write_text(rg, encoding="utf-8")
             print(f"Updated {rg_path}")
-
-    for gradle_name in ["build.gradle", "build.gradle.kts"]:
-        gradle_path = ROOT / "android/app" / gradle_name
-        if gradle_path.exists():
-            g = gradle_path.read_text(encoding="utf-8")
-            g = re.sub(
-                r"minSdk\s*=?\s*flutter\.minSdkVersion",
-                "minSdk = 21" if gradle_name.endswith(".kts") else "minSdkVersion 21",
-                g,
-            )
-            g = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 21", g)
-            gradle_path.write_text(g, encoding="utf-8")
-            print(f"Updated {gradle_path}")
 
 
 def configure_ios():
