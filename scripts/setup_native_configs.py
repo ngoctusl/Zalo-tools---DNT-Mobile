@@ -38,7 +38,6 @@ def configure_android():
         manifest_path.write_text(content, encoding="utf-8")
         print(f"Updated {manifest_path}")
 
-    # Tắt Jetifier và thêm ignorelist cho byte-buddy
     gradle_props = ROOT / "android/gradle.properties"
     if gradle_props.exists():
         gp = gradle_props.read_text(encoding="utf-8")
@@ -51,40 +50,17 @@ def configure_android():
         else:
             gp += "\nandroid.enableJetifier=false\n"
 
-        if "android.jetifier.ignorelist=" not in gp:
-            gp += "android.jetifier.ignorelist=byte-buddy,.*byte-buddy.*\n"
-
         if "android.useAndroidX=" not in gp:
             gp += "android.useAndroidX=true\n"
 
         gradle_props.write_text(gp, encoding="utf-8")
         print(f"Updated {gradle_props}")
 
-    # Đảm bảo AGP tối thiểu >= 8.2.2 nếu template cũ vẫn dùng 8.0.x hoặc 8.1.x
-    for settings_name in ["settings.gradle", "settings.gradle.kts"]:
-        settings_path = ROOT / "android" / settings_name
-        if settings_path.exists():
-            s = settings_path.read_text(encoding="utf-8")
-            s_new = re.sub(
-                r'(id\s*\(?\s*["\']com\.android\.application["\']\s*\)?\s+version\s+["\'])8\.[01]\.\d+(["\'])',
-                r"\g<1>8.2.2\g<2>",
-                s,
-            )
-            if s_new != s:
-                settings_path.write_text(s_new, encoding="utf-8")
-                print(f"Updated AGP version in {settings_path} -> 8.2.2")
-
-    # Dự phòng: tự động nâng compileSdk >= 36 cho mọi plugin subproject nếu có plugin nào khai báo thấp hơn
-    # và tắt task Lint phụ trên subprojects để tránh lỗi classpath khi build release
+    # Nâng compileSdk >= 36 cho mọi plugin subproject nếu có plugin nào khai báo thấp hơn (VD: jni 35 -> 36)
     for root_gradle in ["build.gradle", "build.gradle.kts"]:
         rg_path = ROOT / "android" / root_gradle
         if rg_path.exists():
             rg = rg_path.read_text(encoding="utf-8")
-            rg = re.sub(
-                r'(com\.android\.tools\.build:gradle:)8\.[01]\.\d+',
-                r"\g<1>8.2.2",
-                rg,
-            )
             if "Bumped compileSdk for" not in rg:
                 if root_gradle.endswith(".kts"):
                     rg += '''
@@ -113,11 +89,6 @@ subprojects {
             }
         }
     }
-    tasks.configureEach {
-        if (name.contains("Lint")) {
-            enabled = false
-        }
-    }
 }
 '''
                 else:
@@ -132,11 +103,6 @@ subprojects {
                     println("Bumped compileSdk for ${project.name} from ${current} to 36")
                 }
             }
-        }
-    }
-    tasks.configureEach { task ->
-        if (task.name.contains("Lint")) {
-            task.enabled = false
         }
     }
 }
