@@ -23,6 +23,32 @@ class _TargetsScreenState extends State<TargetsScreen> {
     super.dispose();
   }
 
+  Color _alertLevelColor(MonitorAlertLevel level) {
+    switch (level) {
+      case MonitorAlertLevel.soundAndVoice:
+        return AppTheme.danger;
+      case MonitorAlertLevel.phoneNotification:
+        return AppTheme.primary;
+      case MonitorAlertLevel.scheduleOnly:
+        return const Color(0xFF0F766E);
+      case MonitorAlertLevel.watchOnly:
+        return AppTheme.textSecondary;
+    }
+  }
+
+  IconData _alertLevelIcon(MonitorAlertLevel level) {
+    switch (level) {
+      case MonitorAlertLevel.soundAndVoice:
+        return Icons.record_voice_over_rounded;
+      case MonitorAlertLevel.phoneNotification:
+        return Icons.notifications_active_rounded;
+      case MonitorAlertLevel.scheduleOnly:
+        return Icons.event_available_rounded;
+      case MonitorAlertLevel.watchOnly:
+        return Icons.visibility_rounded;
+    }
+  }
+
   Future<void> _showAddTargetDialog() async {
     final textController = TextEditingController();
     var isGroup = true;
@@ -228,6 +254,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                 itemCount: filtered.length,
                 itemBuilder: (context, index) {
                   final t = filtered[index];
+                  final levelColor = _alertLevelColor(t.alertLevel);
                   return Card(
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -310,7 +337,14 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         color: AppTheme.textPrimary,
                                       ),
                                     ),
-                                    if (t.lastMessagePreview.isNotEmpty) ...[
+                                    if (t.isMonitored) ...[
+                                      const SizedBox(height: 3),
+                                      AppTagPill(
+                                        label: t.alertLevel.shortLabel,
+                                        color: levelColor,
+                                        icon: _alertLevelIcon(t.alertLevel),
+                                      ),
+                                    ] else if (t.lastMessagePreview.isNotEmpty) ...[
                                       const SizedBox(height: 2),
                                       Text(
                                         t.lastMessagePreview,
@@ -404,6 +438,50 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               ],
                             ),
                           ),
+                          if (t.isMonitored) ...[
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<MonitorAlertLevel>(
+                              initialValue: t.alertLevel,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Mức độ quan trọng & thông báo',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                              ),
+                              items: MonitorAlertLevel.values
+                                  .map((lvl) => DropdownMenuItem(
+                                        value: lvl,
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              _alertLevelIcon(lvl),
+                                              size: 16,
+                                              color: _alertLevelColor(lvl),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                lvl.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 12.5),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ))
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  c.updateTargetAlertLevel(t.id, val);
+                                }
+                              },
+                            ),
+                          ],
                           if (t.autoReplyEnabled)
                             InkWell(
                               borderRadius: BorderRadius.circular(10),

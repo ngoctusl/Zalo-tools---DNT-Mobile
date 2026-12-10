@@ -43,6 +43,32 @@ class ZaloJsBridge {
     return false;
   }
 
+  function detectAdminRole(node) {
+    if (!node) return { isAdmin: false, role: '' };
+    try {
+      var scope = node.closest('.chat-item') || node;
+      var keyEl = scope.querySelector(
+        '.fa-key, [class*="key-icon"], [class*="key_icon"], [class*="admin-key"], [class*="leader"], [class*="deputy"], [class*="owner"], [data-id*="Key"], [title*="Trưởng nhóm"], [title*="Phó nhóm"], [aria-label*="Trưởng nhóm"], [aria-label*="Phó nhóm"]'
+      );
+      if (keyEl) {
+        var label = ((keyEl.getAttribute('title') || '') + ' ' + (keyEl.getAttribute('aria-label') || '') + ' ' + (keyEl.className || '')).toLowerCase();
+        if (label.indexOf('phó') !== -1 || label.indexOf('deputy') !== -1 || label.indexOf('silver') !== -1) {
+          return { isAdmin: true, role: 'Phó nhóm' };
+        }
+        return { isAdmin: true, role: 'Trưởng nhóm' };
+      }
+      // Kiểm tra badge chìa khóa trên avatar trong Zalo Web
+      var avatarBadge = scope.querySelector('.zavatar-container [class*="badge"], .chat-avatar [class*="icon"], .zavatar-container svg');
+      if (avatarBadge) {
+        var cls = (avatarBadge.className && avatarBadge.className.toString ? avatarBadge.className.toString() : '').toLowerCase();
+        if (cls.indexOf('key') !== -1 || cls.indexOf('admin') !== -1 || cls.indexOf('gold') !== -1 || cls.indexOf('silver') !== -1) {
+          return { isAdmin: true, role: cls.indexOf('silver') !== -1 ? 'Phó nhóm' : 'Trưởng nhóm' };
+        }
+      }
+    } catch (e) {}
+    return { isAdmin: false, role: '' };
+  }
+
   function extractCleanNodeText(node, senderName) {
     if (!node) return '';
     try {
@@ -178,6 +204,9 @@ class ZaloJsBridge {
       );
       var messages = [];
       var startIdx = Math.max(0, msgNodes.length - 30);
+      var lastSender = '';
+      var lastIsAdmin = false;
+      var lastRole = '';
 
       for (var i = startIdx; i < msgNodes.length; i++) {
         var node = msgNodes[i];
@@ -187,7 +216,34 @@ class ZaloJsBridge {
                      !!node.closest('.me');
 
         var senderEl = node.querySelector('.message-sender-name, .chat-sender, [class*="sender-name"]');
-        var sender = isSelf ? 'Tôi' : (senderEl ? normalizeTitle(senderEl.innerText || '') : targetName);
+        var rawSender = senderEl ? normalizeTitle(senderEl.innerText || '') : '';
+        var roleInfo = detectAdminRole(node);
+
+        var sender = '';
+        var isGroupAdmin = false;
+        var senderRole = '';
+
+        if (isSelf) {
+          sender = 'Tôi';
+          lastSender = 'Tôi';
+          lastIsAdmin = false;
+          lastRole = '';
+        } else if (rawSender) {
+          sender = rawSender;
+          isGroupAdmin = roleInfo.isAdmin;
+          senderRole = roleInfo.role;
+          lastSender = sender;
+          lastIsAdmin = isGroupAdmin;
+          lastRole = senderRole;
+        } else if (lastSender && lastSender !== 'Tôi') {
+          sender = lastSender;
+          isGroupAdmin = roleInfo.isAdmin || lastIsAdmin;
+          senderRole = roleInfo.role || lastRole;
+        } else {
+          sender = targetName;
+          isGroupAdmin = roleInfo.isAdmin;
+          senderRole = roleInfo.role;
+        }
 
         // Chỉ lấy đúng HH:mm, tránh match nhầm container lớn chứa chữ "time"
         var timeEl = node.querySelector('.card-send-time__sendTime, .chat-time, span[class*="sendTime"], [data-id*="Time"]');
@@ -239,6 +295,8 @@ class ZaloJsBridge {
             text: text,
             timeLabel: timeLabel,
             isSelf: isSelf,
+            isGroupAdmin: isGroupAdmin,
+            senderRole: senderRole,
             attachments: attachments
           });
         }
@@ -253,6 +311,34 @@ class ZaloJsBridge {
     } catch (e) {
       postToFlutter({ type: 'error', message: 'scanActiveChat: ' + e.message });
       return 0;
+    }
+  };
+
+  window.__zaloWatchClickFileDownload = function(fileName) {
+    try {
+      var wanted = normalizeTitle(fileName).toLowerCase();
+      if (!wanted) return false;
+      var cards = document.querySelectorAll('.card--file, [data-id*="File"], [class*="file-message"]');
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i];
+        var txt = normalizeTitle(card.innerText || card.textContent || '').toLowerCase();
+        var titleEl = card.querySelector('[title]');
+        var titleAttr = titleEl ? normalizeTitle(titleEl.getAttribute('title') || '').toLowerCase() : '';
+        if (txt.indexOf(wanted) !== -1 || titleAttr === wanted) {
+          var dlBtn = card.querySelector(
+            '[data-id*="Download"], [title*="Tải"], [title*="Lưu"], .fa-download, [class*="download"], button'
+          );
+          if (dlBtn) {
+            dlBtn.click();
+            return true;
+          }
+          card.click();
+          return true;
+        }
+      }
+      return false;
+    } catch (e) {
+      return false;
     }
   };
 
@@ -362,6 +448,10 @@ class ZaloJsBridge {
     required String sender,
   }) {
     return 'window.__zaloWatchFetchFileBase64(${jsonEncode(url)}, ${jsonEncode(fileName)}, ${jsonEncode(targetName)}, ${jsonEncode(sender)});';
+  }
+
+  static String buildClickFileDownloadCall(String fileName) {
+    return 'window.__zaloWatchClickFileDownload(${jsonEncode(fileName)});';
   }
 
   static String buildSendReplyCall(String replyText) {

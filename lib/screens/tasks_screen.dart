@@ -18,6 +18,8 @@ class TasksScreen extends StatefulWidget {
 class _TasksScreenState extends State<TasksScreen> {
   String _filter = 'pending'; // pending | high | in_progress | done | all
   TaskCategory? _categoryFilter; // null = tất cả danh mục
+  final Set<String> _collapsedTaskGroups = {};
+  final Set<String> _collapsedReminderGroups = {};
 
   Color _priorityColor(TaskPriority p) {
     switch (p) {
@@ -614,6 +616,197 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Widget _buildTaskItemCard(AppController c, WorkTask t) {
+    final prioColor = _priorityColor(t.priority);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(width: 4, color: prioColor),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 10, 10, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Checkbox(
+                            value: t.isCompleted,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            onChanged: (_) => c.toggleTaskCompleted(t.id),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              t.title,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
+                                color: t.isCompleted
+                                    ? AppTheme.textSecondary
+                                    : AppTheme.textPrimary,
+                                decoration: t.isCompleted
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (t.description.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(32, 4, 0, 2),
+                        child: Text(
+                          t.description,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      ),
+                    if (t.deadline.isNotEmpty ||
+                        t.location.isNotEmpty ||
+                        t.assignee.isNotEmpty ||
+                        t.requiredDocs.isNotEmpty ||
+                        t.notes.isNotEmpty)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.fromLTRB(32, 6, 0, 0),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (t.deadline.isNotEmpty)
+                              _buildDetailLine(
+                                  Icons.schedule_rounded, 'Hạn', t.deadline),
+                            if (t.location.isNotEmpty)
+                              _buildDetailLine(Icons.location_on_outlined,
+                                  'Địa điểm', t.location),
+                            if (t.assignee.isNotEmpty)
+                              _buildDetailLine(Icons.person_outline_rounded,
+                                  'Phụ trách', t.assignee),
+                            if (t.requiredDocs.isNotEmpty)
+                              _buildDetailLine(Icons.folder_copy_outlined,
+                                  'Hồ sơ', t.requiredDocs),
+                            if (t.notes.isNotEmpty)
+                              _buildDetailLine(Icons.sticky_note_2_outlined,
+                                  'Ghi chú', t.notes),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 32),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AppTagPill(
+                            label: _priorityLabel(t.priority),
+                            color: prioColor,
+                            filled: true,
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => c.updateTaskStatus(
+                              t.id,
+                              _nextStatus(t.status),
+                            ),
+                            child: AppTagPill(
+                              label: t.status.label,
+                              color: _statusColor(t.status),
+                              icon: Icons.sync_rounded,
+                            ),
+                          ),
+                          AppTagPill(
+                            label: t.category.shortLabel,
+                            color: AppTheme.primary,
+                            icon: _categoryIcon(t.category),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 32),
+                      child: Row(
+                        children: [
+                          Text(
+                            DateFormat('dd/MM HH:mm').format(t.createdAt),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: 'Đọc công việc bằng giọng Việt',
+                            icon: const Icon(Icons.volume_up_rounded, size: 18),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                c.speakText(t.buildSpokenDescription()),
+                          ),
+                          IconButton(
+                            tooltip: 'Đặt báo thức',
+                            icon: const Icon(Icons.alarm_add_rounded, size: 18),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _openReminderEditor(fromTask: t),
+                          ),
+                          IconButton(
+                            tooltip: 'Sửa chi tiết',
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _openTaskEditor(existing: t),
+                          ),
+                          IconButton(
+                            tooltip: 'Xóa',
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: AppTheme.danger,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => c.deleteTask(t.id),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTasksTab(BuildContext context) {
     final c = widget.controller;
     final urgentCount = c.tasks
@@ -636,6 +829,14 @@ class _TasksScreenState extends State<TasksScreen> {
       }
       return true;
     }).toList();
+
+    final grouped = <String, List<WorkTask>>{};
+    for (final t in filtered) {
+      final key =
+          t.sourceTarget.trim().isEmpty ? 'Thủ công' : t.sourceTarget.trim();
+      grouped.putIfAbsent(key, () => []).add(t);
+    }
+    final groupKeys = grouped.keys.toList();
 
     return Scaffold(
       body: Column(
@@ -790,12 +991,12 @@ class _TasksScreenState extends State<TasksScreen> {
             ),
           ),
           Expanded(
-            child: filtered.isEmpty
+            child: groupKeys.isEmpty
                 ? AppEmptyState(
                     icon: Icons.task_alt_rounded,
                     title: 'Không có công việc nào ở mục này',
                     message:
-                        'AI sẽ tự động tổng hợp công việc từ tin nhắn/file hữu ích, hoặc bạn có thể thêm thủ công ngay.',
+                        'AI sẽ tự động tổng hợp công việc từ tin nhắn/file hữu ích theo từng nhóm, hoặc bạn có thể thêm thủ công ngay.',
                     action: FilledButton.icon(
                       onPressed: () => _openTaskEditor(),
                       icon: const Icon(Icons.add_task_rounded, size: 18),
@@ -804,240 +1005,93 @@ class _TasksScreenState extends State<TasksScreen> {
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(12, 2, 12, 84),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, idx) {
-                      final t = filtered[idx];
-                      final prioColor = _priorityColor(t.priority);
+                    itemCount: groupKeys.length,
+                    itemBuilder: (context, gIdx) {
+                      final groupName = groupKeys[gIdx];
+                      final groupTasks = grouped[groupName]!;
+                      final isExpanded =
+                          !_collapsedTaskGroups.contains(groupName);
+                      final gUrgent = groupTasks
+                          .where((t) =>
+                              t.priority == TaskPriority.high && !t.isCompleted)
+                          .length;
+
                       return Card(
-                        clipBehavior: Clip.antiAlias,
-                        child: IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Container(width: 4.5, color: prioColor),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                      10, 10, 12, 10),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
+                        margin: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () => setState(() {
+                                if (isExpanded) {
+                                  _collapsedTaskGroups.add(groupName);
+                                } else {
+                                  _collapsedTaskGroups.remove(groupName);
+                                }
+                              }),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 36,
+                                      height: 36,
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.primarySoft,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Icon(
+                                        Icons.groups_rounded,
+                                        color: AppTheme.primary,
+                                        size: 20,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          SizedBox(
-                                            width: 28,
-                                            height: 28,
-                                            child: Checkbox(
-                                              value: t.isCompleted,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                              ),
-                                              onChanged: (_) =>
-                                                  c.toggleTaskCompleted(t.id),
+                                          Text(
+                                            groupName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 15.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppTheme.textPrimary,
                                             ),
                                           ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.only(top: 3),
-                                              child: Text(
-                                                t.title,
-                                                style: TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: 14.5,
-                                                  color: t.isCompleted
-                                                      ? AppTheme.textSecondary
-                                                      : AppTheme.textPrimary,
-                                                  decoration: t.isCompleted
-                                                      ? TextDecoration
-                                                          .lineThrough
-                                                      : null,
-                                                ),
-                                              ),
+                                          Text(
+                                            '${groupTasks.length} công việc${gUrgent > 0 ? " • $gUrgent gấp" : ""}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: gUrgent > 0
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color: gUrgent > 0
+                                                  ? AppTheme.danger
+                                                  : AppTheme.textSecondary,
                                             ),
                                           ),
                                         ],
                                       ),
-                                      if (t.description.isNotEmpty)
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                              34, 4, 0, 2),
-                                          child: Text(
-                                            t.description,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              height: 1.4,
-                                              color: AppTheme.textSecondary,
-                                            ),
-                                          ),
-                                        ),
-                                      if (t.deadline.isNotEmpty ||
-                                          t.location.isNotEmpty ||
-                                          t.assignee.isNotEmpty ||
-                                          t.requiredDocs.isNotEmpty ||
-                                          t.notes.isNotEmpty)
-                                        Container(
-                                          width: double.infinity,
-                                          margin: const EdgeInsets.fromLTRB(
-                                              34, 8, 0, 0),
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFF8FAFC),
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                            border: Border.all(
-                                                color: AppTheme.border),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              if (t.deadline.isNotEmpty)
-                                                _buildDetailLine(
-                                                  Icons.schedule_rounded,
-                                                  'Hạn',
-                                                  t.deadline,
-                                                ),
-                                              if (t.location.isNotEmpty)
-                                                _buildDetailLine(
-                                                  Icons.location_on_outlined,
-                                                  'Địa điểm',
-                                                  t.location,
-                                                ),
-                                              if (t.assignee.isNotEmpty)
-                                                _buildDetailLine(
-                                                  Icons.person_outline_rounded,
-                                                  'Phụ trách',
-                                                  t.assignee,
-                                                ),
-                                              if (t.requiredDocs.isNotEmpty)
-                                                _buildDetailLine(
-                                                  Icons.folder_copy_outlined,
-                                                  'Hồ sơ',
-                                                  t.requiredDocs,
-                                                ),
-                                              if (t.notes.isNotEmpty)
-                                                _buildDetailLine(
-                                                  Icons.sticky_note_2_outlined,
-                                                  'Ghi chú',
-                                                  t.notes,
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      const SizedBox(height: 10),
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.only(left: 34),
-                                        child: Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: [
-                                            AppTagPill(
-                                              label: _priorityLabel(t.priority),
-                                              color: prioColor,
-                                              filled: true,
-                                            ),
-                                            InkWell(
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              onTap: () => c.updateTaskStatus(
-                                                t.id,
-                                                _nextStatus(t.status),
-                                              ),
-                                              child: AppTagPill(
-                                                label: t.status.label,
-                                                color: _statusColor(t.status),
-                                                icon: Icons.sync_rounded,
-                                              ),
-                                            ),
-                                            AppTagPill(
-                                              label: t.category.shortLabel,
-                                              color: AppTheme.primary,
-                                              icon: _categoryIcon(t.category),
-                                            ),
-                                            AppTagPill(
-                                              label: t.sourceTarget,
-                                              color: const Color(0xFF475569),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.only(left: 34),
-                                        child: Row(
-                                          children: [
-                                            Text(
-                                              DateFormat('dd/MM HH:mm')
-                                                  .format(t.createdAt),
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: AppTheme.textSecondary,
-                                              ),
-                                            ),
-                                            const Spacer(),
-                                            IconButton(
-                                              tooltip:
-                                                  'Đọc công việc bằng giọng Việt',
-                                              icon: const Icon(
-                                                  Icons.volume_up_rounded,
-                                                  size: 19),
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              onPressed: () => c.speakText(
-                                                  t.buildSpokenDescription()),
-                                            ),
-                                            IconButton(
-                                              tooltip: 'Đặt báo thức',
-                                              icon: const Icon(
-                                                  Icons.alarm_add_rounded,
-                                                  size: 19),
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              onPressed: () =>
-                                                  _openReminderEditor(
-                                                      fromTask: t),
-                                            ),
-                                            IconButton(
-                                              tooltip: 'Sửa chi tiết',
-                                              icon: const Icon(
-                                                  Icons.edit_outlined,
-                                                  size: 19),
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              onPressed: () =>
-                                                  _openTaskEditor(existing: t),
-                                            ),
-                                            IconButton(
-                                              tooltip: 'Xóa',
-                                              icon: const Icon(
-                                                Icons.delete_outline_rounded,
-                                                size: 19,
-                                                color: AppTheme.danger,
-                                              ),
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              onPressed: () =>
-                                                  c.deleteTask(t.id),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                    Icon(
+                                      isExpanded
+                                          ? Icons.keyboard_arrow_up_rounded
+                                          : Icons.keyboard_arrow_down_rounded,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                            if (isExpanded)
+                              ...groupTasks
+                                  .map((t) => _buildTaskItemCard(c, t)),
+                          ],
                         ),
                       );
                     },
@@ -1053,17 +1107,170 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Widget _buildReminderItemCard(AppController c, ReminderItem r) {
+    final isPast =
+        r.repeat == ReminderRepeat.once && r.triggerAt.isBefore(DateTime.now());
+    final accent = r.isUrgent
+        ? AppTheme.danger
+        : (r.enabled ? AppTheme.primary : AppTheme.textSecondary);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Column(
+                  children: [
+                    Text(
+                      DateFormat('HH:mm').format(r.scheduledAt),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: accent,
+                      ),
+                    ),
+                    Text(
+                      DateFormat('dd/MM').format(r.scheduledAt),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      r.title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14.5,
+                        color: isPast
+                            ? AppTheme.textSecondary
+                            : AppTheme.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Báo lúc ${DateFormat('HH:mm dd/MM').format(r.triggerAt)}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: r.enabled,
+                onChanged: (v) => c.toggleReminderEnabled(r.id, v),
+              ),
+            ],
+          ),
+          if (r.description.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              r.description,
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: AppTheme.textSecondary,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (r.isUrgent)
+                const AppTagPill(
+                  label: 'Gấp • Nhắc 3 lần',
+                  color: AppTheme.danger,
+                  icon: Icons.notifications_active_rounded,
+                  filled: true,
+                ),
+              AppTagPill(
+                label: r.alertMode.shortLabel,
+                color: AppTheme.primary,
+                icon: r.alertMode.usesVoice
+                    ? Icons.record_voice_over_rounded
+                    : Icons.alarm_rounded,
+              ),
+              AppTagPill(
+                label: _leadLabel(r.leadMinutes),
+                color: const Color(0xFF475569),
+              ),
+              AppTagPill(
+                label: r.repeat.displayName,
+                color: const Color(0xFF475569),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: () => c.testReminder(r),
+                icon: const Icon(Icons.volume_up_rounded, size: 15),
+                label: const Text('Thử ngay', style: TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                onPressed: () => _openReminderEditor(existing: r),
+                icon: const Icon(Icons.edit_rounded, size: 15),
+                label: const Text('Sửa', style: TextStyle(fontSize: 12)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded,
+                    size: 19, color: AppTheme.danger),
+                onPressed: () => c.deleteReminder(r.id),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRemindersTab(BuildContext context) {
     final c = widget.controller;
     final items = c.reminders;
 
+    final grouped = <String, List<ReminderItem>>{};
+    for (final r in items) {
+      final key =
+          r.sourceTarget.trim().isEmpty ? 'Thủ công' : r.sourceTarget.trim();
+      grouped.putIfAbsent(key, () => []).add(r);
+    }
+    final groupKeys = grouped.keys.toList();
+
     return Scaffold(
-      body: items.isEmpty
+      body: groupKeys.isEmpty
           ? AppEmptyState(
               icon: Icons.alarm_on_rounded,
               title: 'Chưa có lịch hẹn hay báo thức nào',
               message:
-                  'AI sẽ tự động phát hiện lịch họp, hạn nộp từ nhóm đánh dấu hoặc bạn có thể đặt lịch thủ công.',
+                  'AI sẽ tự động phát hiện lịch họp, hạn nộp từ nhóm đánh dấu và gom theo từng nhóm tại đây.',
               action: FilledButton.icon(
                 onPressed: () => _openReminderEditor(),
                 icon: const Icon(Icons.add_alarm_rounded, size: 18),
@@ -1072,154 +1279,82 @@ class _TasksScreenState extends State<TasksScreen> {
             )
           : ListView.builder(
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 84),
-              itemCount: items.length,
-              itemBuilder: (context, idx) {
-                final r = items[idx];
-                final isPast = r.repeat == ReminderRepeat.once &&
-                    r.triggerAt.isBefore(DateTime.now());
-                final accent = r.isUrgent
-                    ? AppTheme.danger
-                    : (r.enabled ? AppTheme.primary : AppTheme.textSecondary);
+              itemCount: groupKeys.length,
+              itemBuilder: (context, gIdx) {
+                final groupName = groupKeys[gIdx];
+                final groupRems = grouped[groupName]!;
+                final isExpanded =
+                    !_collapsedReminderGroups.contains(groupName);
+                final activeInGroup = groupRems.where((r) => r.enabled).length;
 
                 return Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 8),
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.10),
-                                borderRadius: BorderRadius.circular(12),
+                  margin: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => setState(() {
+                          if (isExpanded) {
+                            _collapsedReminderGroups.add(groupName);
+                          } else {
+                            _collapsedReminderGroups.remove(groupName);
+                          }
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.primarySoft,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(
+                                  Icons.alarm_on_rounded,
+                                  color: AppTheme.primary,
+                                  size: 20,
+                                ),
                               ),
-                              child: Column(
-                                children: [
-                                  Text(
-                                    DateFormat('HH:mm').format(r.scheduledAt),
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w800,
-                                      color: accent,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      groupName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppTheme.textPrimary,
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    DateFormat('dd/MM').format(r.scheduledAt),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: accent,
+                                    Text(
+                                      '${groupRems.length} lịch hẹn • $activeInGroup đang bật',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppTheme.textSecondary,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    r.title,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15,
-                                      color: isPast
-                                          ? AppTheme.textSecondary
-                                          : AppTheme.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Báo lúc ${DateFormat('HH:mm dd/MM').format(r.triggerAt)}',
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: AppTheme.textSecondary,
-                                    ),
-                                  ),
-                                ],
+                              Icon(
+                                isExpanded
+                                    ? Icons.keyboard_arrow_up_rounded
+                                    : Icons.keyboard_arrow_down_rounded,
+                                color: AppTheme.textSecondary,
                               ),
-                            ),
-                            Switch(
-                              value: r.enabled,
-                              onChanged: (v) =>
-                                  c.toggleReminderEnabled(r.id, v),
-                            ),
-                          ],
-                        ),
-                        if (r.description.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            r.description,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: AppTheme.textSecondary,
-                            ),
+                            ],
                           ),
-                        ],
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            if (r.isUrgent)
-                              const AppTagPill(
-                                label: 'Gấp • Nhắc 3 lần',
-                                color: AppTheme.danger,
-                                icon: Icons.notifications_active_rounded,
-                                filled: true,
-                              ),
-                            AppTagPill(
-                              label: r.alertMode.shortLabel,
-                              color: AppTheme.primary,
-                              icon: r.alertMode.usesVoice
-                                  ? Icons.record_voice_over_rounded
-                                  : Icons.alarm_rounded,
-                            ),
-                            AppTagPill(
-                              label: _leadLabel(r.leadMinutes),
-                              color: const Color(0xFF475569),
-                            ),
-                            AppTagPill(
-                              label: r.repeat.displayName,
-                              color: const Color(0xFF475569),
-                            ),
-                            AppTagPill(
-                              label: r.isAutoExtracted
-                                  ? 'AI • ${r.sourceTarget}'
-                                  : r.sourceTarget,
-                              color: const Color(0xFF0F766E),
-                            ),
-                          ],
                         ),
-                        const SizedBox(height: 6),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            TextButton.icon(
-                              onPressed: () => c.testReminder(r),
-                              icon: const Icon(Icons.volume_up_rounded,
-                                  size: 16),
-                              label: const Text('Thử ngay'),
-                            ),
-                            TextButton.icon(
-                              onPressed: () =>
-                                  _openReminderEditor(existing: r),
-                              icon: const Icon(Icons.edit_rounded, size: 16),
-                              label: const Text('Sửa'),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded,
-                                  size: 20, color: AppTheme.danger),
-                              onPressed: () => c.deleteReminder(r.id),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                      ),
+                      if (isExpanded)
+                        ...groupRems.map((r) => _buildReminderItemCard(c, r)),
+                    ],
                   ),
                 );
               },

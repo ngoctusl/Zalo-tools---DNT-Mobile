@@ -3,19 +3,37 @@ class ZaloAttachment {
   final String url;
   final String mimeType;
   final String sizeLabel;
+  final String localPath;
 
   const ZaloAttachment({
     required this.name,
     required this.url,
     this.mimeType = '',
     this.sizeLabel = '',
+    this.localPath = '',
   });
+
+  ZaloAttachment copyWith({
+    String? url,
+    String? mimeType,
+    String? sizeLabel,
+    String? localPath,
+  }) {
+    return ZaloAttachment(
+      name: name,
+      url: url ?? this.url,
+      mimeType: mimeType ?? this.mimeType,
+      sizeLabel: sizeLabel ?? this.sizeLabel,
+      localPath: localPath ?? this.localPath,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'name': name,
         'url': url,
         'mimeType': mimeType,
         'sizeLabel': sizeLabel,
+        'localPath': localPath,
       };
 
   factory ZaloAttachment.fromJson(Map<String, dynamic> json) {
@@ -24,6 +42,7 @@ class ZaloAttachment {
       url: json['url'] as String? ?? '',
       mimeType: json['mimeType'] as String? ?? '',
       sizeLabel: json['sizeLabel'] as String? ?? '',
+      localPath: json['localPath'] as String? ?? '',
     );
   }
 }
@@ -35,6 +54,8 @@ class ZaloMessage {
   final String text;
   final String timeLabel;
   final bool isSelf;
+  final bool isGroupAdmin;
+  final String senderRole;
   final List<ZaloAttachment> attachments;
   final DateTime capturedAt;
   final bool analyzed;
@@ -46,6 +67,8 @@ class ZaloMessage {
     required this.text,
     this.timeLabel = '',
     this.isSelf = false,
+    this.isGroupAdmin = false,
+    this.senderRole = '',
     this.attachments = const [],
     required this.capturedAt,
     this.analyzed = false,
@@ -53,6 +76,9 @@ class ZaloMessage {
 
   ZaloMessage copyWith({
     bool? analyzed,
+    bool? isGroupAdmin,
+    String? senderRole,
+    List<ZaloAttachment>? attachments,
   }) {
     return ZaloMessage(
       id: id,
@@ -61,7 +87,9 @@ class ZaloMessage {
       text: text,
       timeLabel: timeLabel,
       isSelf: isSelf,
-      attachments: attachments,
+      isGroupAdmin: isGroupAdmin ?? this.isGroupAdmin,
+      senderRole: senderRole ?? this.senderRole,
+      attachments: attachments ?? this.attachments,
       capturedAt: capturedAt,
       analyzed: analyzed ?? this.analyzed,
     );
@@ -74,6 +102,8 @@ class ZaloMessage {
         'text': text,
         'timeLabel': timeLabel,
         'isSelf': isSelf,
+        'isGroupAdmin': isGroupAdmin,
+        'senderRole': senderRole,
         'attachments': attachments.map((e) => e.toJson()).toList(),
         'capturedAt': capturedAt.toIso8601String(),
         'analyzed': analyzed,
@@ -88,6 +118,8 @@ class ZaloMessage {
       text: json['text'] as String? ?? '',
       timeLabel: json['timeLabel'] as String? ?? '',
       isSelf: json['isSelf'] as bool? ?? false,
+      isGroupAdmin: json['isGroupAdmin'] as bool? ?? false,
+      senderRole: json['senderRole'] as String? ?? '',
       attachments: rawAttachments
           .whereType<Map<String, dynamic>>()
           .map(ZaloAttachment.fromJson)

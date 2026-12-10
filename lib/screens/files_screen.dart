@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../models/file_analysis.dart';
+import '../models/zalo_message.dart';
 import '../services/message_filter_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -17,6 +19,8 @@ class FilesScreen extends StatefulWidget {
 class _FilesScreenState extends State<FilesScreen> {
   static const _fileChannel = MethodChannel('zalo_tools_dnt/file_picker');
   int _segment = 0; // 0 = Files, 1 = Messages
+  final Set<String> _collapsedGroups = {};
+  bool _allCollapsed = false;
 
   Color _fileBadgeColor(String fileName) {
     final lower = fileName.toLowerCase();
@@ -81,6 +85,36 @@ class _FilesScreenState extends State<FilesScreen> {
     }
   }
 
+  Future<void> _handleOpenAttachment({
+    required ZaloAttachment att,
+    required String targetName,
+    required String sender,
+  }) async {
+    final status = await widget.controller.openOrFetchAttachment(
+      attachment: att,
+      targetName: targetName,
+      sender: sender,
+    );
+    if (!mounted) return;
+    if (status == 'triggered') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đang tải "${att.name}" từ Zalo Web để tóm tắt AI và mở xem...',
+          ),
+        ),
+      );
+    } else if (status == 'unavailable') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Hãy mở nhóm trên tab Zalo Web để tải và mở tệp này.',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _confirmClearMessages() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -106,13 +140,39 @@ class _FilesScreenState extends State<FilesScreen> {
     }
   }
 
+  void _toggleCollapseAll(Iterable<String> groupNames) {
+    setState(() {
+      if (_allCollapsed) {
+        _collapsedGroups.clear();
+        _allCollapsed = false;
+      } else {
+        _collapsedGroups.addAll(groupNames);
+        _allCollapsed = true;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final activeGroupNames = _segment == 0
+        ? c.fileAnalyses.map((f) => f.sourceTarget.isEmpty ? 'Khác' : f.sourceTarget).toSet()
+        : c.messages.map((m) => m.targetName.isEmpty ? 'Khác' : m.targetName).toSet();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Phân tích File & Tin nhắn'),
         actions: [
+          if (activeGroupNames.isNotEmpty)
+            IconButton(
+              tooltip: _allCollapsed ? 'Mở tất cả các nhóm' : 'Thu gọn các nhóm',
+              icon: Icon(
+                _allCollapsed
+                    ? Icons.unfold_more_rounded
+                    : Icons.unfold_less_rounded,
+              ),
+              onPressed: () => _toggleCollapseAll(activeGroupNames),
+            ),
           if (_segment == 1 && c.messages.isNotEmpty) ...[
             IconButton(
               tooltip: 'Lọc lại & dọn tin rác',
@@ -235,7 +295,7 @@ class _FilesScreenState extends State<FilesScreen> {
         icon: Icons.insert_drive_file_rounded,
         title: 'Chưa có tài liệu nào được phân tích',
         message:
-            'Khi nhóm theo dõi gửi PDF, Word, Excel hoặc Ảnh, AI sẽ tự động đọc và tóm tắt nội dung tại đây.',
+            'Khi nhóm theo dõi gửi PDF, Word, Excel hoặc Ảnh, AI sẽ tự động tải, tóm tắt và cho phép mở xem ngay tại đây.',
         action: FilledButton.icon(
           onPressed: _pickAndAnalyzeLocalFile,
           icon: const Icon(Icons.upload_file_rounded, size: 18),
@@ -244,53 +304,88 @@ class _FilesScreenState extends State<FilesScreen> {
       );
     }
 
+    final grouped = <String, List<FileAnalysis>>{};
+    for (final f in c.fileAnalyses) {
+      final key = f.sourceTarget.trim().isEmpty ? 'Khác' : f.sourceTarget.trim();
+      grouped.putIfAbsent(key, () => []).add(f);
+    }
+    final groupKeys = grouped.keys.toList();
+
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-      itemCount: c.fileAnalyses.length,
-      itemBuilder: (context, idx) {
-        final f = c.fileAnalyses[idx];
-        final badgeColor = _fileBadgeColor(f.fileName);
+      itemCount: groupKeys.length,
+      itemBuilder: (context, gIdx) {
+        final groupName = groupKeys[gIdx];
+        final items = grouped[groupName]!;
+        final isExpanded = !_collapsedGroups.contains(groupName);
+
         return Card(
-          child: Theme(
-            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-            child: ExpansionTile(
-              tilePadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              leading: Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(_fileBadgeIcon(f.fileName),
-                    color: badgeColor, size: 22),
-              ),
-              title: Text(
-                f.fileName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                  color: AppTheme.textPrimary,
-                ),
-              ),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  '${f.sourceTarget} • ${DateFormat('dd/MM HH:mm').format(f.analyzedAt)}',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.textSecondary,
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            children: [
+              InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => setState(() {
+                  if (isExpanded) {
+                    _collapsedGroups.add(groupName);
+                  } else {
+                    _collapsedGroups.remove(groupName);
+                  }
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppTheme.primarySoft,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.folder_shared_rounded,
+                            color: AppTheme.primary, size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              groupName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${items.length} tài liệu đã phân tích',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        isExpanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ],
                   ),
                 ),
               ),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                  child: Container(
-                    width: double.infinity,
+              if (isExpanded)
+                ...items.map((f) {
+                  final badgeColor = _fileBadgeColor(f.fileName);
+                  return Container(
+                    margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF8FAFC),
@@ -300,15 +395,71 @@ class _FilesScreenState extends State<FilesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Tóm tắt nội dung',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                            color: AppTheme.textPrimary,
-                          ),
+                        Row(
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: f.localPath.isNotEmpty
+                                  ? () => c.openLocalFile(f.localPath,
+                                      mimeType: f.mimeType)
+                                  : null,
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: badgeColor.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(_fileBadgeIcon(f.fileName),
+                                    color: badgeColor, size: 21),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    f.fileName,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${f.sender.isNotEmpty ? "${f.sender} • " : ""}${DateFormat('dd/MM HH:mm').format(f.analyzedAt)}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (f.localPath.isNotEmpty)
+                              FilledButton.tonalIcon(
+                                onPressed: () => c.openLocalFile(f.localPath,
+                                    mimeType: f.mimeType),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.primarySoft,
+                                  foregroundColor: AppTheme.primary,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  minimumSize: const Size(0, 30),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.open_in_new_rounded,
+                                    size: 14),
+                                label: const Text('Mở',
+                                    style: TextStyle(fontSize: 12)),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 8),
                         Text(
                           f.summary,
                           style: const TextStyle(
@@ -318,54 +469,38 @@ class _FilesScreenState extends State<FilesScreen> {
                           ),
                         ),
                         if (f.keyPoints.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Ý chính',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                              color: AppTheme.textPrimary,
-                            ),
-                          ),
+                          const SizedBox(height: 6),
                           ...f.keyPoints.map((kp) => Padding(
-                                padding: const EdgeInsets.only(top: 4),
+                                padding: const EdgeInsets.only(top: 3),
                                 child: Text(
                                   '• $kp',
                                   style: const TextStyle(
                                     fontSize: 12.5,
-                                    height: 1.4,
+                                    height: 1.35,
+                                    color: AppTheme.textSecondary,
                                   ),
                                 ),
                               )),
                         ],
                         if (f.extractedTasks.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Công việc trích xuất',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                              color: AppTheme.success,
-                            ),
-                          ),
+                          const SizedBox(height: 6),
                           ...f.extractedTasks.map((t) => Padding(
-                                padding: const EdgeInsets.only(top: 4),
+                                padding: const EdgeInsets.only(top: 3),
                                 child: Text(
                                   '✓ $t',
                                   style: const TextStyle(
                                     fontSize: 12.5,
                                     color: AppTheme.success,
-                                    fontWeight: FontWeight.w500,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               )),
                         ],
                       ],
                     ),
-                  ),
-                ),
-              ],
-            ),
+                  );
+                }),
+            ],
           ),
         );
       },
@@ -383,6 +518,13 @@ class _FilesScreenState extends State<FilesScreen> {
     }
 
     final reversed = c.messages.reversed.toList();
+    final grouped = <String, List<ZaloMessage>>{};
+    for (final raw in reversed) {
+      final key = raw.targetName.trim().isEmpty ? 'Khác' : raw.targetName.trim();
+      grouped.putIfAbsent(key, () => []).add(raw);
+    }
+    final groupKeys = grouped.keys.toList();
+
     return Column(
       children: [
         Container(
@@ -399,7 +541,7 @@ class _FilesScreenState extends State<FilesScreen> {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Chỉ lưu thông tin hữu ích: công việc, lịch hẹn, thông báo, file & link.',
+                  'Gom theo nhóm (chạm để ẩn/hiện). Chạm vào tệp đính kèm để mở xem & tóm tắt AI.',
                   style: TextStyle(
                     fontSize: 12,
                     color: AppTheme.textPrimary,
@@ -413,161 +555,357 @@ class _FilesScreenState extends State<FilesScreen> {
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-            itemCount: reversed.length,
-            itemBuilder: (context, idx) {
-              final rawMsg = reversed[idx];
-              final m = MessageFilterService.sanitizeMessage(rawMsg);
-              final timeText = m.timeLabel.isNotEmpty
-                  ? m.timeLabel
-                  : DateFormat('HH:mm').format(m.capturedAt);
-              final initial = m.sender.isNotEmpty
-                  ? m.sender.trim().substring(0, 1).toUpperCase()
-                  : 'Z';
+            itemCount: groupKeys.length,
+            itemBuilder: (context, gIdx) {
+              final groupName = groupKeys[gIdx];
+              final groupMsgs = grouped[groupName]!;
+              final isExpanded = !_collapsedGroups.contains(groupName);
+              final fileCount = groupMsgs.fold<int>(
+                  0, (sum, m) => sum + m.attachments.length);
 
               return Card(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 10, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          CircleAvatar(
-                            radius: 17,
-                            backgroundColor: AppTheme.primarySoft,
-                            child: Text(
-                              initial,
-                              style: const TextStyle(
+                margin: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                  children: [
+                    // Header nhóm gom lại (tên nhóm to ở trên, có thể ẩn/hiện)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => setState(() {
+                        if (isExpanded) {
+                          _collapsedGroups.add(groupName);
+                        } else {
+                          _collapsedGroups.remove(groupName);
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
                                 color: AppTheme.primary,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
+                                borderRadius: BorderRadius.circular(11),
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  m.sender,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                              child: Center(
+                                child: Text(
+                                  groupName.substring(0, 1).toUpperCase(),
                                   style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 14,
-                                    color: AppTheme.textPrimary,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 16,
                                   ),
                                 ),
-                                if (m.targetName.isNotEmpty)
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
                                   Text(
-                                    m.targetName,
+                                    groupName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: AppTheme.primary,
-                                      fontWeight: FontWeight.w600,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTheme.textPrimary,
                                     ),
                                   ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF1F5F9),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              timeText,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppTheme.textSecondary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Xóa tin này',
-                            icon: const Icon(Icons.close_rounded,
-                                size: 17, color: AppTheme.textSecondary),
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
-                            ),
-                            onPressed: () => c.deleteMessage(rawMsg.id),
-                          ),
-                        ],
-                      ),
-                      if (m.text.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: Text(
-                            m.text,
-                            softWrap: true,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              height: 1.45,
-                              color: AppTheme.textPrimary,
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (m.attachments.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: m.attachments.map((a) {
-                            final fColor = _fileBadgeColor(a.name);
-                            return Container(
-                              constraints: const BoxConstraints(maxWidth: 280),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: fColor.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: fColor.withValues(alpha: 0.25),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(_fileBadgeIcon(a.name),
-                                      size: 16, color: fColor),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      a.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppTheme.textPrimary,
-                                      ),
+                                  Text(
+                                    '${groupMsgs.length} tin hữu ích${fileCount > 0 ? " • $fileCount tệp" : ""}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppTheme.textSecondary,
                                     ),
                                   ),
                                 ],
                               ),
-                            );
-                          }).toList(),
+                            ),
+                            Icon(
+                              isExpanded
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ],
                         ),
-                      ],
-                    ],
-                  ),
+                      ),
+                    ),
+                    if (isExpanded)
+                      ...groupMsgs.map((rawMsg) {
+                        final m = MessageFilterService.sanitizeMessage(rawMsg);
+                        final timeText = m.timeLabel.isNotEmpty
+                            ? m.timeLabel
+                            : DateFormat('HH:mm').format(m.capturedAt);
+                        final isAdmin = m.isGroupAdmin;
+                        final senderColor = isAdmin
+                            ? AppTheme.danger
+                            : AppTheme.textSecondary;
+
+                        return Container(
+                          margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isAdmin
+                                  ? AppTheme.danger.withValues(alpha: 0.25)
+                                  : AppTheme.border,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Tên nhóm to bên trên, tên người gửi nhỏ hơn bên dưới (đỏ nếu trưởng/phó nhóm)
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          m.targetName.isNotEmpty
+                                              ? m.targetName
+                                              : groupName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14.5,
+                                            color: AppTheme.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Row(
+                                          children: [
+                                            if (isAdmin) ...[
+                                              const Icon(
+                                                Icons.vpn_key_rounded,
+                                                size: 13,
+                                                color: AppTheme.danger,
+                                              ),
+                                              const SizedBox(width: 4),
+                                            ],
+                                            Flexible(
+                                              child: Text(
+                                                m.senderRole.isNotEmpty
+                                                    ? '${m.sender} (${m.senderRole})'
+                                                    : m.sender,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: isAdmin
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w600,
+                                                  color: senderColor,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(7),
+                                      border: Border.all(color: AppTheme.border),
+                                    ),
+                                    child: Text(
+                                      timeText,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.textSecondary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Xóa tin này',
+                                    icon: const Icon(Icons.close_rounded,
+                                        size: 16,
+                                        color: AppTheme.textSecondary),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 26,
+                                      minHeight: 26,
+                                    ),
+                                    onPressed: () => c.deleteMessage(rawMsg.id),
+                                  ),
+                                ],
+                              ),
+                              if (m.text.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    m.text,
+                                    softWrap: true,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.45,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (m.attachments.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                ...m.attachments.map((att) {
+                                  final fColor = _fileBadgeColor(att.name);
+                                  final analysis = c.findFileAnalysis(
+                                    att.name,
+                                    targetName: m.targetName,
+                                  );
+                                  return Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(top: 6),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: fColor.withValues(alpha: 0.30),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          onTap: () => _handleOpenAttachment(
+                                            att: att,
+                                            targetName: m.targetName,
+                                            sender: m.sender,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 8,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Container(
+                                                  width: 30,
+                                                  height: 30,
+                                                  decoration: BoxDecoration(
+                                                    color: fColor.withValues(
+                                                        alpha: 0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
+                                                  ),
+                                                  child: Icon(
+                                                    _fileBadgeIcon(att.name),
+                                                    size: 17,
+                                                    color: fColor,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        att.name,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          fontSize: 12.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: AppTheme
+                                                              .textPrimary,
+                                                        ),
+                                                      ),
+                                                      Text(
+                                                        analysis != null
+                                                            ? 'Chạm để mở tệp'
+                                                            : 'Chạm để tải, tóm tắt AI & mở tệp',
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          color: fColor,
+                                                          fontWeight:
+                                                              FontWeight.w500,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                Icon(
+                                                  Icons.open_in_new_rounded,
+                                                  size: 17,
+                                                  color: fColor,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        if (analysis != null)
+                                          Container(
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.fromLTRB(
+                                                10, 6, 10, 8),
+                                            decoration: BoxDecoration(
+                                              color: AppTheme.primarySoft
+                                                  .withValues(alpha: 0.45),
+                                              borderRadius:
+                                                  const BorderRadius.vertical(
+                                                bottom: Radius.circular(9),
+                                              ),
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                const Text(
+                                                  'Tóm tắt nội dung file:',
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppTheme.primary,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  analysis.summary,
+                                                  style: const TextStyle(
+                                                    fontSize: 12.5,
+                                                    height: 1.4,
+                                                    color: AppTheme.textPrimary,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
                 ),
               );
             },

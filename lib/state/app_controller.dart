@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
 import '../models/app_settings.dart';
@@ -23,6 +24,8 @@ class AppController extends ChangeNotifier {
   final AiService _ai = AiService();
   final ReminderService _reminderService = ReminderService.instance;
   final PermissionService _permissionService = PermissionService.instance;
+  static const _fileChannel = MethodChannel('zalo_tools_dnt/file_picker');
+  String _pendingOpenFileName = '';
 
   AppSettings settings = const AppSettings();
   List<MonitoredTarget> targets = [];
@@ -379,13 +382,23 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  MonitorAlertLevel _alertLevelForTarget(String targetName) {
+    final idx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    if (idx < 0) return MonitorAlertLevel.soundAndVoice;
+    return targets[idx].alertLevel;
+  }
+
   Future<void> _dispatchSmartAlerts({
     required String targetName,
     required String summary,
     required String voiceSummary,
     required List<WorkTask> newTasks,
     required List<ReminderItem> newReminders,
+    MonitorAlertLevel? alertLevel,
   }) async {
+    final level = alertLevel ?? _alertLevelForTarget(targetName);
     final spoken = settings.smartVoiceSummaryEnabled &&
             voiceSummary.trim().isNotEmpty
         ? voiceSummary.trim()
@@ -393,12 +406,20 @@ class AppController extends ChangeNotifier {
 
     lastSmartVoiceSummary = spoken;
 
+    if (!level.shouldNotify) {
+      return;
+    }
+
+    final allowVoice = level.shouldSpeakVoice &&
+        (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled);
+
     final urgentTasks =
         newTasks.where((t) => t.priority == TaskPriority.high).toList();
     final hasUrgentReminder = newReminders.any((r) => r.isUrgent);
 
     if ((urgentTasks.isNotEmpty || hasUrgentReminder) &&
-        settings.urgentRepeatThreeTimes) {
+        settings.urgentRepeatThreeTimes &&
+        level == MonitorAlertLevel.soundAndVoice) {
       final urgentTitle = urgentTasks.isNotEmpty
           ? urgentTasks.first.title
           : 'Có việc gấp từ $targetName';
@@ -408,23 +429,20 @@ class AppController extends ChangeNotifier {
         spokenText: spoken,
         sourceTarget: targetName,
         intervalMinutes: settings.urgentRepeatIntervalMinutes,
-        speakVoice:
-            settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled,
+        speakVoice: allowVoice,
         speechRate: settings.ttsSpeechRate,
       );
       return;
     }
 
-    if (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled) {
-      await _reminderService.notifyInstantVoice(
-        title: 'Tin mới từ $targetName',
-        body: summary,
-        spokenText: spoken,
-        sourceTarget: targetName,
-        speakNow: true,
-        speechRate: settings.ttsSpeechRate,
-      );
-    }
+    await _reminderService.notifyInstantVoice(
+      title: 'Tin mới từ $targetName',
+      body: summary,
+      spokenText: spoken,
+      sourceTarget: targetName,
+      speakNow: allowVoice,
+      speechRate: settings.ttsSpeechRate,
+    );
   }
 
   Future<void> _processActiveChat(
@@ -472,8 +490,9 @@ class AppController extends ChangeNotifier {
 
       for (final att in msg.attachments) {
         final fileKey = '$targetName::${att.name}';
-        if (att.url.isNotEmpty && !_processedFileKeys.contains(fileKey)) {
-          _processedFileKeys.add(fileKey);
+        if (_processedFileKeys.contains(fileKey)) continue;
+        _processedFileKeys.add(fileKey);
+        if (att.url.isNotEmpty) {
           unawaited(
             _fetchAttachmentSmart(
               url: att.url,
@@ -481,6 +500,14 @@ class AppController extends ChangeNotifier {
               targetName: targetName,
               sender: msg.sender,
               mimeHint: att.mimeType,
+            ),
+          );
+        } else if (_webController != null &&
+            !att.name.toLowerCase().endsWith('.jpg') &&
+            !att.name.toLowerCase().endsWith('.png')) {
+          unawaited(
+            _webController!.evaluateJavascript(
+              source: ZaloJsBridge.buildClickFileDownloadCall(att.name),
             ),
           );
         }
@@ -497,6 +524,13 @@ class AppController extends ChangeNotifier {
 
     targets[targetIndex] = target.copyWith(lastScannedAt: DateTime.now());
     await _storage.saveTargets(targets);
+
+    if (!target.alertLevel.shouldAnalyzeAndSchedule) {
+      statusLog =
+          'Đã lưu ${newMessages.length} tin hữu ích từ "$targetName" (chế độ chỉ theo dõi).';
+      notifyListeners();
+      return;
+    }
 
     if (!settings.hasConfiguredApi) {
       statusLog =
@@ -541,6 +575,7 @@ class AppController extends ChangeNotifier {
           voiceSummary: result.voiceSummary,
           newTasks: result.tasks,
           newReminders: result.reminders,
+          alertLevel: target.alertLevel,
         );
       }
 
@@ -611,6 +646,15 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      String savedPath = '';
+      try {
+        savedPath = await _fileChannel.invokeMethod<String>(
+              'saveFileToCache',
+              {'fileName': fileName, 'bytes': bytes},
+            ) ??
+            '';
+      } catch (_) {}
+
       final payload =
           FileParserService.parseBytes(fileName, bytes, mimeHint: mimeHint);
       final res = await _ai.analyzeFile(
@@ -628,14 +672,41 @@ class AppController extends ChangeNotifier {
         summary: res.summary,
         keyPoints: res.keyPoints,
         extractedTasks: res.extractedTasks,
+        localPath: savedPath,
         analyzedAt: DateTime.now(),
       );
 
-      fileAnalyses = [analysis, ...fileAnalyses];
+      fileAnalyses = [
+        analysis,
+        ...fileAnalyses.where((f) =>
+            !(f.fileName.toLowerCase() == fileName.toLowerCase() &&
+                f.sourceTarget.toLowerCase() == targetName.toLowerCase())),
+      ];
       await _storage.saveFileAnalyses(fileAnalyses);
 
+      if (savedPath.isNotEmpty) {
+        var msgChanged = false;
+        messages = messages.map((m) {
+          final hasAtt = m.attachments
+              .any((a) => a.name.toLowerCase() == fileName.toLowerCase());
+          if (!hasAtt) return m;
+          msgChanged = true;
+          return m.copyWith(
+            attachments: m.attachments
+                .map((a) => a.name.toLowerCase() == fileName.toLowerCase()
+                    ? a.copyWith(localPath: savedPath, mimeType: payload.mimeType)
+                    : a)
+                .toList(),
+          );
+        }).toList();
+        if (msgChanged) {
+          await _storage.saveMessages(messages);
+        }
+      }
+
+      final targetLevel = _alertLevelForTarget(targetName);
       final newTasks = <WorkTask>[];
-      if (res.extractedTasks.isNotEmpty) {
+      if (targetLevel.shouldAnalyzeAndSchedule && res.extractedTasks.isNotEmpty) {
         for (final t in res.extractedTasks) {
           newTasks.add(
             WorkTask(
@@ -655,7 +726,7 @@ class AppController extends ChangeNotifier {
         await _storage.saveTasks(tasks);
       }
 
-      if (res.reminders.isNotEmpty) {
+      if (targetLevel.shouldAnalyzeAndSchedule && res.reminders.isNotEmpty) {
         await _mergeExtractedReminders(res.reminders);
       }
 
@@ -665,7 +736,15 @@ class AppController extends ChangeNotifier {
         voiceSummary: res.voiceSummary,
         newTasks: newTasks,
         newReminders: res.reminders,
+        alertLevel: targetLevel,
       );
+
+      if (savedPath.isNotEmpty &&
+          _pendingOpenFileName.isNotEmpty &&
+          fileName.toLowerCase().contains(_pendingOpenFileName.toLowerCase())) {
+        _pendingOpenFileName = '';
+        await openLocalFile(savedPath, mimeType: payload.mimeType);
+      }
 
       statusLog = 'Đã phân tích xong file "$fileName" (${res.usedApiName}).';
     } catch (e) {
@@ -835,6 +914,91 @@ class AppController extends ChangeNotifier {
     ];
     await _storage.saveTargets(targets);
     notifyListeners();
+  }
+
+  Future<void> updateTargetAlertLevel(
+      String targetId, MonitorAlertLevel level) async {
+    targets = targets
+        .map((t) => t.id == targetId ? t.copyWith(alertLevel: level) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  FileAnalysis? findFileAnalysis(String fileName, {String? targetName}) {
+    final lower = fileName.trim().toLowerCase();
+    for (final f in fileAnalyses) {
+      if (f.fileName.trim().toLowerCase() == lower &&
+          (targetName == null ||
+              targetName.isEmpty ||
+              f.sourceTarget.toLowerCase() == targetName.toLowerCase())) {
+        return f;
+      }
+    }
+    for (final f in fileAnalyses) {
+      if (f.fileName.trim().toLowerCase() == lower) {
+        return f;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> openLocalFile(String path, {String mimeType = ''}) async {
+    if (path.trim().isEmpty) return false;
+    try {
+      final ok = await _fileChannel.invokeMethod<bool>(
+        'openLocalFile',
+        {'path': path, 'mimeType': mimeType},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> openOrFetchAttachment({
+    required ZaloAttachment attachment,
+    required String targetName,
+    required String sender,
+  }) async {
+    final analysis = findFileAnalysis(attachment.name, targetName: targetName);
+    final candidatePath = attachment.localPath.isNotEmpty
+        ? attachment.localPath
+        : (analysis?.localPath ?? '');
+    if (candidatePath.isNotEmpty) {
+      final opened = await openLocalFile(
+        candidatePath,
+        mimeType: attachment.mimeType.isNotEmpty
+            ? attachment.mimeType
+            : (analysis?.mimeType ?? ''),
+      );
+      if (opened) return 'opened';
+    }
+
+    _pendingOpenFileName = attachment.name;
+    if (attachment.url.isNotEmpty) {
+      await _fetchAttachmentSmart(
+        url: attachment.url,
+        fileName: attachment.name,
+        targetName: targetName,
+        sender: sender,
+        mimeHint: attachment.mimeType,
+      );
+      return 'fetched';
+    }
+
+    if (_webController != null) {
+      if (activeChatTitle.toLowerCase() != targetName.toLowerCase() &&
+          targetName.isNotEmpty) {
+        await openTargetInWebView(targetName);
+        await Future.delayed(const Duration(milliseconds: 900));
+      }
+      await _webController!.evaluateJavascript(
+        source: ZaloJsBridge.buildClickFileDownloadCall(attachment.name),
+      );
+      return 'triggered';
+    }
+    return 'unavailable';
   }
 
   Future<void> toggleMonitor(String targetId, bool value) async {

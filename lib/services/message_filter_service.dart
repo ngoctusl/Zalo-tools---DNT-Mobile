@@ -151,6 +151,7 @@ class MessageFilterService {
     'lịch',
     'công văn',
     'thông báo',
+    'tb:',
     'đ/c',
     'đồng chí',
     'thầy',
@@ -256,12 +257,15 @@ class MessageFilterService {
 
       final key = cleanName.toLowerCase();
       final existing = byKey[key];
-      if (existing == null || (existing.url.isEmpty && cleanUrl.isNotEmpty)) {
+      if (existing == null ||
+          (existing.url.isEmpty && cleanUrl.isNotEmpty) ||
+          (existing.localPath.isEmpty && a.localPath.isNotEmpty)) {
         byKey[key] = ZaloAttachment(
           name: cleanName,
-          url: cleanUrl,
-          mimeType: a.mimeType,
-          sizeLabel: a.sizeLabel,
+          url: cleanUrl.isNotEmpty ? cleanUrl : (existing?.url ?? ''),
+          mimeType: a.mimeType.isNotEmpty ? a.mimeType : (existing?.mimeType ?? ''),
+          sizeLabel: a.sizeLabel.isNotEmpty ? a.sizeLabel : (existing?.sizeLabel ?? ''),
+          localPath: a.localPath.isNotEmpty ? a.localPath : (existing?.localPath ?? ''),
         );
       }
     }
@@ -293,7 +297,7 @@ class MessageFilterService {
 
       if (!removedSenderOnce &&
           senderLower.isNotEmpty &&
-          lower == senderLower) {
+          (lower == senderLower || senderLower.endsWith(lower) && lower.length >= 4)) {
         removedSenderOnce = true;
         continue;
       }
@@ -301,15 +305,14 @@ class MessageFilterService {
       if (_fileSizeLineRegex.hasMatch(lower)) continue;
       if (_pureTimeLineRegex.hasMatch(lower)) continue;
       if (attNames.contains(lower)) continue;
-      // Bỏ dòng chỉ chứa ký tự rác/biểu tượng cảm xúc ngắn
-      final strippedSym = lower.replaceAll(RegExp(r'[\s\p{P}\p{S}]', unicode: true), '');
+      final strippedSym =
+          lower.replaceAll(RegExp(r'[\s\p{P}\p{S}]', unicode: true), '');
       if (strippedSym.isEmpty) continue;
 
       cleanedLines.add(line);
     }
 
     var result = cleanedLines.join('\n').trim();
-    // Nếu tin nhắn chứa file đính kèm nhưng phần text chỉ là tên file bị xuống dòng
     if (attachments.isNotEmpty && result.isNotEmpty) {
       final joinedSingle = result.replaceAll('\n', ' ').toLowerCase();
       for (final att in attachments) {
@@ -324,18 +327,22 @@ class MessageFilterService {
   static ZaloMessage sanitizeMessage(ZaloMessage msg) {
     final cleanAtts = sanitizeAttachments(msg.attachments);
     final cleanTime = sanitizeTimeLabel(msg.timeLabel);
+    final cleanSender =
+        msg.sender.trim().isEmpty ? msg.targetName.trim() : msg.sender.trim();
     final cleanText = sanitizeMessageText(
       msg.text,
-      sender: msg.sender,
+      sender: cleanSender,
       attachments: cleanAtts,
     );
     return ZaloMessage(
       id: msg.id,
       targetName: msg.targetName.trim(),
-      sender: msg.sender.trim().isEmpty ? msg.targetName.trim() : msg.sender.trim(),
+      sender: cleanSender,
       text: cleanText,
       timeLabel: cleanTime,
       isSelf: msg.isSelf,
+      isGroupAdmin: msg.isGroupAdmin,
+      senderRole: msg.senderRole.trim(),
       attachments: cleanAtts,
       capturedAt: msg.capturedAt,
       analyzed: msg.analyzed,
@@ -343,39 +350,42 @@ class MessageFilterService {
   }
 
   static bool isUsefulMessage(ZaloMessage msg) {
-    // Có file tài liệu / ảnh đính kèm hợp lệ -> luôn hữu ích
     if (msg.attachments.isNotEmpty) return true;
 
     final text = msg.text.trim();
     if (text.isEmpty) return false;
 
     final lower = text.toLowerCase();
+    final senderLower = msg.sender.trim().toLowerCase();
 
-    // Loại bỏ thông báo hệ thống / tin thu hồi
+    // Bỏ tin chỉ lặp lại tên người gửi hoặc ký tự rời + tên người gửi (lỗi bubble ảnh/sticker)
+    final singleLineLower = lower.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (senderLower.isNotEmpty &&
+        (singleLineLower == senderLower ||
+            senderLower.contains(singleLineLower) && singleLineLower.length <= senderLower.length + 2)) {
+      return false;
+    }
+
     for (final sys in _systemPatterns) {
       if (lower.contains(sys)) return false;
     }
 
-    // Chuẩn hóa bỏ dấu câu để kiểm tra câu trả lời xã giao ngắn
     final norm = lower
         .replaceAll(RegExp(r'[.,!?;:~`"()\[\]{}]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (norm.isEmpty) return false;
     if (_uselessExactReplies.contains(norm)) return false;
+    if (norm.length <= 2) return false;
 
-    // Có link -> hữu ích
     if (_urlRegex.hasMatch(text)) return true;
 
-    // Có từ khóa công việc / lịch họp / thông báo -> hữu ích
     for (final kw in _usefulKeywords) {
       if (lower.contains(kw)) return true;
     }
 
-    // Có mốc ngày / giờ rõ ràng -> hữu ích
     if (_dateTimeHintRegex.hasMatch(text) && norm.length >= 10) return true;
 
-    // Tin nhắn đủ dài (thông tin thực chất) -> giữ lại
     final wordCount = norm.split(' ').where((w) => w.isNotEmpty).length;
     if (norm.length >= 20 && wordCount >= 4) return true;
 
@@ -384,7 +394,8 @@ class MessageFilterService {
 
   static String contentSignature(ZaloMessage msg) {
     final atts = msg.attachments.map((a) => a.name.toLowerCase()).join('|');
-    final normText = msg.text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+    final normText =
+        msg.text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
     return '${msg.targetName.toLowerCase()}::${msg.sender.toLowerCase()}::$normText::$atts';
   }
 

@@ -7,6 +7,7 @@ class FileAnalysis {
   final String summary;
   final List<String> keyPoints;
   final List<String> extractedTasks;
+  final String localPath;
   final DateTime analyzedAt;
 
   const FileAnalysis({
@@ -18,8 +19,26 @@ class FileAnalysis {
     required this.summary,
     this.keyPoints = const [],
     this.extractedTasks = const [],
+    this.localPath = '',
     required this.analyzedAt,
   });
+
+  FileAnalysis copyWith({
+    String? localPath,
+  }) {
+    return FileAnalysis(
+      id: id,
+      fileName: fileName,
+      mimeType: mimeType,
+      sourceTarget: sourceTarget,
+      sender: sender,
+      summary: summary,
+      keyPoints: keyPoints,
+      extractedTasks: extractedTasks,
+      localPath: localPath ?? this.localPath,
+      analyzedAt: analyzedAt,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -30,6 +49,7 @@ class FileAnalysis {
         'summary': summary,
         'keyPoints': keyPoints,
         'extractedTasks': extractedTasks,
+        'localPath': localPath,
         'analyzedAt': analyzedAt.toIso8601String(),
       };
 
@@ -47,6 +67,7 @@ class FileAnalysis {
       extractedTasks: (json['extractedTasks'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
+      localPath: json['localPath'] as String? ?? '',
       analyzedAt: DateTime.tryParse(json['analyzedAt'] as String? ?? '') ??
           DateTime.now(),
     );

@@ -8,6 +8,7 @@ và vá tương thích AGP 9+ sau khi chạy `flutter create` và `flutter pub g
 """
 import os
 import re
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,6 +99,30 @@ def configure_android():
             'android:label="Zalo tools - DNT-Mobile"',
             content,
             count=1,
+        )
+        if "androidx.core.content.FileProvider" not in content:
+            provider_xml = (
+                '        <provider\n'
+                '            android:name="androidx.core.content.FileProvider"\n'
+                '            android:authorities="${applicationId}.fileprovider"\n'
+                '            android:exported="false"\n'
+                '            android:grantUriPermissions="true">\n'
+                '            <meta-data\n'
+                '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+                '                android:resource="@xml/file_paths" />\n'
+                '        </provider>\n'
+                '    </application>'
+            )
+            content = content.replace("    </application>", provider_xml, 1)
+        xml_dir = ROOT / "android/app/src/main/res/xml"
+        xml_dir.mkdir(parents=True, exist_ok=True)
+        (xml_dir / "file_paths.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <cache-path name="shared_cache" path="." />\n'
+            '    <files-path name="shared_files" path="." />\n'
+            '</paths>\n',
+            encoding="utf-8",
         )
         manifest_path.write_text(content, encoding="utf-8")
         print(f"[OK] Updated {manifest_path}")
@@ -253,6 +278,9 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import android.webkit.MimeTypeMap
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -288,6 +316,44 @@ class MainActivity : FlutterActivity() {{
                     }}
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, reqPickFile)
+                }} else if (call.method == "saveFileToCache") {{
+                    try {{
+                        val rawName = (call.argument<String>("fileName") ?: "file.bin").replace(Regex("[^a-zA-Z0-9._\-\u00C0-\u1EF9 ]"), "_")
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (bytes == null || bytes.isEmpty()) {{
+                            result.success("")
+                            return@setMethodCallHandler
+                        }}
+                        val dir = File(cacheDir, "zalo_files")
+                        if (!dir.exists()) dir.mkdirs()
+                        val outFile = File(dir, rawName)
+                        outFile.writeBytes(bytes)
+                        result.success(outFile.absolutePath)
+                    }} catch (e: Exception) {{
+                        result.success("")
+                    }}
+                }} else if (call.method == "openLocalFile") {{
+                    try {{
+                        val path = call.argument<String>("path") ?: ""
+                        val mimeHint = call.argument<String>("mimeType") ?: ""
+                        val file = File(path)
+                        if (!file.exists()) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val ext = file.extension.lowercase()
+                        val guessedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                        val mime = if (mimeHint.isNotBlank()) mimeHint else (guessedMime ?: "*/*")
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {{
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }}
+                        startActivity(Intent.createChooser(intent, "Mở tệp bằng"))
+                        result.success(true)
+                    }} catch (e: Exception) {{
+                        result.success(false)
+                    }}
                 }} else {{
                     result.notImplemented()
                 }}
@@ -502,6 +568,72 @@ class MainActivity : FlutterActivity() {{
     print(f"[OK] Patched {target} with file_picker + permissions MethodChannels")
 
 
+
+def configure_app_icons():
+    """Cài đặt biểu tượng ứng dụng kiểu Zalo chữ Tools (Adaptive Icon + mipmap đầy đủ)."""
+    icons_dir = ROOT / "scripts/icons"
+    res_dir = ROOT / "android/app/src/main/res"
+    if not icons_dir.exists() or not res_dir.exists():
+        print("[WARN] icons_dir or android res_dir not found, skipping app icons")
+        return
+
+    for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+        src_icon = icons_dir / f"ic_launcher_{density}.png"
+        if not src_icon.exists():
+            continue
+        dst_dir = res_dir / f"mipmap-{density}"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_icon, dst_dir / "ic_launcher.png")
+        shutil.copy2(src_icon, dst_dir / "ic_launcher_round.png")
+
+    fg_src = icons_dir / "ic_launcher_foreground.png"
+    if fg_src.exists():
+        drawable_nodpi = res_dir / "drawable-nodpi"
+        drawable_nodpi.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fg_src, drawable_nodpi / "ic_launcher_foreground.png")
+
+    bg_hex = "#0265FE"
+    bg_txt = icons_dir / "bg_color.txt"
+    if bg_txt.exists():
+        val = bg_txt.read_text(encoding="utf-8").strip()
+        if val.startswith("#") and len(val) == 7:
+            bg_hex = val
+
+    values_dir = res_dir / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    (values_dir / "ic_launcher_background.xml").write_text(
+        f"""<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">{bg_hex}</color>
+</resources>
+""",
+        encoding="utf-8",
+    )
+
+    anydpi_dir = res_dir / "mipmap-anydpi-v26"
+    anydpi_dir.mkdir(parents=True, exist_ok=True)
+    adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+</adaptive-icon>
+"""
+    (anydpi_dir / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+    (anydpi_dir / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
+
+    manifest_path = ROOT / "android/app/src/main/AndroidManifest.xml"
+    if manifest_path.exists():
+        m_text = manifest_path.read_text(encoding="utf-8")
+        if 'android:roundIcon=' not in m_text and 'android:icon="@mipmap/ic_launcher"' in m_text:
+            m_text = m_text.replace(
+                'android:icon="@mipmap/ic_launcher"',
+                'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"',
+                1,
+            )
+            manifest_path.write_text(m_text, encoding="utf-8")
+    print("[OK] Installed Tools Zalo-style app icons (mipmap + adaptive icon)")
+
+
 def configure_ios():
     plist_path = ROOT / "ios/Runner/Info.plist"
     if plist_path.exists():
@@ -531,4 +663,5 @@ if __name__ == "__main__":
     configure_android()
     configure_android_signing()
     configure_main_activity()
+    configure_app_icons()
     configure_ios()
