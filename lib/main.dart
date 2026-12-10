@@ -18,17 +18,35 @@ class ZaloWatchApp extends StatefulWidget {
   State<ZaloWatchApp> createState() => _ZaloWatchAppState();
 }
 
-class _ZaloWatchAppState extends State<ZaloWatchApp> {
+class _ZaloWatchAppState extends State<ZaloWatchApp>
+    with WidgetsBindingObserver {
   final AppController _controller = AppController();
+  bool _promptedPermissions = false;
 
   @override
   void initState() {
     super.initState();
-    _controller.init();
+    WidgetsBinding.instance.addObserver(this);
+    _controller.init().then((_) {
+      if (mounted &&
+          !_promptedPermissions &&
+          !_controller.permissions.allCriticalGranted) {
+        _promptedPermissions = true;
+        _controller.requestAllPermissions();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _controller.refreshPermissions();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
@@ -55,7 +73,9 @@ class _ZaloWatchAppState extends State<ZaloWatchApp> {
           final monitoredCount =
               _controller.targets.where((t) => t.isMonitored).length;
           final pendingTasksCount =
-              _controller.tasks.where((t) => !t.isCompleted).length;
+              _controller.tasks.where((t) => !t.isCompleted).length +
+                  _controller.reminders.where((r) => r.enabled).length;
+          final missingPerms = _controller.permissions.missingCount;
 
           return Scaffold(
             body: IndexedStack(
@@ -90,19 +110,23 @@ class _ZaloWatchAppState extends State<ZaloWatchApp> {
                   icon: Badge(
                     isLabelVisible: pendingTasksCount > 0,
                     label: Text('$pendingTasksCount'),
-                    child: const Icon(Icons.checklist_outlined),
+                    child: const Icon(Icons.alarm_on_outlined),
                   ),
-                  selectedIcon: const Icon(Icons.checklist),
-                  label: 'Công việc',
+                  selectedIcon: const Icon(Icons.alarm_on),
+                  label: 'Việc & Hẹn',
                 ),
                 const NavigationDestination(
                   icon: Icon(Icons.analytics_outlined),
                   selectedIcon: Icon(Icons.analytics),
                   label: 'Phân tích',
                 ),
-                const NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  selectedIcon: Icon(Icons.settings),
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: missingPerms > 0,
+                    label: Text('$missingPerms'),
+                    child: const Icon(Icons.settings_outlined),
+                  ),
+                  selectedIcon: const Icon(Icons.settings),
                   label: 'Cài đặt',
                 ),
               ],

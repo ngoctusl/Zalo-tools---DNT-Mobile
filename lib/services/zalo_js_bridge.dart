@@ -21,20 +21,37 @@ class ZaloJsBridge {
     } catch (e) {}
   }
 
+  function normalizeTitle(str) {
+    return (str || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractConversationTitle(el) {
+    if (!el) return '';
+    var titleEl = el.querySelector(
+      '.conv-item-title__name, [data-id="lbl_Conv_Name"], .conv-name, .conv-item-title .truncate, [class*="conv-name"]'
+    );
+    if (titleEl) {
+      var direct = normalizeTitle(titleEl.getAttribute('title') || titleEl.innerText || titleEl.textContent || '');
+      if (direct) return direct;
+    }
+    var fallback = el.querySelector('.truncate, [class*="title"]');
+    return fallback ? normalizeTitle(fallback.getAttribute('title') || fallback.innerText || fallback.textContent || '') : '';
+  }
+
   window.__zaloWatchScanConversations = function() {
     try {
       var items = document.querySelectorAll('.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"]');
       var results = [];
       var seen = {};
-      items.forEach(function(el, idx) {
-        var nameEl = el.querySelector('.conv-item-title__name, .truncate, [class*="conv-name"], [class*="title"]');
-        var name = nameEl ? (nameEl.innerText || '').trim() : '';
+      items.forEach(function(el) {
+        var name = extractConversationTitle(el);
         if (!name) return;
-        if (seen[name]) return;
-        seen[name] = true;
+        var key = name.toLowerCase();
+        if (seen[key]) return;
+        seen[key] = true;
 
         var msgEl = el.querySelector('.conv-item-body__main, .conv-message, [class*="last-msg"], [class*="preview"]');
-        var preview = msgEl ? (msgEl.innerText || '').trim() : '';
+        var preview = msgEl ? normalizeTitle(msgEl.innerText || '') : '';
 
         var badgeEl = el.querySelector('.conv-unread, .unread-count, [class*="badge"]');
         var unread = badgeEl ? parseInt((badgeEl.innerText || '0').replace(/\D/g, ''), 10) || 0 : 0;
@@ -63,7 +80,7 @@ class ZaloJsBridge {
       var headerEl = document.querySelector(
         '[data-id="lbl_ChatHeader_Title"], #header .header-title, header .truncate, .chat-header-title, .header__title'
       );
-      var targetName = headerEl ? (headerEl.innerText || '').trim() : '';
+      var targetName = headerEl ? normalizeTitle(headerEl.getAttribute('title') || headerEl.innerText || '') : '';
       if (!targetName) {
         postToFlutter({ type: 'active_chat', targetName: '', messages: [] });
         return 0;
@@ -83,10 +100,10 @@ class ZaloJsBridge {
                      !!node.closest('.me');
 
         var senderEl = node.querySelector('.message-sender-name, .chat-sender, [class*="sender-name"]');
-        var sender = isSelf ? 'Tôi' : (senderEl ? (senderEl.innerText || '').trim() : targetName);
+        var sender = isSelf ? 'Tôi' : (senderEl ? normalizeTitle(senderEl.innerText || '') : targetName);
 
         var timeEl = node.querySelector('.card-send-time__sendTime, .chat-time, [class*="time"]');
-        var timeLabel = timeEl ? (timeEl.innerText || '').trim() : '';
+        var timeLabel = timeEl ? normalizeTitle(timeEl.innerText || '') : '';
 
         var textEl = node.querySelector('.text, .card--text, [data-id="div_ReceivedMsg_Text"], [data-id="div_SentMsg_Text"]');
         var text = textEl ? (textEl.innerText || '').trim() : (node.innerText || '').trim();
@@ -193,18 +210,44 @@ class ZaloJsBridge {
     }
   };
 
+  // Mở hội thoại khớp CHÍNH XÁC TUYỆT ĐỐI theo tiêu đề nhóm/người dùng (không dùng indexOf/includes)
   window.__zaloWatchOpenConversation = function(targetName) {
     try {
-      var items = document.querySelectorAll('.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"]');
+      var wanted = normalizeTitle(targetName);
+      if (!wanted) return false;
+      var wantedLower = wanted.toLowerCase();
+      var items = Array.from(
+        document.querySelectorAll('.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"]')
+      );
+
+      var exactNode = null;
+      var caseInsensitiveNode = null;
+
       for (var i = 0; i < items.length; i++) {
         var el = items[i];
-        if ((el.innerText || '').indexOf(targetName) !== -1) {
-          el.click();
-          return true;
+        var title = extractConversationTitle(el);
+        if (!title) continue;
+        if (title === wanted) {
+          exactNode = el;
+          break;
+        }
+        if (!caseInsensitiveNode && title.toLowerCase() === wantedLower) {
+          caseInsensitiveNode = el;
         }
       }
+
+      var chosen = exactNode || caseInsensitiveNode;
+      if (chosen) {
+        chosen.scrollIntoView({ behavior: 'instant', block: 'center' });
+        chosen.click();
+        postToFlutter({ type: 'open_result', ok: true, targetName: wanted });
+        return true;
+      }
+
+      postToFlutter({ type: 'open_result', ok: false, targetName: wanted });
       return false;
     } catch (e) {
+      postToFlutter({ type: 'error', message: 'openConversation: ' + e.message });
       return false;
     }
   };

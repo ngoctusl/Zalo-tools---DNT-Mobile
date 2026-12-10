@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
 import '../models/monitored_target.dart';
+import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 
@@ -13,6 +14,7 @@ class StorageService {
   static const _kTasks = 'zalo_ai_tasks_v1';
   static const _kFiles = 'zalo_ai_files_v1';
   static const _kDailySummary = 'zalo_ai_daily_summary_v1';
+  static const _kReminders = 'zalo_ai_reminders_v1';
 
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -99,6 +101,29 @@ class StorageService {
     await prefs.setString(
       _kTasks,
       jsonEncode(tasks.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<ReminderItem>> loadReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kReminders);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(ReminderItem.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveReminders(List<ReminderItem> reminders) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kReminders,
+      jsonEncode(reminders.map((e) => e.toJson()).toList()),
     );
   }
 

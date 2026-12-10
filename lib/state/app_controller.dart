@@ -7,23 +7,30 @@ import 'package:http/http.dart' as http;
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
 import '../models/monitored_target.dart';
+import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import '../services/ai_service.dart';
 import '../services/file_parser_service.dart';
+import '../services/permission_service.dart';
+import '../services/reminder_service.dart';
 import '../services/storage_service.dart';
 import '../services/zalo_js_bridge.dart';
 
 class AppController extends ChangeNotifier {
   final StorageService _storage = StorageService();
   final AiService _ai = AiService();
+  final ReminderService _reminderService = ReminderService.instance;
+  final PermissionService _permissionService = PermissionService.instance;
 
   AppSettings settings = const AppSettings();
   List<MonitoredTarget> targets = [];
   List<ZaloMessage> messages = [];
   List<WorkTask> tasks = [];
+  List<ReminderItem> reminders = [];
   List<FileAnalysis> fileAnalyses = [];
   String dailySummary = '';
+  PermissionStatusSnapshot permissions = const PermissionStatusSnapshot();
 
   bool isInitialized = false;
   bool isAnalyzing = false;
@@ -41,6 +48,7 @@ class AppController extends ChangeNotifier {
     targets = await _storage.loadTargets();
     messages = await _storage.loadMessages();
     tasks = await _storage.loadTasks();
+    reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
     dailySummary = await _storage.loadDailySummary();
 
@@ -50,6 +58,10 @@ class AppController extends ChangeNotifier {
     for (final f in fileAnalyses) {
       _processedFileKeys.add('${f.sourceTarget}::${f.fileName}');
     }
+
+    await _reminderService.initialize();
+    await _reminderService.rescheduleAll(reminders, settings);
+    permissions = await _permissionService.checkPermissions();
 
     isInitialized = true;
     _restartTimer();
@@ -63,6 +75,57 @@ class AppController extends ChangeNotifier {
 
   void attachWebView(InAppWebViewController controller) {
     _webController = controller;
+  }
+
+  Future<void> refreshPermissions() async {
+    permissions = await _permissionService.checkPermissions();
+    notifyListeners();
+  }
+
+  Future<void> requestAllPermissions() async {
+    await _reminderService.requestPluginPermissions();
+    await _permissionService.requestNotificationPermission();
+    await _permissionService.requestStoragePermission();
+    final snap = await _permissionService.checkPermissions();
+    if (!snap.canScheduleExactAlarms) {
+      await _permissionService.requestExactAlarmPermission();
+    }
+    if (!snap.ignoringBatteryOptimizations) {
+      await _permissionService.requestIgnoreBatteryOptimizations();
+    }
+    if (!snap.canUseFullScreenIntent) {
+      await _permissionService.requestFullScreenIntentPermission();
+    }
+    await refreshPermissions();
+  }
+
+  Future<void> requestSinglePermission(String kind) async {
+    switch (kind) {
+      case 'notifications':
+        await _reminderService.requestPluginPermissions();
+        await _permissionService.requestNotificationPermission();
+        final after = await _permissionService.checkPermissions();
+        if (!after.notificationsGranted) {
+          await _permissionService.openAppNotificationSettings();
+        }
+        break;
+      case 'exact_alarm':
+        await _permissionService.requestExactAlarmPermission();
+        break;
+      case 'battery':
+        await _permissionService.requestIgnoreBatteryOptimizations();
+        break;
+      case 'autostart':
+        await _permissionService.openAppBatterySettings();
+        break;
+      case 'fullscreen':
+        await _permissionService.requestFullScreenIntentPermission();
+        break;
+      case 'storage':
+        await _permissionService.requestStoragePermission();
+        break;
+    }
+    await refreshPermissions();
   }
 
   void _restartTimer() {
@@ -98,11 +161,12 @@ class AppController extends ChangeNotifier {
   Future<void> openTargetInWebView(String targetName) async {
     final wc = _webController;
     if (wc == null) return;
+    await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
     await wc.evaluateJavascript(
       source: ZaloJsBridge.buildOpenConversationCall(targetName),
     );
     currentTabIndex = 0;
-    statusLog = 'Đã chuyển tới hội thoại "$targetName"';
+    statusLog = 'Đang tìm mở chính xác "$targetName"...';
     notifyListeners();
   }
 
@@ -193,9 +257,7 @@ class AppController extends ChangeNotifier {
           );
           return;
         }
-      } catch (_) {
-        // Rơi về tải qua JS trong phiên WebView nếu CDN yêu cầu context trang
-      }
+      } catch (_) {}
     }
     await _webController?.evaluateJavascript(
       source: ZaloJsBridge.buildFetchFileCall(
@@ -222,6 +284,13 @@ class AppController extends ChangeNotifier {
         await _processCapturedFile(data);
       } else if (type == 'reply_sent') {
         statusLog = 'Đã tự động trả lời: "${data['text']}"';
+        notifyListeners();
+      } else if (type == 'open_result') {
+        final ok = data['ok'] == true;
+        final name = (data['targetName'] ?? '').toString();
+        statusLog = ok
+            ? 'Đã mở chính xác hội thoại "$name".'
+            : 'Không thấy đúng hội thoại "$name" trên màn hình hiện tại (hãy cuộn danh sách Zalo).';
         notifyListeners();
       } else if (type == 'error') {
         statusLog = 'JS Bridge: ${data['message']}';
@@ -281,6 +350,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _mergeExtractedReminders(List<ReminderItem> incoming) async {
+    if (incoming.isEmpty) return;
+    var added = 0;
+    for (final item in incoming) {
+      final duplicate = reminders.any((existing) =>
+          existing.sourceTarget.toLowerCase() ==
+              item.sourceTarget.toLowerCase() &&
+          existing.title.toLowerCase() == item.title.toLowerCase() &&
+          existing.scheduledAt.difference(item.scheduledAt).abs().inMinutes <= 5);
+      if (duplicate) continue;
+      reminders = [item, ...reminders];
+      added++;
+    }
+    if (added > 0) {
+      reminders.sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+      await _storage.saveReminders(reminders);
+      await _reminderService.rescheduleAll(reminders, settings);
+    }
+  }
+
   Future<void> _processActiveChat(
       String targetName, List<dynamic> rawMsgs) async {
     activeChatTitle = targetName;
@@ -315,7 +404,6 @@ class AppController extends ChangeNotifier {
       });
       newMessages.add(msg);
 
-      // Tự động tải file đính kèm trong tin nhắn mới (ưu tiên tải trực tiếp kèm cookie)
       for (final att in msg.attachments) {
         final fileKey = '$targetName::${att.name}';
         if (att.url.isNotEmpty && !_processedFileKeys.contains(fileKey)) {
@@ -344,9 +432,9 @@ class AppController extends ChangeNotifier {
     targets[targetIndex] = target.copyWith(lastScannedAt: DateTime.now());
     await _storage.saveTargets(targets);
 
-    if (settings.apiKey.trim().isEmpty) {
+    if (!settings.hasConfiguredApi) {
       statusLog =
-          'Đã thu thập ${newMessages.length} tin mới từ "$targetName" (chưa có API Key để phân tích).';
+          'Đã thu thập ${newMessages.length} tin mới từ "$targetName" (chưa có API Key đang bật).';
       notifyListeners();
       return;
     }
@@ -376,6 +464,9 @@ class AppController extends ChangeNotifier {
         tasks = [...result.tasks, ...tasks];
         await _storage.saveTasks(tasks);
       }
+      if (result.reminders.isNotEmpty) {
+        await _mergeExtractedReminders(result.reminders);
+      }
 
       if (canAutoReply &&
           result.suggestedReply != null &&
@@ -389,8 +480,11 @@ class AppController extends ChangeNotifier {
         await _storage.saveTargets(targets);
       }
 
+      final remNote = result.reminders.isNotEmpty
+          ? ', +${result.reminders.length} báo thức'
+          : '';
       statusLog =
-          'Đã phân tích "$targetName": +${result.tasks.length} đầu việc.';
+          'Đã phân tích "$targetName" (${result.usedApiName}): +${result.tasks.length} việc$remNote.';
     } catch (e) {
       statusLog = 'Lỗi phân tích AI: $e';
     } finally {
@@ -429,9 +523,9 @@ class AppController extends ChangeNotifier {
     String sender = '',
     String? mimeHint,
   }) async {
-    if (settings.apiKey.trim().isEmpty) {
+    if (!settings.hasConfiguredApi) {
       statusLog =
-          'Cần nhập API Key ở tab Cài đặt để phân tích file "$fileName".';
+          'Cần thêm và bật ít nhất 1 API Key ở tab Cài đặt để phân tích file "$fileName".';
       notifyListeners();
       return;
     }
@@ -480,7 +574,11 @@ class AppController extends ChangeNotifier {
         await _storage.saveTasks(tasks);
       }
 
-      statusLog = 'Đã phân tích xong file "$fileName".';
+      if (res.reminders.isNotEmpty) {
+        await _mergeExtractedReminders(res.reminders);
+      }
+
+      statusLog = 'Đã phân tích xong file "$fileName" (${res.usedApiName}).';
     } catch (e) {
       statusLog = 'Lỗi phân tích file "$fileName": $e';
     } finally {
@@ -490,8 +588,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshDailySummary() async {
-    if (settings.apiKey.trim().isEmpty) {
-      statusLog = 'Vui lòng nhập API Key để tóm tắt công việc.';
+    if (!settings.hasConfiguredApi) {
+      statusLog = 'Vui lòng thêm ít nhất 1 API Key để tóm tắt công việc.';
       notifyListeners();
       return;
     }
@@ -511,6 +609,91 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  // --- Quản lý nhiều AI API ---
+  Future<void> addOrUpdateApiProfile(AiApiProfile profile) async {
+    final idx = settings.apiProfiles.indexWhere((p) => p.id == profile.id);
+    final updatedList = List<AiApiProfile>.from(settings.apiProfiles);
+    if (idx >= 0) {
+      updatedList[idx] = profile;
+    } else {
+      updatedList.add(profile);
+    }
+    final nextActive = settings.activeApiId.isEmpty ? profile.id : settings.activeApiId;
+    await updateSettings(
+      settings.copyWith(apiProfiles: updatedList, activeApiId: nextActive),
+    );
+  }
+
+  Future<void> deleteApiProfile(String id) async {
+    final updatedList = settings.apiProfiles.where((p) => p.id != id).toList();
+    final nextActive = settings.activeApiId == id
+        ? (updatedList.isNotEmpty ? updatedList.first.id : '')
+        : settings.activeApiId;
+    await updateSettings(
+      settings.copyWith(apiProfiles: updatedList, activeApiId: nextActive),
+    );
+  }
+
+  Future<void> setActiveApiProfile(String id) async {
+    await updateSettings(settings.copyWith(activeApiId: id));
+  }
+
+  Future<void> toggleApiProfileEnabled(String id, bool enabled) async {
+    final updatedList = settings.apiProfiles
+        .map((p) => p.id == id ? p.copyWith(enabled: enabled) : p)
+        .toList();
+    await updateSettings(settings.copyWith(apiProfiles: updatedList));
+  }
+
+  // --- Quản lý Lịch hẹn & Báo thức ---
+  Future<void> addOrUpdateReminder(ReminderItem item) async {
+    final idx = reminders.indexWhere((r) => r.id == item.id);
+    if (idx >= 0) {
+      reminders[idx] = item;
+    } else {
+      reminders = [item, ...reminders];
+    }
+    reminders.sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+    await _storage.saveReminders(reminders);
+    await _reminderService.rescheduleAll(reminders, settings);
+    notifyListeners();
+  }
+
+  Future<void> toggleReminderEnabled(String id, bool enabled) async {
+    reminders = reminders
+        .map((r) => r.id == id ? r.copyWith(enabled: enabled) : r)
+        .toList();
+    await _storage.saveReminders(reminders);
+    await _reminderService.rescheduleAll(reminders, settings);
+    notifyListeners();
+  }
+
+  Future<void> deleteReminder(String id) async {
+    final target = reminders.where((r) => r.id == id).toList();
+    for (final r in target) {
+      await _reminderService.cancelReminder(r.notificationId);
+    }
+    reminders = reminders.where((r) => r.id != id).toList();
+    await _storage.saveReminders(reminders);
+    await _reminderService.rescheduleAll(reminders, settings);
+    notifyListeners();
+  }
+
+  Future<void> testReminder(ReminderItem item) async {
+    await _reminderService.testReminder(
+      item,
+      speechRate: settings.ttsSpeechRate,
+    );
+  }
+
+  Future<void> speakSampleVietnamese() async {
+    await _reminderService.speakVietnamese(
+      'Xin chào! Đây là giọng đọc tiếng Việt nhắc nhở công việc và lịch hẹn từ Zalo tools DNT Mobile.',
+      speechRate: settings.ttsSpeechRate,
+    );
+  }
+
+  // --- Quản lý nhóm & công việc ---
   Future<void> addManualTarget(String name, {bool isGroup = true}) async {
     final clean = name.trim();
     if (clean.isEmpty) return;
@@ -573,12 +756,14 @@ class AppController extends ChangeNotifier {
     settings = newSettings;
     await _storage.saveSettings(newSettings);
     _restartTimer();
+    await _reminderService.rescheduleAll(reminders, settings);
     notifyListeners();
   }
 
   @override
   void dispose() {
     _scanTimer?.cancel();
+    _reminderService.dispose();
     super.dispose();
   }
 }

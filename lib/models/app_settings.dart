@@ -1,91 +1,360 @@
 enum AiProvider {
   gemini,
+  groq,
   openai,
   custom,
 }
 
-class AppSettings {
+extension AiProviderMeta on AiProvider {
+  String get displayName {
+    switch (this) {
+      case AiProvider.gemini:
+        return 'Google Gemini';
+      case AiProvider.groq:
+        return 'Groq (Siêu nhanh)';
+      case AiProvider.openai:
+        return 'ChatGPT (OpenAI)';
+      case AiProvider.custom:
+        return 'Custom OpenAI-Compatible';
+    }
+  }
+
+  String get defaultModel {
+    switch (this) {
+      case AiProvider.gemini:
+        return 'gemini-2.5-flash';
+      case AiProvider.groq:
+        return 'llama-3.3-70b-versatile';
+      case AiProvider.openai:
+        return 'gpt-4o-mini';
+      case AiProvider.custom:
+        return 'gpt-4o-mini';
+    }
+  }
+
+  String get defaultBaseUrl {
+    switch (this) {
+      case AiProvider.gemini:
+        return 'https://generativelanguage.googleapis.com/v1beta';
+      case AiProvider.groq:
+        return 'https://api.groq.com/openai/v1';
+      case AiProvider.openai:
+        return 'https://api.openai.com/v1';
+      case AiProvider.custom:
+        return 'https://api.openai.com/v1';
+    }
+  }
+
+  String get keyHint {
+    switch (this) {
+      case AiProvider.gemini:
+        return 'AIza...';
+      case AiProvider.groq:
+        return 'gsk_...';
+      case AiProvider.openai:
+        return 'sk-...';
+      case AiProvider.custom:
+        return 'Nhập API Key...';
+    }
+  }
+}
+
+enum ReminderAlertMode {
+  notification,
+  soundVibrate,
+  voiceVi,
+  alarmFullScreenVoice,
+}
+
+extension ReminderAlertModeMeta on ReminderAlertMode {
+  String get displayName {
+    switch (this) {
+      case ReminderAlertMode.notification:
+        return 'Thông báo thường';
+      case ReminderAlertMode.soundVibrate:
+        return 'Chuông + Rung';
+      case ReminderAlertMode.voiceVi:
+        return 'Đọc giọng nói Tiếng Việt';
+      case ReminderAlertMode.alarmFullScreenVoice:
+        return 'Báo thức toàn màn hình + Giọng Tiếng Việt';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case ReminderAlertMode.notification:
+        return 'Thông báo';
+      case ReminderAlertMode.soundVibrate:
+        return 'Chuông + Rung';
+      case ReminderAlertMode.voiceVi:
+        return 'Giọng Việt';
+      case ReminderAlertMode.alarmFullScreenVoice:
+        return 'Báo thức + Giọng Việt';
+    }
+  }
+
+  bool get usesVoice =>
+      this == ReminderAlertMode.voiceVi ||
+      this == ReminderAlertMode.alarmFullScreenVoice;
+
+  bool get usesAlarmStream =>
+      this == ReminderAlertMode.soundVibrate ||
+      this == ReminderAlertMode.alarmFullScreenVoice;
+
+  bool get usesFullScreen => this == ReminderAlertMode.alarmFullScreenVoice;
+}
+
+enum ReminderRepeat {
+  once,
+  daily,
+  weekly,
+}
+
+extension ReminderRepeatMeta on ReminderRepeat {
+  String get displayName {
+    switch (this) {
+      case ReminderRepeat.once:
+        return 'Một lần';
+      case ReminderRepeat.daily:
+        return 'Hằng ngày';
+      case ReminderRepeat.weekly:
+        return 'Hằng tuần';
+    }
+  }
+}
+
+class AiApiProfile {
+  final String id;
+  final String name;
   final AiProvider provider;
   final String apiKey;
   final String model;
-  final String customBaseUrl;
+  final String baseUrl;
+  final bool enabled;
+
+  const AiApiProfile({
+    required this.id,
+    required this.name,
+    required this.provider,
+    required this.apiKey,
+    required this.model,
+    this.baseUrl = '',
+    this.enabled = true,
+  });
+
+  String get effectiveModel =>
+      model.trim().isEmpty ? provider.defaultModel : model.trim();
+
+  String get effectiveBaseUrl {
+    final raw = baseUrl.trim().isEmpty ? provider.defaultBaseUrl : baseUrl.trim();
+    return raw.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  AiApiProfile copyWith({
+    String? name,
+    AiProvider? provider,
+    String? apiKey,
+    String? model,
+    String? baseUrl,
+    bool? enabled,
+  }) {
+    return AiApiProfile(
+      id: id,
+      name: name ?? this.name,
+      provider: provider ?? this.provider,
+      apiKey: apiKey ?? this.apiKey,
+      model: model ?? this.model,
+      baseUrl: baseUrl ?? this.baseUrl,
+      enabled: enabled ?? this.enabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'provider': provider.name,
+        'apiKey': apiKey,
+        'model': model,
+        'baseUrl': baseUrl,
+        'enabled': enabled,
+      };
+
+  factory AiApiProfile.fromJson(Map<String, dynamic> json) {
+    final pStr = json['provider'] as String? ?? 'gemini';
+    final provider = AiProvider.values.firstWhere(
+      (e) => e.name == pStr,
+      orElse: () => AiProvider.gemini,
+    );
+    return AiApiProfile(
+      id: json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}',
+      name: json['name'] as String? ?? provider.displayName,
+      provider: provider,
+      apiKey: json['apiKey'] as String? ?? '',
+      model: json['model'] as String? ?? provider.defaultModel,
+      baseUrl: json['baseUrl'] as String? ?? provider.defaultBaseUrl,
+      enabled: json['enabled'] as bool? ?? true,
+    );
+  }
+}
+
+class AppSettings {
+  final List<AiApiProfile> apiProfiles;
+  final String activeApiId;
+  final bool autoFallbackApi;
   final String systemPrompt;
   final bool useDesktopUserAgent;
   final bool autoScanEnabled;
   final int scanIntervalSeconds;
   final int autoReplyCooldownSeconds;
+  final bool autoScheduleReminders;
+  final ReminderAlertMode defaultReminderMode;
+  final int defaultLeadMinutes;
+  final double ttsSpeechRate;
 
   const AppSettings({
-    this.provider = AiProvider.gemini,
-    this.apiKey = '',
-    this.model = 'gemini-2.5-flash',
-    this.customBaseUrl = 'https://api.openai.com/v1',
+    this.apiProfiles = const [],
+    this.activeApiId = '',
+    this.autoFallbackApi = true,
     this.systemPrompt =
         'Bạn là trợ lý AI chuyên đọc hiểu tin nhắn và tài liệu Zalo bằng tiếng Việt. '
-            'Hãy tóm tắt ngắn gọn, trích xuất chính xác các đầu việc cần làm, người phụ trách, hạn chót (nếu có). '
+            'Hãy tóm tắt ngắn gọn, trích xuất chính xác các đầu việc cần làm, người phụ trách, hạn chót và lịch hẹn (ngày giờ cụ thể để đặt báo thức nhắc nhở). '
             'Khi được yêu cầu trả lời tự động, hãy trả lời lịch sự, súc tích, đúng trọng tâm.',
     this.useDesktopUserAgent = true,
     this.autoScanEnabled = true,
     this.scanIntervalSeconds = 15,
     this.autoReplyCooldownSeconds = 120,
+    this.autoScheduleReminders = true,
+    this.defaultReminderMode = ReminderAlertMode.alarmFullScreenVoice,
+    this.defaultLeadMinutes = 15,
+    this.ttsSpeechRate = 0.48,
   });
 
+  AiApiProfile? get activeProfile {
+    final valid = apiProfiles
+        .where((p) => p.enabled && p.apiKey.trim().isNotEmpty)
+        .toList();
+    if (valid.isEmpty) return null;
+    for (final p in valid) {
+      if (p.id == activeApiId) return p;
+    }
+    return valid.first;
+  }
+
+  List<AiApiProfile> get orderedActiveProfiles {
+    final valid = apiProfiles
+        .where((p) => p.enabled && p.apiKey.trim().isNotEmpty)
+        .toList();
+    if (valid.isEmpty) return const [];
+    final primary = activeProfile;
+    if (primary == null) return valid;
+    if (!autoFallbackApi) return [primary];
+    return [primary, ...valid.where((p) => p.id != primary.id)];
+  }
+
+  bool get hasConfiguredApi => orderedActiveProfiles.isNotEmpty;
+
   AppSettings copyWith({
-    AiProvider? provider,
-    String? apiKey,
-    String? model,
-    String? customBaseUrl,
+    List<AiApiProfile>? apiProfiles,
+    String? activeApiId,
+    bool? autoFallbackApi,
     String? systemPrompt,
     bool? useDesktopUserAgent,
     bool? autoScanEnabled,
     int? scanIntervalSeconds,
     int? autoReplyCooldownSeconds,
+    bool? autoScheduleReminders,
+    ReminderAlertMode? defaultReminderMode,
+    int? defaultLeadMinutes,
+    double? ttsSpeechRate,
   }) {
     return AppSettings(
-      provider: provider ?? this.provider,
-      apiKey: apiKey ?? this.apiKey,
-      model: model ?? this.model,
-      customBaseUrl: customBaseUrl ?? this.customBaseUrl,
+      apiProfiles: apiProfiles ?? this.apiProfiles,
+      activeApiId: activeApiId ?? this.activeApiId,
+      autoFallbackApi: autoFallbackApi ?? this.autoFallbackApi,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       useDesktopUserAgent: useDesktopUserAgent ?? this.useDesktopUserAgent,
       autoScanEnabled: autoScanEnabled ?? this.autoScanEnabled,
       scanIntervalSeconds: scanIntervalSeconds ?? this.scanIntervalSeconds,
       autoReplyCooldownSeconds:
           autoReplyCooldownSeconds ?? this.autoReplyCooldownSeconds,
+      autoScheduleReminders:
+          autoScheduleReminders ?? this.autoScheduleReminders,
+      defaultReminderMode: defaultReminderMode ?? this.defaultReminderMode,
+      defaultLeadMinutes: defaultLeadMinutes ?? this.defaultLeadMinutes,
+      ttsSpeechRate: ttsSpeechRate ?? this.ttsSpeechRate,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'provider': provider.name,
-        'apiKey': apiKey,
-        'model': model,
-        'customBaseUrl': customBaseUrl,
+        'apiProfiles': apiProfiles.map((e) => e.toJson()).toList(),
+        'activeApiId': activeApiId,
+        'autoFallbackApi': autoFallbackApi,
         'systemPrompt': systemPrompt,
         'useDesktopUserAgent': useDesktopUserAgent,
         'autoScanEnabled': autoScanEnabled,
         'scanIntervalSeconds': scanIntervalSeconds,
         'autoReplyCooldownSeconds': autoReplyCooldownSeconds,
+        'autoScheduleReminders': autoScheduleReminders,
+        'defaultReminderMode': defaultReminderMode.name,
+        'defaultLeadMinutes': defaultLeadMinutes,
+        'ttsSpeechRate': ttsSpeechRate,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
-    final providerStr = json['provider'] as String? ?? 'gemini';
-    final provider = AiProvider.values.firstWhere(
-      (e) => e.name == providerStr,
-      orElse: () => AiProvider.gemini,
+    var profiles = <AiApiProfile>[];
+    final rawProfiles = json['apiProfiles'];
+    if (rawProfiles is List) {
+      profiles = rawProfiles
+          .whereType<Map<String, dynamic>>()
+          .map(AiApiProfile.fromJson)
+          .toList();
+    }
+
+    // Tự động chuyển đổi dữ liệu cấu hình 1 API từ bản cũ sang danh sách nhiều API
+    if (profiles.isEmpty && (json['apiKey'] as String? ?? '').trim().isNotEmpty) {
+      final pStr = json['provider'] as String? ?? 'gemini';
+      final provider = AiProvider.values.firstWhere(
+        (e) => e.name == pStr,
+        orElse: () => AiProvider.gemini,
+      );
+      profiles = [
+        AiApiProfile(
+          id: 'migrated_default',
+          name: '${provider.displayName} (Mặc định)',
+          provider: provider,
+          apiKey: (json['apiKey'] as String? ?? '').trim(),
+          model: json['model'] as String? ?? provider.defaultModel,
+          baseUrl: json['customBaseUrl'] as String? ?? provider.defaultBaseUrl,
+        ),
+      ];
+    }
+
+    final modeStr =
+        json['defaultReminderMode'] as String? ?? 'alarmFullScreenVoice';
+    final reminderMode = ReminderAlertMode.values.firstWhere(
+      (e) => e.name == modeStr,
+      orElse: () => ReminderAlertMode.alarmFullScreenVoice,
     );
+
+    final activeId = json['activeApiId'] as String? ??
+        (profiles.isNotEmpty ? profiles.first.id : '');
+
     return AppSettings(
-      provider: provider,
-      apiKey: json['apiKey'] as String? ?? '',
-      model: json['model'] as String? ?? 'gemini-2.5-flash',
-      customBaseUrl:
-          json['customBaseUrl'] as String? ?? 'https://api.openai.com/v1',
-      systemPrompt: json['systemPrompt'] as String? ??
-          const AppSettings().systemPrompt,
+      apiProfiles: profiles,
+      activeApiId: activeId,
+      autoFallbackApi: json['autoFallbackApi'] as bool? ?? true,
+      systemPrompt:
+          json['systemPrompt'] as String? ?? const AppSettings().systemPrompt,
       useDesktopUserAgent: json['useDesktopUserAgent'] as bool? ?? true,
       autoScanEnabled: json['autoScanEnabled'] as bool? ?? true,
       scanIntervalSeconds: (json['scanIntervalSeconds'] as num?)?.toInt() ?? 15,
       autoReplyCooldownSeconds:
           (json['autoReplyCooldownSeconds'] as num?)?.toInt() ?? 120,
+      autoScheduleReminders: json['autoScheduleReminders'] as bool? ?? true,
+      defaultReminderMode: reminderMode,
+      defaultLeadMinutes: (json['defaultLeadMinutes'] as num?)?.toInt() ?? 15,
+      ttsSpeechRate:
+          ((json['ttsSpeechRate'] as num?)?.toDouble() ?? 0.48).clamp(0.25, 0.85),
     );
   }
 }

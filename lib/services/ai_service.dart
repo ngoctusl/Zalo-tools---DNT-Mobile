@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import '../models/app_settings.dart';
+import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import 'file_parser_service.dart';
@@ -8,12 +10,16 @@ import 'file_parser_service.dart';
 class AiBatchAnalysisResult {
   final String summary;
   final List<WorkTask> tasks;
+  final List<ReminderItem> reminders;
   final String? suggestedReply;
+  final String usedApiName;
 
   const AiBatchAnalysisResult({
     required this.summary,
     required this.tasks,
+    this.reminders = const [],
     this.suggestedReply,
+    this.usedApiName = '',
   });
 }
 
@@ -21,15 +27,35 @@ class AiFileAnalysisResult {
   final String summary;
   final List<String> keyPoints;
   final List<String> extractedTasks;
+  final List<ReminderItem> reminders;
+  final String usedApiName;
 
   const AiFileAnalysisResult({
     required this.summary,
     required this.keyPoints,
     required this.extractedTasks,
+    this.reminders = const [],
+    this.usedApiName = '',
   });
 }
 
 class AiService {
+  String _currentTimeContext() {
+    final now = DateTime.now();
+    const weekdays = [
+      '',
+      'Thứ Hai',
+      'Thứ Ba',
+      'Thứ Tư',
+      'Thứ Năm',
+      'Thứ Sáu',
+      'Thứ Bảy',
+      'Chủ Nhật',
+    ];
+    final formatted = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    return '$formatted (${weekdays[now.weekday]}, múi giờ Việt Nam UTC+7)';
+  }
+
   Future<AiBatchAnalysisResult> analyzeMessages({
     required AppSettings settings,
     required String targetName,
@@ -37,8 +63,9 @@ class AiService {
     required bool generateAutoReply,
     required String autoReplyInstruction,
   }) async {
-    if (settings.apiKey.trim().isEmpty) {
-      throw Exception('Chưa cấu hình API Key trong tab Cài đặt.');
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
     }
 
     final transcript = messages
@@ -47,7 +74,9 @@ class AiService {
             '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}')
         .join('\n');
 
+    final nowCtx = _currentTimeContext();
     final prompt = '''
+Thời gian hiện tại: $nowCtx.
 Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".
 
 Nội dung tin nhắn mới:
@@ -61,16 +90,27 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       "title": "Tên đầu việc ngắn gọn",
       "description": "Chi tiết yêu cầu",
       "assignee": "Người được giao hoặc liên quan (nếu có)",
-      "deadline": "Thời hạn (nếu có, không thì để rỗng)",
+      "deadline": "Thời hạn dạng dễ đọc (nếu có, không thì để rỗng)",
       "priority": "high | medium | low"
+    }
+  ],
+  "reminders": [
+    {
+      "title": "Tên lịch hẹn / cuộc họp / hạn nộp cần đặt báo thức",
+      "description": "Chi tiết ngắn gọn",
+      "scheduledAt": "YYYY-MM-DDTHH:mm:00 (quy đổi chính xác theo thời gian hiện tại; chỉ tạo mục này khi có mốc thời gian cụ thể hoặc suy ra được rõ ràng như '8h sáng mai', '14h chiều nay', 'thứ 6 lúc 9h')",
+      "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt để đọc thành tiếng khi đến giờ"
     }
   ],
   "suggestedReply": ${generateAutoReply ? '"Câu trả lời tự động phù hợp bằng tiếng Việt theo hướng dẫn: $autoReplyInstruction. Nếu tin nhắn cuối là của Tôi hoặc chỉ là sticker/không cần trả lời thì trả về null."' : 'null'}
 }
 ''';
 
-    final rawText = await _callTextApi(settings: settings, userPrompt: prompt);
-    final decoded = _extractJsonMap(rawText);
+    final callResult = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+    );
+    final decoded = _extractJsonMap(callResult.text);
 
     final summary = decoded['summary']?.toString() ?? 'Đã phân tích tin nhắn.';
     final rawTasks = decoded['tasks'] as List<dynamic>? ?? [];
@@ -91,6 +131,13 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       );
     }).toList();
 
+    final reminders = _parseReminders(
+      decoded['reminders'] as List<dynamic>? ?? [],
+      settings: settings,
+      targetName: targetName,
+      sender: messages.isNotEmpty ? messages.last.sender : '',
+    );
+
     final replyRaw = decoded['suggestedReply'];
     final suggestedReply = (replyRaw == null ||
             replyRaw.toString().trim().isEmpty ||
@@ -101,7 +148,9 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     return AiBatchAnalysisResult(
       summary: summary,
       tasks: tasks,
+      reminders: reminders,
       suggestedReply: suggestedReply,
+      usedApiName: callResult.apiName,
     );
   }
 
@@ -110,58 +159,54 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     required ParsedFilePayload payload,
     required String targetName,
   }) async {
-    if (settings.apiKey.trim().isEmpty) {
-      throw Exception('Chưa cấu hình API Key trong tab Cài đặt.');
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
     }
 
+    final nowCtx = _currentTimeContext();
     final prompt = '''
+Thời gian hiện tại: $nowCtx.
 Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/hội thoại Zalo "$targetName".
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu)",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
-  "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"]
+  "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
+  "reminders": [
+    {
+      "title": "Lịch họp / hạn nộp trong tài liệu (nếu có mốc ngày giờ cụ thể)",
+      "description": "Chi tiết ngắn gọn",
+      "scheduledAt": "YYYY-MM-DDTHH:mm:00",
+      "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt"
+    }
+  ]
 }
 ''';
 
-    String rawText;
-    if (payload.isMultimodalSupported &&
-        payload.binaryBytes != null &&
-        settings.provider == AiProvider.gemini) {
-      rawText = await _callGeminiMultimodal(
-        settings: settings,
-        prompt: prompt,
-        mimeType: payload.mimeType,
-        base64Data: base64Encode(payload.binaryBytes!),
-      );
-    } else if (payload.isMultimodalSupported &&
-        payload.binaryBytes != null &&
-        payload.mimeType.startsWith('image/') &&
-        settings.provider != AiProvider.gemini) {
-      rawText = await _callOpenAiVision(
-        settings: settings,
-        prompt: prompt,
-        mimeType: payload.mimeType,
-        base64Data: base64Encode(payload.binaryBytes!),
-      );
-    } else {
-      final textToAnalyze = payload.extractedText ??
-          'File ${payload.fileName} (${payload.mimeType}) không thể đọc trực tiếp trên provider hiện tại. Hãy dùng Gemini API cho PDF.';
-      rawText = await _callTextApi(
-        settings: settings,
-        userPrompt: '$prompt\n\nNội dung file:\n$textToAnalyze',
-      );
-    }
+    final callResult = await _callFileWithFallback(
+      settings: settings,
+      payload: payload,
+      prompt: prompt,
+    );
+    final decoded = _extractJsonMap(callResult.text);
+    final reminders = _parseReminders(
+      decoded['reminders'] as List<dynamic>? ?? [],
+      settings: settings,
+      targetName: targetName,
+      sender: payload.fileName,
+    );
 
-    final decoded = _extractJsonMap(rawText);
     return AiFileAnalysisResult(
-      summary: decoded['summary']?.toString() ?? rawText,
+      summary: decoded['summary']?.toString() ?? callResult.text,
       keyPoints: (decoded['keyPoints'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
       extractedTasks: (decoded['extractedTasks'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
+      reminders: reminders,
+      usedApiName: callResult.apiName,
     );
   }
 
@@ -169,8 +214,8 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
     required AppSettings settings,
     required List<WorkTask> tasks,
   }) async {
-    if (settings.apiKey.trim().isEmpty) {
-      throw Exception('Chưa cấu hình API Key trong tab Cài đặt.');
+    if (!settings.hasConfiguredApi) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
     }
     if (tasks.isEmpty) return 'Hiện chưa có đầu việc nào được ghi nhận.';
 
@@ -187,19 +232,132 @@ $listText
 Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo mức độ ưu tiên (Việc gấp / Việc cần làm / Việc đã xong) bằng tiếng Việt để người dùng nắm bắt nhanh trong ngày.
 ''';
 
-    return _callTextApi(settings: settings, userPrompt: prompt);
+    final res = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+    );
+    return res.text;
   }
 
-  Future<String> _callTextApi({
+  List<ReminderItem> _parseReminders(
+    List<dynamic> rawList, {
+    required AppSettings settings,
+    required String targetName,
+    required String sender,
+  }) {
+    final now = DateTime.now();
+    final items = <ReminderItem>[];
+    for (final raw in rawList.whereType<Map<String, dynamic>>()) {
+      final title = (raw['title'] ?? '').toString().trim();
+      final dtStr = (raw['scheduledAt'] ?? '').toString().trim();
+      if (title.isEmpty || dtStr.isEmpty) continue;
+      final parsed = DateTime.tryParse(dtStr);
+      if (parsed == null) continue;
+      // Chỉ nhận lịch trong tương lai hoặc trong vòng 10 phút gần đây
+      if (parsed.isBefore(now.subtract(const Duration(minutes: 10)))) continue;
+
+      final id =
+          'rem_${DateTime.now().microsecondsSinceEpoch}_${title.hashCode.abs()}';
+      final notifId = (id.hashCode.abs() % 800000) + 20000;
+      items.add(
+        ReminderItem(
+          id: id,
+          notificationId: notifId,
+          title: title,
+          description: (raw['description'] ?? '').toString().trim(),
+          sourceTarget: targetName,
+          sender: sender,
+          scheduledAt: parsed,
+          leadMinutes: settings.defaultLeadMinutes,
+          alertMode: settings.defaultReminderMode,
+          repeat: ReminderRepeat.once,
+          spokenMessage: (raw['spokenMessage'] ?? '').toString().trim(),
+          enabled: settings.autoScheduleReminders,
+          isAutoExtracted: true,
+          createdAt: now,
+        ),
+      );
+    }
+    return items;
+  }
+
+  Future<_ApiCallOutput> _callTextWithFallback({
     required AppSettings settings,
     required String userPrompt,
   }) async {
-    if (settings.provider == AiProvider.gemini) {
-      final model = settings.model.trim().isEmpty
-          ? 'gemini-2.5-flash'
-          : settings.model.trim();
+    final profiles = settings.orderedActiveProfiles;
+    Object? lastError;
+    for (final profile in profiles) {
+      try {
+        final text = await _callTextOnProfile(
+          profile: profile,
+          systemPrompt: settings.systemPrompt,
+          userPrompt: userPrompt,
+        );
+        return _ApiCallOutput(text: text, apiName: profile.name);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw Exception('Tất cả API đang bật đều lỗi. Lỗi gần nhất: $lastError');
+  }
+
+  Future<_ApiCallOutput> _callFileWithFallback({
+    required AppSettings settings,
+    required ParsedFilePayload payload,
+    required String prompt,
+  }) async {
+    final profiles = settings.orderedActiveProfiles;
+    Object? lastError;
+    for (final profile in profiles) {
+      try {
+        String text;
+        if (payload.isMultimodalSupported &&
+            payload.binaryBytes != null &&
+            profile.provider == AiProvider.gemini) {
+          text = await _callGeminiMultimodal(
+            profile: profile,
+            systemPrompt: settings.systemPrompt,
+            prompt: prompt,
+            mimeType: payload.mimeType,
+            base64Data: base64Encode(payload.binaryBytes!),
+          );
+        } else if (payload.isMultimodalSupported &&
+            payload.binaryBytes != null &&
+            payload.mimeType.startsWith('image/') &&
+            profile.provider != AiProvider.gemini) {
+          text = await _callOpenAiCompatibleVision(
+            profile: profile,
+            systemPrompt: settings.systemPrompt,
+            prompt: prompt,
+            mimeType: payload.mimeType,
+            base64Data: base64Encode(payload.binaryBytes!),
+          );
+        } else {
+          final textToAnalyze = payload.extractedText ??
+              'File ${payload.fileName} (${payload.mimeType}) không thể đọc nhị phân trực tiếp trên ${profile.provider.displayName}. Hãy thêm API Google Gemini để phân tích PDF tốt nhất.';
+          text = await _callTextOnProfile(
+            profile: profile,
+            systemPrompt: settings.systemPrompt,
+            userPrompt: '$prompt\n\nNội dung file:\n$textToAnalyze',
+          );
+        }
+        return _ApiCallOutput(text: text, apiName: profile.name);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw Exception('Không thể phân tích file qua các API đã cấu hình: $lastError');
+  }
+
+  Future<String> _callTextOnProfile({
+    required AiApiProfile profile,
+    required String systemPrompt,
+    required String userPrompt,
+  }) async {
+    if (profile.provider == AiProvider.gemini) {
       final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${settings.apiKey.trim()}',
+        'https://generativelanguage.googleapis.com/v1beta/models/${profile.effectiveModel}:generateContent?key=${profile.apiKey.trim()}',
       );
       final response = await http
           .post(
@@ -208,7 +366,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
             body: jsonEncode({
               'systemInstruction': {
                 'parts': [
-                  {'text': settings.systemPrompt}
+                  {'text': systemPrompt}
                 ]
               },
               'contents': [
@@ -224,35 +382,32 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           .timeout(const Duration(seconds: 60));
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('Gemini API lỗi ${response.statusCode}: ${response.body}');
+        throw Exception(
+            '${profile.name} lỗi ${response.statusCode}: ${response.body}');
       }
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       final candidates = body['candidates'] as List<dynamic>? ?? [];
       if (candidates.isEmpty) {
-        throw Exception('Gemini không trả về kết quả.');
+        throw Exception('${profile.name} không trả về kết quả.');
       }
       final parts =
           (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
       return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
     } else {
-      final baseUrl = settings.provider == AiProvider.openai
-          ? 'https://api.openai.com/v1'
-          : settings.customBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-      final model =
-          settings.model.trim().isEmpty ? 'gpt-4o-mini' : settings.model.trim();
-      final url = Uri.parse('$baseUrl/chat/completions');
+      // Groq, ChatGPT (OpenAI), và Custom đều chuẩn OpenAI Chat Completions
+      final url = Uri.parse('${profile.effectiveBaseUrl}/chat/completions');
       final response = await http
           .post(
             url,
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': 'Bearer ${settings.apiKey.trim()}',
+              'Authorization': 'Bearer ${profile.apiKey.trim()}',
             },
             body: jsonEncode({
-              'model': model,
+              'model': profile.effectiveModel,
               'temperature': 0.2,
               'messages': [
-                {'role': 'system', 'content': settings.systemPrompt},
+                {'role': 'system', 'content': systemPrompt},
                 {'role': 'user', 'content': userPrompt},
               ],
             }),
@@ -260,26 +415,27 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           .timeout(const Duration(seconds: 60));
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('API lỗi ${response.statusCode}: ${response.body}');
+        throw Exception(
+            '${profile.name} lỗi ${response.statusCode}: ${response.body}');
       }
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       final choices = body['choices'] as List<dynamic>? ?? [];
-      if (choices.isEmpty) throw Exception('API không trả về choices.');
+      if (choices.isEmpty) {
+        throw Exception('${profile.name} không trả về choices.');
+      }
       return choices.first['message']?['content']?.toString().trim() ?? '';
     }
   }
 
   Future<String> _callGeminiMultimodal({
-    required AppSettings settings,
+    required AiApiProfile profile,
+    required String systemPrompt,
     required String prompt,
     required String mimeType,
     required String base64Data,
   }) async {
-    final model = settings.model.trim().isEmpty
-        ? 'gemini-2.5-flash'
-        : settings.model.trim();
     final url = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${settings.apiKey.trim()}',
+      'https://generativelanguage.googleapis.com/v1beta/models/${profile.effectiveModel}:generateContent?key=${profile.apiKey.trim()}',
     );
     final response = await http
         .post(
@@ -288,7 +444,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           body: jsonEncode({
             'systemInstruction': {
               'parts': [
-                {'text': settings.systemPrompt}
+                {'text': systemPrompt}
               ]
             },
             'contents': [
@@ -310,40 +466,39 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
         .timeout(const Duration(seconds: 90));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('Gemini Multimodal lỗi ${response.statusCode}: ${response.body}');
+      throw Exception(
+          '${profile.name} Multimodal lỗi ${response.statusCode}: ${response.body}');
     }
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final candidates = body['candidates'] as List<dynamic>? ?? [];
-    if (candidates.isEmpty) throw Exception('Gemini không trả về kết quả.');
+    if (candidates.isEmpty) {
+      throw Exception('${profile.name} không trả về kết quả.');
+    }
     final parts =
         (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
     return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
   }
 
-  Future<String> _callOpenAiVision({
-    required AppSettings settings,
+  Future<String> _callOpenAiCompatibleVision({
+    required AiApiProfile profile,
+    required String systemPrompt,
     required String prompt,
     required String mimeType,
     required String base64Data,
   }) async {
-    final baseUrl = settings.provider == AiProvider.openai
-        ? 'https://api.openai.com/v1'
-        : settings.customBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final model =
-        settings.model.trim().isEmpty ? 'gpt-4o-mini' : settings.model.trim();
-    final url = Uri.parse('$baseUrl/chat/completions');
+    final url = Uri.parse('${profile.effectiveBaseUrl}/chat/completions');
     final response = await http
         .post(
           url,
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ${settings.apiKey.trim()}',
+            'Authorization': 'Bearer ${profile.apiKey.trim()}',
           },
           body: jsonEncode({
-            'model': model,
+            'model': profile.effectiveModel,
             'temperature': 0.2,
             'messages': [
-              {'role': 'system', 'content': settings.systemPrompt},
+              {'role': 'system', 'content': systemPrompt},
               {
                 'role': 'user',
                 'content': [
@@ -360,11 +515,14 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
         .timeout(const Duration(seconds: 90));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('OpenAI Vision lỗi ${response.statusCode}: ${response.body}');
+      throw Exception(
+          '${profile.name} Vision lỗi ${response.statusCode}: ${response.body}');
     }
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final choices = body['choices'] as List<dynamic>? ?? [];
-    if (choices.isEmpty) throw Exception('API không trả về choices.');
+    if (choices.isEmpty) {
+      throw Exception('${profile.name} không trả về choices.');
+    }
     return choices.first['message']?['content']?.toString().trim() ?? '';
   }
 
@@ -384,6 +542,13 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       final decoded = jsonDecode(cleaned);
       if (decoded is Map<String, dynamic>) return decoded;
     } catch (_) {}
-    return {'summary': raw, 'tasks': []};
+    return {'summary': raw, 'tasks': [], 'reminders': []};
   }
+}
+
+class _ApiCallOutput {
+  final String text;
+  final String apiName;
+
+  const _ApiCallOutput({required this.text, required this.apiName});
 }
