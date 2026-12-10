@@ -1,6 +1,5 @@
-import 'dart:io';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../state/app_controller.dart';
 
@@ -14,36 +13,30 @@ class FilesScreen extends StatefulWidget {
 }
 
 class _FilesScreenState extends State<FilesScreen> {
+  static const _fileChannel = MethodChannel('zalo_tools_dnt/file_picker');
   int _segment = 0; // 0 = Files, 1 = Messages
 
   Future<void> _pickAndAnalyzeLocalFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      withData: true,
-      type: FileType.custom,
-      allowedExtensions: [
-        'pdf',
-        'docx',
-        'xlsx',
-        'txt',
-        'csv',
-        'png',
-        'jpg',
-        'jpeg',
-      ],
-    );
-    if (result == null || result.files.isEmpty) return;
+    try {
+      final res = await _fileChannel.invokeMapMethod<String, dynamic>('pickFile');
+      if (res == null) return;
+      final name = (res['name'] as String?)?.trim();
+      final bytes = res['bytes'] as Uint8List?;
+      if (name == null || name.isEmpty || bytes == null || bytes.isEmpty) return;
 
-    final file = result.files.first;
-    final bytes = file.bytes ??
-        (file.path != null ? await File(file.path!).readAsBytes() : null);
-    if (bytes == null) return;
-
-    await widget.controller.analyzeFileBytes(
-      fileName: file.name,
-      bytes: bytes,
-      targetName: 'Phân tích thủ công',
-      sender: 'Bạn',
-    );
+      await widget.controller.analyzeFileBytes(
+        fileName: name,
+        bytes: bytes,
+        targetName: 'Phân tích thủ công',
+        sender: 'Bạn',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không chọn được file: $e')),
+        );
+      }
+    }
   }
 
   @override

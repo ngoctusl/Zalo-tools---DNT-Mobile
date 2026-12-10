@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Tự động cấu hình Android/iOS và vá tương thích AGP 9+ sau khi chạy
-`flutter create` và `flutter pub get`.
+Tự động cấu hình Android/iOS, MainActivity.kt (chọn file SAF qua MethodChannel),
+và vá tương thích AGP 9+ sau khi chạy `flutter create` và `flutter pub get`.
 """
 import os
 import re
@@ -65,7 +65,6 @@ def configure_android():
         manifest_path.write_text(content, encoding="utf-8")
         print(f"[OK] Updated {manifest_path}")
 
-    # Vá proguard-android.txt trong app/build.gradle(.kts) nếu có
     for app_gradle in ["build.gradle", "build.gradle.kts"]:
         ag_path = ROOT / "android/app" / app_gradle
         if ag_path.exists():
@@ -75,7 +74,6 @@ def configure_android():
                 ag_path.write_text(g, encoding="utf-8")
                 print(f"[OK] Patched proguard in {ag_path}")
 
-    # Nâng compileSdk >= 36 cho mọi plugin subproject nếu có plugin nào khai báo thấp hơn (VD: jni 35 -> 36)
     for root_gradle in ["build.gradle", "build.gradle.kts"]:
         rg_path = ROOT / "android" / root_gradle
         if rg_path.exists():
@@ -130,6 +128,106 @@ subprojects {
             print(f"[OK] Updated {rg_path}")
 
 
+def configure_main_activity():
+    kotlin_root = ROOT / "android/app/src/main/kotlin"
+    if not kotlin_root.exists():
+        print("[WARN] kotlin root not found")
+        return
+    candidates = list(kotlin_root.rglob("MainActivity.kt"))
+    if not candidates:
+        print("[WARN] MainActivity.kt not found")
+        return
+    target = candidates[0]
+    old_text = target.read_text(encoding="utf-8")
+    pkg_match = re.search(r"^package\s+([\w.]+)", old_text, re.M)
+    pkg_name = pkg_match.group(1) if pkg_match else "com.dnt.zalowatch.zalo_ai_assistant"
+
+    kt_code = f"""package {pkg_name}
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {{
+    private val channelName = "zalo_tools_dnt/file_picker"
+    private val reqPickFile = 5101
+    private var pendingPickResult: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+            .setMethodCallHandler {{ call, result ->
+                if (call.method == "pickFile") {{
+                    pendingPickResult?.success(null)
+                    pendingPickResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {{
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(
+                            Intent.EXTRA_MIME_TYPES,
+                            arrayOf(
+                                "application/pdf",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "text/plain",
+                                "text/csv",
+                                "image/*"
+                            )
+                        )
+                    }}
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, reqPickFile)
+                }} else {{
+                    result.notImplemented()
+                }}
+            }}
+    }}
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {{
+        if (requestCode == reqPickFile) {{
+            val pending = pendingPickResult
+            pendingPickResult = null
+            val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {{
+                pending?.success(null)
+                return
+            }}
+            try {{
+                val name = resolveDisplayName(uri) ?: "file"
+                val bytes = contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
+                if (bytes != null && bytes.isNotEmpty()) {{
+                    pending?.success(mapOf("name" to name, "bytes" to bytes))
+                }} else {{
+                    pending?.success(null)
+                }}
+            }} catch (e: Exception) {{
+                pending?.error("READ_ERR", e.message, null)
+            }}
+            return
+        }}
+        super.onActivityResult(requestCode, resultCode, data)
+    }}
+
+    private fun resolveDisplayName(uri: Uri): String? {{
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {{ c ->
+            if (c.moveToFirst()) {{
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return c.getString(idx)
+            }}
+        }}
+        return uri.lastPathSegment
+    }}
+}}
+"""
+    target.write_text(kt_code, encoding="utf-8")
+    print(f"[OK] Patched {target} with native SAF file picker MethodChannel")
+
+
 def configure_ios():
     plist_path = ROOT / "ios/Runner/Info.plist"
     if plist_path.exists():
@@ -157,4 +255,5 @@ def configure_ios():
 if __name__ == "__main__":
     patch_pub_cache_proguard()
     configure_android()
+    configure_main_activity()
     configure_ios()
