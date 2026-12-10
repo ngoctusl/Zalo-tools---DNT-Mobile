@@ -2,6 +2,7 @@
 """
 Tự động cấu hình Android/iOS, quyền thông báo/báo thức/TTS,
 desugaring + ProGuard cho flutter_local_notifications,
+ký APK cố định (zalo_dnt_upload_key.jks) để cập nhật đè không cần gỡ app,
 MainActivity.kt (SAF file picker + Android permissions MethodChannel),
 và vá tương thích AGP 9+ sau khi chạy `flutter create` và `flutter pub get`.
 """
@@ -166,6 +167,58 @@ def configure_android():
             g += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
         groovy_path.write_text(g, encoding="utf-8")
         print(f"[OK] Patched {groovy_path} (desugaring + proguard)")
+
+
+def configure_android_signing():
+    """Cấu hình chữ ký release cố định để Android cho phép cập nhật đè không cần gỡ app."""
+    jks = ROOT / "scripts/zalo_dnt_upload_key.jks"
+    if not jks.exists():
+        print("[WARN] scripts/zalo_dnt_upload_key.jks not found, skipping fixed signing")
+        return
+
+    kts = ROOT / "android/app/build.gradle.kts"
+    if kts.exists():
+        text = kts.read_text(encoding="utf-8")
+        if 'create("release")' not in text:
+            signing_block = """    signingConfigs {
+        create("release") {
+            storeFile = file("../../scripts/zalo_dnt_upload_key.jks")
+            storePassword = "dnt_zalo_2026"
+            keyAlias = "zalo_dnt_key"
+            keyPassword = "dnt_zalo_2026"
+        }
+    }
+
+    buildTypes {"""
+            text = text.replace("    buildTypes {", signing_block, 1)
+            text = text.replace(
+                'signingConfig = signingConfigs.getByName("debug")',
+                'signingConfig = signingConfigs.getByName("release")',
+            )
+            kts.write_text(text, encoding="utf-8")
+            print("[OK] Configured fixed release signing in build.gradle.kts")
+
+    groovy = ROOT / "android/app/build.gradle"
+    if groovy.exists():
+        text = groovy.read_text(encoding="utf-8")
+        if "signingConfigs {" not in text:
+            signing_block = """    signingConfigs {
+        release {
+            storeFile file("../../scripts/zalo_dnt_upload_key.jks")
+            storePassword "dnt_zalo_2026"
+            keyAlias "zalo_dnt_key"
+            keyPassword "dnt_zalo_2026"
+        }
+    }
+
+    buildTypes {"""
+            text = text.replace("    buildTypes {", signing_block, 1)
+            text = text.replace(
+                "signingConfig signingConfigs.debug",
+                "signingConfig signingConfigs.release",
+            )
+            groovy.write_text(text, encoding="utf-8")
+            print("[OK] Configured fixed release signing in build.gradle")
 
 
 def configure_main_activity():
@@ -476,5 +529,6 @@ def configure_ios():
 if __name__ == "__main__":
     patch_pub_cache_proguard()
     configure_android()
+    configure_android_signing()
     configure_main_activity()
     configure_ios()
