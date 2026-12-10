@@ -16,7 +16,6 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
           channel: 'stable'
           cache: true
 
@@ -40,17 +39,20 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
           channel: 'stable'
           cache: true
 
       - name: Generate Android native project
         run: |
           flutter create --platforms=android --org com.dnt.zalowatch --project-name zalo_ai_assistant .
-          python3 scripts/setup_native_configs.py
 
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Apply Android native configs
+        run: |
+          python3 scripts/setup_native_configs.py
+          cat android/gradle.properties
 
       - name: Build Android Release APK
         run: flutter build apk --release
@@ -58,5 +60,5 @@ jobs:
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: Zalo-tools-DNT-Mobile-v1.0.3-APK
+          name: Zalo-tools-DNT-Mobile-v1.0.4-APK
           path: build/app/outputs/flutter-apk/app-release.apk

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Tự động cấu hình AndroidManifest.xml, settings.gradle, build.gradle(.kts), và ios/Runner/Info.plist
-sau khi chạy `flutter create --platforms=android .` (hoặc android,ios khi cần)
+Tự động cấu hình AndroidManifest.xml, gradle.properties, settings.gradle, build.gradle(.kts),
+và ios/Runner/Info.plist sau khi chạy `flutter create --platforms=android .`
 """
 import re
 from pathlib import Path
@@ -38,7 +38,29 @@ def configure_android():
         manifest_path.write_text(content, encoding="utf-8")
         print(f"Updated {manifest_path}")
 
-    # Nâng Android Gradle Plugin (AGP) lên 8.2.2 để tương thích androidx.webkit:webkit:1.14.0 (>= 8.1.1)
+    # Tắt Jetifier và thêm ignorelist cho byte-buddy để tránh lỗi JetifyTransform (class file version 68)
+    gradle_props = ROOT / "android/gradle.properties"
+    if gradle_props.exists():
+        gp = gradle_props.read_text(encoding="utf-8")
+        if "android.enableJetifier=" in gp:
+            gp = re.sub(
+                r"android\.enableJetifier\s*=\s*\w+",
+                "android.enableJetifier=false",
+                gp,
+            )
+        else:
+            gp += "\nandroid.enableJetifier=false\n"
+
+        if "android.jetifier.ignorelist=" not in gp:
+            gp += "android.jetifier.ignorelist=byte-buddy,.*byte-buddy.*\n"
+
+        if "android.useAndroidX=" not in gp:
+            gp += "android.useAndroidX=true\n"
+
+        gradle_props.write_text(gp, encoding="utf-8")
+        print(f"Updated {gradle_props}")
+
+    # Đảm bảo AGP tối thiểu >= 8.2.2 nếu template cũ vẫn dùng 8.0.x hoặc 8.1.x
     for settings_name in ["settings.gradle", "settings.gradle.kts"]:
         settings_path = ROOT / "android" / settings_name
         if settings_path.exists():
@@ -52,18 +74,39 @@ def configure_android():
                 settings_path.write_text(s_new, encoding="utf-8")
                 print(f"Updated AGP version in {settings_path} -> 8.2.2")
 
+    # Tắt task lint release trên các plugin phụ để tránh xung đột unit test classpath
     for root_gradle in ["build.gradle", "build.gradle.kts"]:
         rg_path = ROOT / "android" / root_gradle
         if rg_path.exists():
             rg = rg_path.read_text(encoding="utf-8")
-            rg_new = re.sub(
+            rg = re.sub(
                 r'(com\.android\.tools\.build:gradle:)8\.[01]\.\d+',
                 r"\g<1>8.2.2",
                 rg,
             )
-            if rg_new != rg:
-                rg_path.write_text(rg_new, encoding="utf-8")
-                print(f"Updated AGP classpath in {rg_path} -> 8.2.2")
+            if "generateReleaseLintModel" not in rg:
+                if root_gradle.endswith(".kts"):
+                    rg += (
+                        '\nsubprojects {\n'
+                        '    tasks.configureEach {\n'
+                        '        if (name.contains("Lint")) {\n'
+                        '            enabled = false\n'
+                        '        }\n'
+                        '    }\n'
+                        '}\n'
+                    )
+                else:
+                    rg += (
+                        '\nsubprojects {\n'
+                        '    tasks.configureEach { task ->\n'
+                        '        if (task.name.contains("Lint")) {\n'
+                        '            task.enabled = false\n'
+                        '        }\n'
+                        '    }\n'
+                        '}\n'
+                    )
+            rg_path.write_text(rg, encoding="utf-8")
+            print(f"Updated {rg_path}")
 
     for gradle_name in ["build.gradle", "build.gradle.kts"]:
         gradle_path = ROOT / "android/app" / gradle_name
