@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'screens/files_screen.dart';
+import 'screens/notifications_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/targets_screen.dart';
 import 'screens/tasks_screen.dart';
@@ -123,6 +124,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
           final pendingTasksCount =
               _controller.tasks.where((t) => !t.isCompleted).length +
                   _controller.reminders.where((r) => r.enabled).length;
+          final unreadNotifs = _controller.unreadNotificationCount;
           final missingPerms = _controller.permissions.missingCount;
 
           return Scaffold(
@@ -133,6 +135,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                 TargetsScreen(controller: _controller),
                 TasksScreen(controller: _controller),
                 FilesScreen(controller: _controller),
+                NotificationsScreen(controller: _controller),
                 SettingsScreen(controller: _controller),
               ],
             ),
@@ -142,60 +145,86 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                   top: BorderSide(color: AppTheme.border, width: 1),
                 ),
               ),
-              child: NavigationBar(
-                selectedIndex: _controller.currentTabIndex,
-                onDestinationSelected: _controller.setTabIndex,
-                destinations: [
-                  const NavigationDestination(
-                    icon: Icon(Icons.chat_bubble_outline_rounded),
-                    selectedIcon: Icon(Icons.chat_bubble_rounded),
-                    label: 'Zalo Web',
-                  ),
-                  NavigationDestination(
-                    icon: Badge(
-                      isLabelVisible: monitoredCount > 0,
-                      label: Text('$monitoredCount'),
-                      child: const Icon(Icons.groups_outlined),
+              child: NavigationBarTheme(
+                data: NavigationBarThemeData(
+                  labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                    final selected = states.contains(WidgetState.selected);
+                    return TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color:
+                          selected ? AppTheme.primary : AppTheme.textSecondary,
+                    );
+                  }),
+                ),
+                child: NavigationBar(
+                  selectedIndex: _controller.currentTabIndex,
+                  onDestinationSelected: _controller.setTabIndex,
+                  destinations: [
+                    const NavigationDestination(
+                      icon: Icon(Icons.chat_bubble_outline_rounded),
+                      selectedIcon: Icon(Icons.chat_bubble_rounded),
+                      label: 'Zalo Web',
                     ),
-                    selectedIcon: Badge(
-                      isLabelVisible: monitoredCount > 0,
-                      label: Text('$monitoredCount'),
-                      child: const Icon(Icons.groups_rounded),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: monitoredCount > 0,
+                        label: Text('$monitoredCount'),
+                        child: const Icon(Icons.groups_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        isLabelVisible: monitoredCount > 0,
+                        label: Text('$monitoredCount'),
+                        child: const Icon(Icons.groups_rounded),
+                      ),
+                      label: 'Theo dõi',
                     ),
-                    label: 'Theo dõi',
-                  ),
-                  NavigationDestination(
-                    icon: Badge(
-                      isLabelVisible: pendingTasksCount > 0,
-                      label: Text('$pendingTasksCount'),
-                      child: const Icon(Icons.task_alt_outlined),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: pendingTasksCount > 0,
+                        label: Text('$pendingTasksCount'),
+                        child: const Icon(Icons.task_alt_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        isLabelVisible: pendingTasksCount > 0,
+                        label: Text('$pendingTasksCount'),
+                        child: const Icon(Icons.task_alt_rounded),
+                      ),
+                      label: 'Việc & Hẹn',
                     ),
-                    selectedIcon: Badge(
-                      isLabelVisible: pendingTasksCount > 0,
-                      label: Text('$pendingTasksCount'),
-                      child: const Icon(Icons.task_alt_rounded),
+                    const NavigationDestination(
+                      icon: Icon(Icons.auto_stories_outlined),
+                      selectedIcon: Icon(Icons.auto_stories_rounded),
+                      label: 'Phân tích',
                     ),
-                    label: 'Việc & Hẹn',
-                  ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.auto_stories_outlined),
-                    selectedIcon: Icon(Icons.auto_stories_rounded),
-                    label: 'Phân tích',
-                  ),
-                  NavigationDestination(
-                    icon: Badge(
-                      isLabelVisible: missingPerms > 0,
-                      label: Text('$missingPerms'),
-                      child: const Icon(Icons.tune_outlined),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: unreadNotifs > 0,
+                        label: Text('$unreadNotifs'),
+                        child: const Icon(Icons.notifications_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        isLabelVisible: unreadNotifs > 0,
+                        label: Text('$unreadNotifs'),
+                        child: const Icon(Icons.notifications_rounded),
+                      ),
+                      label: 'Thông báo',
                     ),
-                    selectedIcon: Badge(
-                      isLabelVisible: missingPerms > 0,
-                      label: Text('$missingPerms'),
-                      child: const Icon(Icons.tune_rounded),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: missingPerms > 0,
+                        label: Text('$missingPerms'),
+                        child: const Icon(Icons.tune_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        isLabelVisible: missingPerms > 0,
+                        label: Text('$missingPerms'),
+                        child: const Icon(Icons.tune_rounded),
+                      ),
+                      label: 'Cài đặt',
                     ),
-                    label: 'Cài đặt',
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );

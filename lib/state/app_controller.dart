@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
+import '../models/app_notification_log.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
 import '../models/monitored_target.dart';
@@ -33,6 +34,10 @@ class AppController extends ChangeNotifier {
   List<WorkTask> tasks = [];
   List<ReminderItem> reminders = [];
   List<FileAnalysis> fileAnalyses = [];
+  List<AppNotificationLog> notificationLogs = [];
+
+  int get unreadNotificationCount =>
+      notificationLogs.where((n) => !n.isRead).length;
   String dailySummary = '';
   String lastSmartVoiceSummary = '';
   PermissionStatusSnapshot permissions = const PermissionStatusSnapshot();
@@ -60,6 +65,7 @@ class AppController extends ChangeNotifier {
     tasks = await _storage.loadTasks();
     reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
+    notificationLogs = await _storage.loadNotificationLogs();
     dailySummary = await _storage.loadDailySummary();
 
     for (final m in messages) {
@@ -81,6 +87,81 @@ class AppController extends ChangeNotifier {
 
   void setTabIndex(int index) {
     currentTabIndex = index;
+    if (index == 4 && unreadNotificationCount > 0) {
+      unawaited(markAllNotificationsRead());
+    }
+    notifyListeners();
+  }
+
+  Future<void> logError(
+    String title,
+    String detail, {
+    String targetName = '',
+  }) async {
+    final entry = AppNotificationLog(
+      id: '${DateTime.now().microsecondsSinceEpoch}_err',
+      type: AppNotificationType.error,
+      title: title,
+      targetName: targetName,
+      content: detail,
+      createdAt: DateTime.now(),
+      isRead: currentTabIndex == 4,
+    );
+    notificationLogs = [entry, ...notificationLogs];
+    if (notificationLogs.length > 200) {
+      notificationLogs = notificationLogs.sublist(0, 200);
+    }
+    await _storage.saveNotificationLogs(notificationLogs);
+    notifyListeners();
+  }
+
+  Future<void> logAutoReply({
+    required String targetName,
+    required String replyText,
+    String triggerSummary = '',
+    String usedApiName = '',
+  }) async {
+    final entry = AppNotificationLog(
+      id: '${DateTime.now().microsecondsSinceEpoch}_rep',
+      type: AppNotificationType.autoReply,
+      title: 'AI đã tự động trả lời',
+      targetName: targetName,
+      content: replyText,
+      triggerSummary: triggerSummary,
+      usedApiName: usedApiName,
+      createdAt: DateTime.now(),
+      isRead: currentTabIndex == 4,
+    );
+    notificationLogs = [entry, ...notificationLogs];
+    if (notificationLogs.length > 200) {
+      notificationLogs = notificationLogs.sublist(0, 200);
+    }
+    await _storage.saveNotificationLogs(notificationLogs);
+    notifyListeners();
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    if (unreadNotificationCount == 0) return;
+    notificationLogs =
+        notificationLogs.map((n) => n.copyWith(isRead: true)).toList();
+    await _storage.saveNotificationLogs(notificationLogs);
+    notifyListeners();
+  }
+
+  Future<void> deleteNotificationLog(String id) async {
+    notificationLogs = notificationLogs.where((n) => n.id != id).toList();
+    await _storage.saveNotificationLogs(notificationLogs);
+    notifyListeners();
+  }
+
+  Future<void> clearNotificationLogs({AppNotificationType? onlyType}) async {
+    if (onlyType == null) {
+      notificationLogs = [];
+    } else {
+      notificationLogs =
+          notificationLogs.where((n) => n.type != onlyType).toList();
+    }
+    await _storage.saveNotificationLogs(notificationLogs);
     notifyListeners();
   }
 
@@ -164,6 +245,7 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       if (!silent) {
         statusLog = 'Lỗi quét Zalo Web: $e';
+        unawaited(logError('Lỗi quét Zalo Web', '$e'));
         notifyListeners();
       }
     }
@@ -206,10 +288,20 @@ class AppController extends ChangeNotifier {
         );
       } else {
         statusLog = 'Không tải được file "$fileName" từ Zalo Web.';
+        unawaited(logError(
+          'Không tải được file',
+          'Không thể tải "$fileName" từ Zalo Web.',
+          targetName: targetName,
+        ));
         notifyListeners();
       }
     } catch (e) {
       statusLog = 'Lỗi tải trực tiếp "$fileName": $e';
+      unawaited(logError(
+        'Lỗi tải file "$fileName"',
+        '$e',
+        targetName: targetName,
+      ));
       notifyListeners();
     }
   }
@@ -304,11 +396,16 @@ class AppController extends ChangeNotifier {
             : 'Không thấy đúng hội thoại "$name" trên màn hình hiện tại (hãy cuộn danh sách Zalo).';
         notifyListeners();
       } else if (type == 'error') {
-        statusLog = 'JS Bridge: ${data['message']}';
+        final errMsg = '${data['message']}';
+        statusLog = 'JS Bridge: $errMsg';
+        unawaited(logError('Lỗi Zalo Web Bridge', errMsg,
+            targetName: activeChatTitle));
         notifyListeners();
       }
     } catch (e) {
       statusLog = 'Lỗi xử lý dữ liệu Zalo: $e';
+      unawaited(logError('Lỗi xử lý dữ liệu Zalo', '$e',
+          targetName: activeChatTitle));
       notifyListeners();
     }
   }
@@ -620,6 +717,17 @@ class AppController extends ChangeNotifier {
           lastAutoReplyAt: DateTime.now(),
         );
         await _storage.saveTargets(targets);
+        final triggerPreview = newMessages
+            .where((m) => !m.isSelf)
+            .map((m) => '${m.sender}: ${m.text}')
+            .take(2)
+            .join(' | ');
+        unawaited(logAutoReply(
+          targetName: targetName,
+          replyText: result.suggestedReply!,
+          triggerSummary: triggerPreview,
+          usedApiName: result.usedApiName,
+        ));
       }
 
       final remNote = result.reminders.isNotEmpty
@@ -629,6 +737,7 @@ class AppController extends ChangeNotifier {
           'Đã phân tích "$targetName" (${result.usedApiName}): +${result.tasks.length} việc$remNote.';
     } catch (e) {
       statusLog = 'Lỗi phân tích AI: $e';
+      unawaited(logError('Lỗi phân tích AI', '$e', targetName: targetName));
     } finally {
       isAnalyzing = false;
       notifyListeners();
@@ -654,6 +763,8 @@ class AppController extends ChangeNotifier {
       );
     } catch (e) {
       statusLog = 'Lỗi giải mã file "$fileName": $e';
+      unawaited(logError('Lỗi giải mã file "$fileName"', '$e',
+          targetName: targetName));
       notifyListeners();
     }
   }
@@ -781,6 +892,8 @@ class AppController extends ChangeNotifier {
       statusLog = 'Đã phân tích xong file "$fileName" (${res.usedApiName}).';
     } catch (e) {
       statusLog = 'Lỗi phân tích file "$fileName": $e';
+      unawaited(logError('Lỗi phân tích file "$fileName"', '$e',
+          targetName: targetName));
     } finally {
       isAnalyzing = false;
       notifyListeners();
@@ -803,6 +916,7 @@ class AppController extends ChangeNotifier {
       statusLog = 'Đã cập nhật bản tóm tắt công việc.';
     } catch (e) {
       statusLog = 'Lỗi tóm tắt công việc: $e';
+      unawaited(logError('Lỗi tóm tắt công việc', '$e'));
     } finally {
       isAnalyzing = false;
       notifyListeners();

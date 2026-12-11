@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/app_notification_log.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
 import '../models/monitored_target.dart';
@@ -15,6 +16,7 @@ class StorageService {
   static const _kFiles = 'zalo_ai_files_v1';
   static const _kDailySummary = 'zalo_ai_daily_summary_v1';
   static const _kReminders = 'zalo_ai_reminders_v1';
+  static const _kNotifications = 'zalo_ai_notifications_v1';
 
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -160,5 +162,29 @@ class StorageService {
   Future<void> saveDailySummary(String summary) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kDailySummary, summary);
+  }
+
+  Future<List<AppNotificationLog>> loadNotificationLogs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kNotifications);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(AppNotificationLog.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveNotificationLogs(List<AppNotificationLog> logs) async {
+    final prefs = await SharedPreferences.getInstance();
+    final capped = logs.length > 200 ? logs.sublist(0, 200) : logs;
+    await prefs.setString(
+      _kNotifications,
+      jsonEncode(capped.map((e) => e.toJson()).toList()),
+    );
   }
 }
