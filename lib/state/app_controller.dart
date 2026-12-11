@@ -390,6 +390,14 @@ class AppController extends ChangeNotifier {
     return targets[idx].alertLevel;
   }
 
+  String _roleNoteForTarget(String targetName) {
+    final idx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    if (idx < 0) return '';
+    return targets[idx].myRoleNote.trim();
+  }
+
   Future<void> _dispatchSmartAlerts({
     required String targetName,
     required String summary,
@@ -552,12 +560,35 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final newIdSet = newMessages.map((m) => m.id).toSet();
+      final priorUseful = target.contextMessageCount > 0
+          ? messages
+              .where((m) =>
+                  m.targetName.toLowerCase() == targetName.toLowerCase() &&
+                  !newIdSet.contains(m.id))
+              .toList()
+          : <ZaloMessage>[];
+      final contextMessages = priorUseful.length > target.contextMessageCount
+          ? priorUseful.sublist(priorUseful.length - target.contextMessageCount)
+          : priorUseful;
+      final contextFiles = target.contextMessageCount > 0
+          ? fileAnalyses
+              .where((f) =>
+                  f.sourceTarget.toLowerCase() == targetName.toLowerCase())
+              .take(5)
+              .toList()
+          : <FileAnalysis>[];
+
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: targetName,
         messages: newMessages,
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
+        myRoleNote: target.myRoleNote,
+        autoReplyMode: target.autoReplyMode,
+        contextMessages: contextMessages,
+        contextFiles: contextFiles,
       );
 
       if (result.tasks.isNotEmpty) {
@@ -661,6 +692,7 @@ class AppController extends ChangeNotifier {
         settings: settings,
         payload: payload,
         targetName: targetName,
+        myRoleNote: _roleNoteForTarget(targetName),
       );
 
       final analysis = FileAnalysis(
@@ -897,7 +929,11 @@ class AppController extends ChangeNotifier {
   }
 
   // --- Quản lý nhóm & công việc ---
-  Future<void> addManualTarget(String name, {bool isGroup = true}) async {
+  Future<void> addManualTarget(
+    String name, {
+    bool isGroup = true,
+    String myRoleNote = '',
+  }) async {
     final clean = name.trim();
     if (clean.isEmpty) return;
     final exists =
@@ -909,6 +945,7 @@ class AppController extends ChangeNotifier {
         name: clean,
         isGroup: isGroup,
         isMonitored: true,
+        myRoleNote: myRoleNote.trim(),
       ),
       ...targets,
     ];
@@ -920,6 +957,15 @@ class AppController extends ChangeNotifier {
       String targetId, MonitorAlertLevel level) async {
     targets = targets
         .map((t) => t.id == targetId ? t.copyWith(alertLevel: level) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> updateTargetRoleNote(String targetId, String roleNote) async {
+    targets = targets
+        .map((t) =>
+            t.id == targetId ? t.copyWith(myRoleNote: roleNote.trim()) : t)
         .toList();
     await _storage.saveTargets(targets);
     notifyListeners();
@@ -1012,6 +1058,25 @@ class AppController extends ChangeNotifier {
   Future<void> toggleAutoReply(String targetId, bool value) async {
     targets = targets
         .map((t) => t.id == targetId ? t.copyWith(autoReplyEnabled: value) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> updateTargetAutoReplyMode(
+      String targetId, AutoReplyMode mode) async {
+    targets = targets
+        .map((t) => t.id == targetId ? t.copyWith(autoReplyMode: mode) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> updateTargetContextCount(String targetId, int count) async {
+    final clamped = count.clamp(0, 50);
+    targets = targets
+        .map((t) =>
+            t.id == targetId ? t.copyWith(contextMessageCount: clamped) : t)
         .toList();
     await _storage.saveTargets(targets);
     notifyListeners();

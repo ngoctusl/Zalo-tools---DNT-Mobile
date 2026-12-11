@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import '../models/app_settings.dart';
+import '../models/file_analysis.dart';
+import '../models/monitored_target.dart';
 import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../models/zalo_message.dart';
@@ -82,6 +84,10 @@ class AiService {
     required List<ZaloMessage> messages,
     required bool generateAutoReply,
     required String autoReplyInstruction,
+    String myRoleNote = '',
+    AutoReplyMode autoReplyMode = AutoReplyMode.whenNeeded,
+    List<ZaloMessage> contextMessages = const [],
+    List<FileAnalysis> contextFiles = const [],
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -95,11 +101,38 @@ class AiService {
         .join('\n');
 
     final nowCtx = _currentTimeContext();
+    final cleanRole = myRoleNote.trim();
+    final roleSection = cleanRole.isNotEmpty
+        ? '''
+Vai trò cá nhân của người dùng (Tôi) trong nhóm/hội thoại "$targetName": $cleanRole.
+Quy tắc theo vai trò cá nhân:
+- Khi soạn "suggestedReply", BẮT BUỘC dùng đúng cách xưng hô, giọng điệu, cấp bậc và góc nhìn phù hợp với vai trò này.
+- Ưu tiên trích xuất các công việc, lịch hẹn và tóm tắt liên quan đến vai trò trên hoặc áp dụng chung cho cả nhóm.
+'''
+        : '';
+    final contextBuf = StringBuffer();
+    if (contextMessages.isNotEmpty) {
+      final historyTranscript = contextMessages
+          .map((m) =>
+              '[${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}'
+              '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}')
+          .join('\n');
+      contextBuf.writeln(
+          '\nNgữ cảnh lịch sử (${contextMessages.length} nội dung quan trọng gần nhất trước đó trong "$targetName" — CHỈ dùng để hiểu đúng mạch hội thoại và trả lời cho phù hợp, KHÔNG tạo lại công việc hay lịch hẹn trùng từ phần này):');
+      contextBuf.writeln(historyTranscript);
+    }
+    if (contextFiles.isNotEmpty) {
+      contextBuf.writeln('\nTóm tắt tài liệu liên quan gần đây trong "$targetName":');
+      for (final f in contextFiles) {
+        contextBuf.writeln('- File "${f.fileName}": ${f.summary}');
+      }
+    }
+    final contextSection = contextBuf.toString();
+
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".
-
-Nội dung tin nhắn mới:
+Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$contextSection
+Nội dung tin nhắn mới cần xử lý:
 $transcript
 
 Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng cấu trúc sau:
@@ -127,7 +160,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt để đọc thành tiếng khi đến giờ"
     }
   ],
-  "suggestedReply": ${generateAutoReply ? '"Câu trả lời tự động phù hợp bằng tiếng Việt theo hướng dẫn: $autoReplyInstruction. Nếu tin nhắn cuối là của Tôi hoặc chỉ là sticker/không cần trả lời thì trả về null."' : 'null'}
+  "suggestedReply": ${!generateAutoReply ? 'null' : (autoReplyMode == AutoReplyMode.always ? '"LUÔN soạn 1 câu trả lời tự động phù hợp bằng tiếng Việt cho tin nhắn mới (chỉ trả về null duy nhất nếu tin nhắn cuối cùng là của Tôi). Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và theo hướng dẫn: $autoReplyInstruction."' : '"CHỈ soạn câu trả lời khi tin nhắn thực sự cần phản hồi (có câu hỏi, yêu cầu xác nhận, nhắc trực tiếp đến Tôi/vai trò của Tôi, hoặc thông báo quan trọng cần đáp lại); nếu chỉ là tán gẫu, sticker, người khác đã trả lời đủ, hoặc tin nhắn cuối là của Tôi thì trả về null. Nếu trả lời, dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và theo hướng dẫn: $autoReplyInstruction."')}
 }
 ''';
 
@@ -188,6 +221,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     required AppSettings settings,
     required ParsedFilePayload payload,
     required String targetName,
+    String myRoleNote = '',
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -195,9 +229,13 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     }
 
     final nowCtx = _currentTimeContext();
+    final cleanRole = myRoleNote.trim();
+    final roleHint = cleanRole.isNotEmpty
+        ? '\nVai trò cá nhân của người dùng trong nhóm này: $cleanRole (hãy nhấn mạnh các yêu cầu, lịch trình liên quan đến vai trò này).'
+        : '';
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/hội thoại Zalo "$targetName".
+Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/hội thoại Zalo "$targetName".$roleHint
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu)",

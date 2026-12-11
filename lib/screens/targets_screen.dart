@@ -17,6 +17,23 @@ class _TargetsScreenState extends State<TargetsScreen> {
   String _searchQuery = '';
   String _filterMode = 'all'; // all | monitored | group | personal
 
+  static const List<int> _contextCountOptions = [0, 5, 10, 15, 20, 30, 50];
+
+  String _contextCountLabel(int count) {
+    if (count <= 0) return 'Không tải thêm (chỉ tin mới)';
+    return '$count nội dung quan trọng gần nhất';
+  }
+
+  static const List<String> _rolePresets = [
+    'Giáo viên bộ môn',
+    'GV Chủ nhiệm',
+    'Tổ trưởng chuyên môn',
+    'Ban Giám hiệu',
+    'Cán bộ / Nhân viên',
+    'Phụ huynh',
+    'Thành viên',
+  ];
+
   @override
   void dispose() {
     _searchCtrl.dispose();
@@ -51,30 +68,43 @@ class _TargetsScreenState extends State<TargetsScreen> {
 
   Future<void> _showAddTargetDialog() async {
     final textController = TextEditingController();
+    final roleController = TextEditingController();
     var isGroup = true;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setStateDialog) => AlertDialog(
           title: const Text('Thêm nhóm / người dùng'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: textController,
-                decoration: const InputDecoration(
-                  labelText: 'Tên chính xác trên Zalo',
-                  hintText: 'VD: THCS MƯỜNG BÁM, Tổ Chuyên Môn...',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: textController,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên chính xác trên Zalo',
+                    hintText: 'VD: THCS MƯỜNG BÁM, Tổ Chuyên Môn...',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Đây là nhóm chat'),
-                value: isGroup,
-                onChanged: (v) => setStateDialog(() => isGroup = v),
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: roleController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Vai trò của bạn trong nhóm (tùy chọn)',
+                    hintText:
+                        'VD: GV Tin học, xưng em với BGH, xưng thầy với phụ huynh',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Đây là nhóm chat'),
+                  value: isGroup,
+                  onChanged: (v) => setStateDialog(() => isGroup = v),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -94,7 +124,89 @@ class _TargetsScreenState extends State<TargetsScreen> {
       await widget.controller.addManualTarget(
         textController.text.trim(),
         isGroup: isGroup,
+        myRoleNote: roleController.text.trim(),
       );
+    }
+  }
+
+  Future<void> _showEditRoleDialog(MonitoredTarget target) async {
+    final roleController = TextEditingController(text: target.myRoleNote);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Vai trò của bạn: ${target.name}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'AI sẽ dựa vào chú thích này để xưng hô, chọn giọng điệu trả lời tự động và lọc công việc liên quan đến bạn cho chính xác.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.textSecondary,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _rolePresets.map((preset) {
+                  return ActionChip(
+                    label: Text(preset, style: const TextStyle(fontSize: 11.5)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      final cur = roleController.text.trim();
+                      if (cur.isEmpty) {
+                        roleController.text = preset;
+                      } else if (!cur
+                          .toLowerCase()
+                          .contains(preset.toLowerCase())) {
+                        roleController.text = '$cur, $preset';
+                      }
+                      roleController.selection = TextSelection.fromPosition(
+                        TextPosition(offset: roleController.text.length),
+                      );
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: roleController,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Chú thích vai trò & cách xưng hô',
+                  hintText:
+                      'VD: Giáo viên Tin học, chủ nhiệm 7A — xưng em với BGH, xưng thầy với phụ huynh',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (target.myRoleNote.trim().isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, '__CLEAR__'),
+              style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+              child: const Text('Xóa'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, roleController.text.trim()),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (result == '__CLEAR__') {
+      await widget.controller.updateTargetRoleNote(target.id, '');
+    } else if (result != null) {
+      await widget.controller.updateTargetRoleNote(target.id, result);
     }
   }
 
@@ -255,6 +367,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                 itemBuilder: (context, index) {
                   final t = filtered[index];
                   final levelColor = _alertLevelColor(t.alertLevel);
+                  final hasRole = t.myRoleNote.trim().isNotEmpty;
                   return Card(
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -339,10 +452,22 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                     ),
                                     if (t.isMonitored) ...[
                                       const SizedBox(height: 3),
-                                      AppTagPill(
-                                        label: t.alertLevel.shortLabel,
-                                        color: levelColor,
-                                        icon: _alertLevelIcon(t.alertLevel),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        children: [
+                                          AppTagPill(
+                                            label: t.alertLevel.shortLabel,
+                                            color: levelColor,
+                                            icon: _alertLevelIcon(t.alertLevel),
+                                          ),
+                                          if (hasRole)
+                                            AppTagPill(
+                                              label: t.myRoleNote.trim(),
+                                              color: const Color(0xFF0F766E),
+                                              icon: Icons.badge_rounded,
+                                            ),
+                                        ],
                                       ),
                                     ] else if (t.lastMessagePreview.isNotEmpty) ...[
                                       const SizedBox(height: 2),
@@ -481,8 +606,154 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 }
                               },
                             ),
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<int>(
+                              initialValue: _contextCountOptions
+                                      .contains(t.contextMessageCount)
+                                  ? t.contextMessageCount
+                                  : 10,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Tải lại ngữ cảnh quan trọng cho AI',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                              ),
+                              items: _contextCountOptions
+                                  .map((cnt) => DropdownMenuItem(
+                                        value: cnt,
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              cnt == 0
+                                                  ? Icons.bolt_rounded
+                                                  : Icons.history_rounded,
+                                              size: 16,
+                                              color: cnt == 0
+                                                  ? AppTheme.textSecondary
+                                                  : AppTheme.primary,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                _contextCountLabel(cnt),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 12.5),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ))
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  c.updateTargetContextCount(t.id, val);
+                                }
+                              },
+                            ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => _showEditRoleDialog(t),
+                              child: Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(top: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: hasRole
+                                      ? const Color(0xFFF0FDFA)
+                                      : const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: hasRole
+                                        ? const Color(0xFF99F6E4)
+                                        : AppTheme.border,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.badge_rounded,
+                                      size: 16,
+                                      color: hasRole
+                                          ? const Color(0xFF0F766E)
+                                          : AppTheme.textSecondary,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        hasRole
+                                            ? 'Vai trò của bạn: ${t.myRoleNote.trim()}'
+                                            : 'Chú thích vai trò của bạn trong nhóm (để AI xưng hô & trả lời đúng)...',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: hasRole
+                                              ? FontWeight.w600
+                                              : FontWeight.w400,
+                                          color: hasRole
+                                              ? const Color(0xFF115E59)
+                                              : AppTheme.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    Icon(
+                                      Icons.edit_rounded,
+                                      size: 15,
+                                      color: hasRole
+                                          ? const Color(0xFF0F766E)
+                                          : AppTheme.textSecondary,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
-                          if (t.autoReplyEnabled)
+                          if (t.autoReplyEnabled) ...[
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<AutoReplyMode>(
+                                showSelectedIcon: false,
+                                style: ButtonStyle(
+                                  visualDensity: VisualDensity.compact,
+                                  textStyle: WidgetStateProperty.all(
+                                    const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                segments: const [
+                                  ButtonSegment(
+                                    value: AutoReplyMode.whenNeeded,
+                                    icon: Icon(Icons.psychology_alt_rounded,
+                                        size: 15),
+                                    label: Text('Chỉ khi cần thiết'),
+                                  ),
+                                  ButtonSegment(
+                                    value: AutoReplyMode.always,
+                                    icon: Icon(Icons.mark_chat_read_rounded,
+                                        size: 15),
+                                    label: Text('Luôn trả lời'),
+                                  ),
+                                ],
+                                selected: {t.autoReplyMode},
+                                onSelectionChanged: (sel) {
+                                  if (sel.isNotEmpty) {
+                                    c.updateTargetAutoReplyMode(
+                                        t.id, sel.first);
+                                  }
+                                },
+                              ),
+                            ),
                             InkWell(
                               borderRadius: BorderRadius.circular(10),
                               onTap: () => _showEditPromptDialog(t),
@@ -525,6 +796,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                               ),
                             ),
+                          ],
                         ],
                       ),
                     ),

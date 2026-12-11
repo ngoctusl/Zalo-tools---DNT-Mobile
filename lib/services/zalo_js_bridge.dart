@@ -203,7 +203,7 @@ class ZaloJsBridge {
         '[id^="bb_msg_"], .chat-item, [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"]'
       );
       var messages = [];
-      var startIdx = Math.max(0, msgNodes.length - 30);
+      var startIdx = Math.max(0, msgNodes.length - 60);
       var lastSender = '';
       var lastIsAdmin = false;
       var lastRole = '';

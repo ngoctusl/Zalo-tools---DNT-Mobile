@@ -39,13 +39,41 @@ extension MonitorAlertLevelMeta on MonitorAlertLevel {
   bool get shouldSpeakVoice => this == MonitorAlertLevel.soundAndVoice;
 }
 
+enum AutoReplyMode {
+  whenNeeded,
+  always,
+}
+
+extension AutoReplyModeMeta on AutoReplyMode {
+  String get label {
+    switch (this) {
+      case AutoReplyMode.whenNeeded:
+        return 'Chỉ trả lời khi cảm thấy cần thiết';
+      case AutoReplyMode.always:
+        return 'Luôn trả lời tin nhắn mới';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case AutoReplyMode.whenNeeded:
+        return 'Chỉ khi cần';
+      case AutoReplyMode.always:
+        return 'Luôn trả lời';
+    }
+  }
+}
+
 class MonitoredTarget {
   final String id;
   final String name;
   final bool isGroup;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
+  final String myRoleNote;
+  final int contextMessageCount;
   final bool autoReplyEnabled;
+  final AutoReplyMode autoReplyMode;
   final String autoReplyPrompt;
   final String lastMessagePreview;
   final int unreadCount;
@@ -58,7 +86,10 @@ class MonitoredTarget {
     this.isGroup = true,
     this.isMonitored = false,
     this.alertLevel = MonitorAlertLevel.soundAndVoice,
+    this.myRoleNote = '',
+    this.contextMessageCount = 10,
     this.autoReplyEnabled = false,
+    this.autoReplyMode = AutoReplyMode.whenNeeded,
     this.autoReplyPrompt =
         'Trả lời lịch sự, ngắn gọn xác nhận đã nhận thông tin và sẽ xử lý sớm.',
     this.lastMessagePreview = '',
@@ -73,7 +104,10 @@ class MonitoredTarget {
     bool? isGroup,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
+    String? myRoleNote,
+    int? contextMessageCount,
     bool? autoReplyEnabled,
+    AutoReplyMode? autoReplyMode,
     String? autoReplyPrompt,
     String? lastMessagePreview,
     int? unreadCount,
@@ -86,7 +120,10 @@ class MonitoredTarget {
       isGroup: isGroup ?? this.isGroup,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
+      myRoleNote: myRoleNote ?? this.myRoleNote,
+      contextMessageCount: contextMessageCount ?? this.contextMessageCount,
       autoReplyEnabled: autoReplyEnabled ?? this.autoReplyEnabled,
+      autoReplyMode: autoReplyMode ?? this.autoReplyMode,
       autoReplyPrompt: autoReplyPrompt ?? this.autoReplyPrompt,
       lastMessagePreview: lastMessagePreview ?? this.lastMessagePreview,
       unreadCount: unreadCount ?? this.unreadCount,
@@ -101,7 +138,10 @@ class MonitoredTarget {
         'isGroup': isGroup,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
+        'myRoleNote': myRoleNote,
+        'contextMessageCount': contextMessageCount,
         'autoReplyEnabled': autoReplyEnabled,
+        'autoReplyMode': autoReplyMode.name,
         'autoReplyPrompt': autoReplyPrompt,
         'lastMessagePreview': lastMessagePreview,
         'unreadCount': unreadCount,
@@ -115,13 +155,21 @@ class MonitoredTarget {
       (e) => e.name == levelStr,
       orElse: () => MonitorAlertLevel.soundAndVoice,
     );
+    final modeStr = (json['autoReplyMode'] as String? ?? '').trim();
+    final mode = AutoReplyMode.values.firstWhere(
+      (e) => e.name == modeStr,
+      orElse: () => AutoReplyMode.whenNeeded,
+    );
     return MonitoredTarget(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
       isGroup: json['isGroup'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,
+      myRoleNote: json['myRoleNote'] as String? ?? '',
+      contextMessageCount: (json['contextMessageCount'] as num?)?.toInt() ?? 10,
       autoReplyEnabled: json['autoReplyEnabled'] as bool? ?? false,
+      autoReplyMode: mode,
       autoReplyPrompt: json['autoReplyPrompt'] as String? ??
           'Trả lời lịch sự, ngắn gọn xác nhận đã nhận thông tin và sẽ xử lý sớm.',
       lastMessagePreview: json['lastMessagePreview'] as String? ?? '',
