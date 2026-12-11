@@ -22,7 +22,7 @@ extension AiProviderMeta on AiProvider {
   String get defaultModel {
     switch (this) {
       case AiProvider.gemini:
-        return 'gemini-2.5-flash';
+        return 'gemini-3.5-flash-lite';
       case AiProvider.groq:
         return 'llama-3.3-70b-versatile';
       case AiProvider.openai:
@@ -142,8 +142,34 @@ class AiApiProfile {
     this.enabled = true,
   });
 
-  String get effectiveModel =>
-      model.trim().isEmpty ? provider.defaultModel : model.trim();
+  static const Set<String> deprecatedGeminiModels = {
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-exp',
+    'gemini-2.0-flash-lite',
+    'gemini-1.5-flash',
+    'gemini-1.5-flash-latest',
+    'gemini-1.5-pro',
+  };
+
+  static String normalizeGeminiModel(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.startsWith('models/')) {
+      cleaned = cleaned.substring('models/'.length).trim();
+    }
+    if (cleaned.isEmpty || deprecatedGeminiModels.contains(cleaned.toLowerCase())) {
+      return AiProvider.gemini.defaultModel;
+    }
+    return cleaned;
+  }
+
+  String get effectiveModel {
+    final trimmed = model.trim();
+    if (provider == AiProvider.gemini) {
+      return normalizeGeminiModel(trimmed);
+    }
+    return trimmed.isEmpty ? provider.defaultModel : trimmed;
+  }
 
   String get effectiveBaseUrl {
     final raw =
@@ -191,7 +217,9 @@ class AiApiProfile {
       name: json['name'] as String? ?? provider.displayName,
       provider: provider,
       apiKey: json['apiKey'] as String? ?? '',
-      model: json['model'] as String? ?? provider.defaultModel,
+      model: provider == AiProvider.gemini
+          ? normalizeGeminiModel(json['model'] as String? ?? '')
+          : (json['model'] as String? ?? provider.defaultModel),
       baseUrl: json['baseUrl'] as String? ?? provider.defaultBaseUrl,
       enabled: json['enabled'] as bool? ?? true,
     );

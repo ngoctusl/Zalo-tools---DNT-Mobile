@@ -445,43 +445,26 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     required String userPrompt,
   }) async {
     if (profile.provider == AiProvider.gemini) {
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/${profile.effectiveModel}:generateContent?key=${profile.apiKey.trim()}',
+      return _postGeminiGenerateContent(
+        profile: profile,
+        payload: {
+          'systemInstruction': {
+            'parts': [
+              {'text': systemPrompt}
+            ]
+          },
+          'contents': [
+            {
+              'parts': [
+                {'text': userPrompt}
+              ]
+            }
+          ],
+          'generationConfig': {'temperature': 0.2},
+        },
+        timeout: const Duration(seconds: 60),
+        errorLabel: profile.name,
       );
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'systemInstruction': {
-                'parts': [
-                  {'text': systemPrompt}
-                ]
-              },
-              'contents': [
-                {
-                  'parts': [
-                    {'text': userPrompt}
-                  ]
-                }
-              ],
-              'generationConfig': {'temperature': 0.2},
-            }),
-          )
-          .timeout(const Duration(seconds: 60));
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception(
-            '${profile.name} lỗi ${response.statusCode}: ${response.body}');
-      }
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      final candidates = body['candidates'] as List<dynamic>? ?? [];
-      if (candidates.isEmpty) {
-        throw Exception('${profile.name} không trả về kết quả.');
-      }
-      final parts =
-          (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
-      return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
     } else {
       final url = Uri.parse('${profile.effectiveBaseUrl}/chat/completions');
       final response = await http
@@ -515,6 +498,70 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     }
   }
 
+  Future<String> _postGeminiGenerateContent({
+    required AiApiProfile profile,
+    required Map<String, dynamic> payload,
+    required Duration timeout,
+    required String errorLabel,
+  }) async {
+    final queue = <String>[
+      profile.effectiveModel,
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-flash-lite',
+      'gemini-3-flash-preview',
+    ];
+    final tried = <String>{};
+    String? lastError;
+
+    while (queue.isNotEmpty) {
+      final modelName = queue.removeAt(0).trim();
+      if (modelName.isEmpty || !tried.add(modelName)) continue;
+
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=${profile.apiKey.trim()}',
+      );
+      final response = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(payload),
+          )
+          .timeout(timeout);
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        final candidates = body['candidates'] as List<dynamic>? ?? [];
+        if (candidates.isEmpty) {
+          throw Exception('$errorLabel không trả về kết quả.');
+        }
+        final parts =
+            (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
+        return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
+      }
+
+      lastError = '$errorLabel lỗi ${response.statusCode}: ${response.body}';
+
+      // Tự động nhận diện model thay thế từ thông báo 404 của Google (nếu có) và thử lại ngay
+      if (response.statusCode == 404) {
+        final matches =
+            RegExp(r'models/([a-zA-Z0-9._-]+)').allMatches(response.body);
+        for (final m in matches.toList().reversed) {
+          final suggested = (m.group(1) ?? '').trim();
+          if (suggested.isNotEmpty &&
+              suggested != modelName &&
+              !tried.contains(suggested)) {
+            queue.insert(0, suggested);
+          }
+        }
+        continue;
+      }
+
+      throw Exception(lastError);
+    }
+
+    throw Exception(lastError ?? '$errorLabel không có model khả dụng.');
+  }
+
   Future<String> _callGeminiMultimodal({
     required AiApiProfile profile,
     required String systemPrompt,
@@ -522,49 +569,32 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     required String mimeType,
     required String base64Data,
   }) async {
-    final url = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/${profile.effectiveModel}:generateContent?key=${profile.apiKey.trim()}',
-    );
-    final response = await http
-        .post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'systemInstruction': {
-              'parts': [
-                {'text': systemPrompt}
-              ]
-            },
-            'contents': [
+    return _postGeminiGenerateContent(
+      profile: profile,
+      payload: {
+        'systemInstruction': {
+          'parts': [
+            {'text': systemPrompt}
+          ]
+        },
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
               {
-                'parts': [
-                  {'text': prompt},
-                  {
-                    'inline_data': {
-                      'mime_type': mimeType,
-                      'data': base64Data,
-                    }
-                  }
-                ]
+                'inline_data': {
+                  'mime_type': mimeType,
+                  'data': base64Data,
+                }
               }
-            ],
-            'generationConfig': {'temperature': 0.2},
-          }),
-        )
-        .timeout(const Duration(seconds: 90));
-
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(
-          '${profile.name} Multimodal lỗi ${response.statusCode}: ${response.body}');
-    }
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
-    final candidates = body['candidates'] as List<dynamic>? ?? [];
-    if (candidates.isEmpty) {
-      throw Exception('${profile.name} không trả về kết quả.');
-    }
-    final parts =
-        (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
-    return parts.map((p) => p['text']?.toString() ?? '').join('\n').trim();
+            ]
+          }
+        ],
+        'generationConfig': {'temperature': 0.2},
+      },
+      timeout: const Duration(seconds: 90),
+      errorLabel: '${profile.name} Multimodal',
+    );
   }
 
   Future<String> _callOpenAiCompatibleVision({
