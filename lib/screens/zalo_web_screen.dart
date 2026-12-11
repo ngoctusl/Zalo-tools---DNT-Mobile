@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../services/zalo_js_bridge.dart';
@@ -42,6 +43,19 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
           : UserPreferredContentMode.RECOMMENDED,
       userAgent: useDesktop ? ZaloJsBridge.desktopUserAgent : null,
     );
+  }
+
+  UnmodifiableListView<UserScript> _buildUserScripts() {
+    final scripts = <UserScript>[];
+    if (widget.controller.settings.keepPhoneZaloNotifications) {
+      scripts.add(
+        UserScript(
+          source: ZaloJsBridge.keepPhoneNotifStartScript,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        ),
+      );
+    }
+    return UnmodifiableListView(scripts);
   }
 
   @override
@@ -131,6 +145,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                 url: WebUri('https://chat.zalo.me'),
               ),
               initialSettings: _buildSettings(),
+              initialUserScripts: _buildUserScripts(),
               onWebViewCreated: (controller) {
                 _webController = controller;
                 controller.addJavaScriptHandler(
@@ -151,9 +166,23 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
               },
               onLoadStop: (controller, url) async {
                 if (mounted) setState(() => _progress = 1.0);
+                if (widget.controller.settings.keepPhoneZaloNotifications) {
+                  await controller.evaluateJavascript(
+                      source: ZaloJsBridge.keepPhoneNotifStartScript);
+                }
                 await controller.evaluateJavascript(
                     source: ZaloJsBridge.initScript);
                 await widget.controller.triggerScanNow(silent: true);
+                Future.delayed(const Duration(seconds: 2), () {
+                  if (mounted) {
+                    widget.controller.triggerScanNow(silent: true);
+                  }
+                });
+                Future.delayed(const Duration(seconds: 5), () {
+                  if (mounted) {
+                    widget.controller.triggerScanNow(silent: true);
+                  }
+                });
               },
               onDownloadStartRequest: (controller, req) async {
                 await widget.controller.handleDirectDownload(req);

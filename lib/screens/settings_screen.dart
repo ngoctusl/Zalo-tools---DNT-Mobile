@@ -27,6 +27,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _smartVoiceSummary;
   late bool _urgentRepeatThreeTimes;
   late int _urgentRepeatInterval;
+  late bool _keepPhoneZaloNotif;
+  late bool _autoOpenUnread;
 
   @override
   void initState() {
@@ -46,6 +48,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _smartVoiceSummary = s.smartVoiceSummaryEnabled;
     _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
     _urgentRepeatInterval = s.urgentRepeatIntervalMinutes;
+    _keepPhoneZaloNotif = s.keepPhoneZaloNotifications;
+    _autoOpenUnread = s.autoOpenUnreadMonitored;
   }
 
   @override
@@ -84,6 +88,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       smartVoiceSummaryEnabled: _smartVoiceSummary,
       urgentRepeatThreeTimes: _urgentRepeatThreeTimes,
       urgentRepeatIntervalMinutes: _urgentRepeatInterval,
+      keepPhoneZaloNotifications: _keepPhoneZaloNotif,
+      autoOpenUnreadMonitored: _autoOpenUnread,
     );
     await widget.controller.updateSettings(updated);
     if (mounted) {
@@ -783,6 +789,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     value: _desktopUa,
                     onChanged: (v) => setState(() => _desktopUa = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Giữ thông báo trên app Zalo điện thoại',
+                      style:
+                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Chặn Zalo Web tự đánh dấu Đã xem làm mất thông báo máy (tải lại Zalo Web sau khi đổi). Ngoài ra, trong app Zalo máy hãy bật: Cài đặt → Thông báo → Báo tin nhắn mới khi đang dùng Zalo PC/Web.',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    value: _keepPhoneZaloNotif,
+                    onChanged: (v) => setState(() => _keepPhoneZaloNotif = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Tự mở nhóm theo dõi có tin chưa đọc',
+                      style:
+                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Tự động chuyển sang nhóm được theo dõi khi phát hiện tin mới để đọc & tự trả lời',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    value: _autoOpenUnread,
+                    onChanged: (v) => setState(() => _autoOpenUnread = v),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,

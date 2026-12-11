@@ -215,6 +215,8 @@ class AppSettings {
   final bool smartVoiceSummaryEnabled;
   final bool urgentRepeatThreeTimes;
   final int urgentRepeatIntervalMinutes;
+  final bool keepPhoneZaloNotifications;
+  final bool autoOpenUnreadMonitored;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -237,6 +239,8 @@ class AppSettings {
     this.smartVoiceSummaryEnabled = true,
     this.urgentRepeatThreeTimes = true,
     this.urgentRepeatIntervalMinutes = 2,
+    this.keepPhoneZaloNotifications = true,
+    this.autoOpenUnreadMonitored = true,
   });
 
   AiApiProfile? get activeProfile {
@@ -280,6 +284,8 @@ class AppSettings {
     bool? smartVoiceSummaryEnabled,
     bool? urgentRepeatThreeTimes,
     int? urgentRepeatIntervalMinutes,
+    bool? keepPhoneZaloNotifications,
+    bool? autoOpenUnreadMonitored,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -304,6 +310,10 @@ class AppSettings {
           urgentRepeatThreeTimes ?? this.urgentRepeatThreeTimes,
       urgentRepeatIntervalMinutes:
           urgentRepeatIntervalMinutes ?? this.urgentRepeatIntervalMinutes,
+      keepPhoneZaloNotifications:
+          keepPhoneZaloNotifications ?? this.keepPhoneZaloNotifications,
+      autoOpenUnreadMonitored:
+          autoOpenUnreadMonitored ?? this.autoOpenUnreadMonitored,
     );
   }
 
@@ -324,6 +334,8 @@ class AppSettings {
         'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
         'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
         'urgentRepeatIntervalMinutes': urgentRepeatIntervalMinutes,
+        'keepPhoneZaloNotifications': keepPhoneZaloNotifications,
+        'autoOpenUnreadMonitored': autoOpenUnreadMonitored,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {

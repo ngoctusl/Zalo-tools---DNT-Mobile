@@ -17,10 +17,11 @@ class _TargetsScreenState extends State<TargetsScreen> {
   String _searchQuery = '';
   String _filterMode = 'all'; // all | monitored | group | personal
 
-  static const List<int> _contextCountOptions = [0, 5, 10, 15, 20, 30, 50];
+  static const List<int> _contextCountOptions = [-1, 0, 5, 10, 15, 20, 30, 50];
 
   String _contextCountLabel(int count) {
-    if (count <= 0) return 'Không tải thêm (chỉ tin mới)';
+    if (count < 0) return 'Tất cả nội dung quan trọng cũ (hiệu quả nhất)';
+    if (count == 0) return 'Không tải thêm (chỉ tin mới)';
     return '$count nội dung quan trọng gần nhất';
   }
 
@@ -627,13 +628,17 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         child: Row(
                                           children: [
                                             Icon(
-                                              cnt == 0
-                                                  ? Icons.bolt_rounded
-                                                  : Icons.history_rounded,
+                                              cnt < 0
+                                                  ? Icons.all_inclusive_rounded
+                                                  : (cnt == 0
+                                                      ? Icons.bolt_rounded
+                                                      : Icons.history_rounded),
                                               size: 16,
-                                              color: cnt == 0
-                                                  ? AppTheme.textSecondary
-                                                  : AppTheme.primary,
+                                              color: cnt < 0
+                                                  ? const Color(0xFF0F766E)
+                                                  : (cnt == 0
+                                                      ? AppTheme.textSecondary
+                                                      : AppTheme.primary),
                                             ),
                                             const SizedBox(width: 8),
                                             Expanded(

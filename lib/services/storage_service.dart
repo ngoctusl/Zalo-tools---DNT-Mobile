@@ -74,8 +74,8 @@ class StorageService {
 
   Future<void> saveMessages(List<ZaloMessage> messages) async {
     final prefs = await SharedPreferences.getInstance();
-    final capped = messages.length > 300
-        ? messages.sublist(messages.length - 300)
+    final capped = messages.length > 1000
+        ? messages.sublist(messages.length - 1000)
         : messages;
     await prefs.setString(
       _kMessages,
@@ -147,7 +147,7 @@ class StorageService {
   Future<void> saveFileAnalyses(List<FileAnalysis> analyses) async {
     final prefs = await SharedPreferences.getInstance();
     final capped =
-        analyses.length > 100 ? analyses.sublist(analyses.length - 100) : analyses;
+        analyses.length > 300 ? analyses.sublist(analyses.length - 300) : analyses;
     await prefs.setString(
       _kFiles,
       jsonEncode(capped.map((e) => e.toJson()).toList()),

@@ -112,13 +112,24 @@ Quy tắc theo vai trò cá nhân:
         : '';
     final contextBuf = StringBuffer();
     if (contextMessages.isNotEmpty) {
-      final historyTranscript = contextMessages
-          .map((m) =>
-              '[${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}'
-              '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}')
-          .join('\n');
+      const maxHistoryChars = 24000;
+      final selectedLines = <String>[];
+      var usedChars = 0;
+      for (var i = contextMessages.length - 1; i >= 0; i--) {
+        final m = contextMessages[i];
+        final line =
+            '[${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}'
+            '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}';
+        if (usedChars + line.length > maxHistoryChars &&
+            selectedLines.isNotEmpty) {
+          break;
+        }
+        selectedLines.add(line);
+        usedChars += line.length + 1;
+      }
+      final historyTranscript = selectedLines.reversed.join('\n');
       contextBuf.writeln(
-          '\nNgữ cảnh lịch sử (${contextMessages.length} nội dung quan trọng gần nhất trước đó trong "$targetName" — CHỈ dùng để hiểu đúng mạch hội thoại và trả lời cho phù hợp, KHÔNG tạo lại công việc hay lịch hẹn trùng từ phần này):');
+          '\nNgữ cảnh lịch sử (${selectedLines.length} nội dung quan trọng trước đó trong "$targetName" — CHỈ dùng để hiểu đúng toàn bộ mạch hội thoại và trả lời hiệu quả nhất, KHÔNG tạo lại công việc hay lịch hẹn trùng từ phần này):');
       contextBuf.writeln(historyTranscript);
     }
     if (contextFiles.isNotEmpty) {

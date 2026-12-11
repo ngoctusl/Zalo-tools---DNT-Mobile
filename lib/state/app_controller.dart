@@ -53,10 +53,19 @@ class AppController extends ChangeNotifier {
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedFileKeys = {};
   final Set<String> _messageSignatures = {};
+  final Map<String, DateTime> _lastAutoOpenAt = {};
+  final Map<String, String> _lastSeenPreviewByTarget = {};
+  final Set<String> _pendingAutoOpenKeys = {};
 
   Future<void> init() async {
     settings = await _storage.loadSettings();
     targets = await _storage.loadTargets();
+    for (final t in targets) {
+      if (t.lastMessagePreview.trim().isNotEmpty) {
+        _lastSeenPreviewByTarget[t.name.toLowerCase()] =
+            t.lastMessagePreview.trim();
+      }
+    }
     final loadedMessages = await _storage.loadMessages();
     messages = MessageFilterService.sanitizeAndFilterMessages(loadedMessages);
     if (messages.length != loadedMessages.length) {
@@ -393,7 +402,20 @@ class AppController extends ChangeNotifier {
         final name = (data['targetName'] ?? '').toString();
         statusLog = ok
             ? 'Đã mở chính xác hội thoại "$name".'
-            : 'Không thấy đúng hội thoại "$name" trên màn hình hiện tại (hãy cuộn danh sách Zalo).';
+            : 'Không tìm thấy đúng hội thoại "$name" trên Zalo Web.';
+        if (ok) {
+          Future.delayed(const Duration(milliseconds: 850), () {
+            _webController?.evaluateJavascript(
+              source: 'window.__zaloWatchScanActiveChat();',
+            );
+          });
+        } else {
+          unawaited(logError(
+            'Không tìm thấy hội thoại',
+            'Đã tìm trong danh sách và ô Tìm kiếm Zalo Web nhưng không khớp chính xác "$name".',
+            targetName: name,
+          ));
+        }
         notifyListeners();
       } else if (type == 'error') {
         final errMsg = '${data['message']}';
@@ -425,6 +447,23 @@ class AppController extends ChangeNotifier {
 
       if (map.containsKey(key)) {
         final existing = map[key]!;
+        final cleanPreview = preview.trim();
+        final prevKnown = _lastSeenPreviewByTarget[key] ?? existing.lastMessagePreview.trim();
+        final isFromSelfPreview = cleanPreview.toLowerCase().startsWith('bạn:') ||
+            cleanPreview.toLowerCase().startsWith('tôi:');
+        final previewChanged = cleanPreview.isNotEmpty &&
+            prevKnown.isNotEmpty &&
+            cleanPreview != prevKnown &&
+            !isFromSelfPreview;
+
+        if (cleanPreview.isNotEmpty) {
+          _lastSeenPreviewByTarget[key] = cleanPreview;
+        }
+
+        if (existing.isMonitored && (unread > 0 || previewChanged)) {
+          _pendingAutoOpenKeys.add(key);
+        }
+
         if (existing.lastMessagePreview != preview ||
             existing.unreadCount != unread) {
           map[key] = existing.copyWith(
@@ -455,6 +494,31 @@ class AppController extends ChangeNotifier {
         });
       _storage.saveTargets(targets);
       notifyListeners();
+    }
+
+    if (settings.autoOpenUnreadMonitored &&
+        !isAnalyzing &&
+        _webController != null) {
+      final now = DateTime.now();
+      for (final t in targets) {
+        final key = t.name.toLowerCase();
+        final needsOpen = t.unreadCount > 0 || _pendingAutoOpenKeys.contains(key);
+        if (!t.isMonitored || !needsOpen) continue;
+        if (key == activeChatTitle.toLowerCase()) {
+          _pendingAutoOpenKeys.remove(key);
+          continue;
+        }
+        final prev = _lastAutoOpenAt[t.id];
+        if (prev != null && now.difference(prev).inSeconds < 15) continue;
+        _lastAutoOpenAt[t.id] = now;
+        _pendingAutoOpenKeys.remove(key);
+        statusLog = 'Phát hiện tin mới ở "${t.name}", đang mở để đọc...';
+        notifyListeners();
+        unawaited(_webController!.evaluateJavascript(
+          source: ZaloJsBridge.buildOpenConversationCall(t.name),
+        ));
+        break;
+      }
     }
   }
 
@@ -551,23 +615,47 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _processActiveChat(
-      String targetName, List<dynamic> rawMsgs) async {
+      String rawTargetName, List<dynamic> rawMsgs) async {
+    var targetName = rawTargetName;
     activeChatTitle = targetName;
     if (targetName.isEmpty) {
       notifyListeners();
       return;
     }
 
-    final targetIndex = targets.indexWhere(
+    var targetIndex = targets.indexWhere(
       (t) => t.name.toLowerCase() == targetName.toLowerCase(),
     );
+    if (targetIndex == -1 &&
+        (targetName.endsWith('...') || targetName.endsWith('…'))) {
+      final prefix = targetName
+          .replaceAll(RegExp(r'(\.{2,}|…)$'), '')
+          .trim()
+          .toLowerCase();
+      if (prefix.length >= 3) {
+        final matches = <int>[];
+        for (var i = 0; i < targets.length; i++) {
+          if (targets[i].isMonitored &&
+              targets[i].name.toLowerCase().startsWith(prefix)) {
+            matches.add(i);
+          }
+        }
+        if (matches.length == 1) {
+          targetIndex = matches.first;
+          targetName = targets[targetIndex].name;
+          activeChatTitle = targetName;
+        }
+      }
+    }
     if (targetIndex == -1 || !targets[targetIndex].isMonitored) {
       notifyListeners();
       return;
     }
 
     final target = targets[targetIndex];
+    _pendingAutoOpenKeys.remove(target.name.toLowerCase());
     final newMessages = <ZaloMessage>[];
+    final newIncomingForReply = <ZaloMessage>[];
 
     for (final raw in rawMsgs) {
       if (raw is! Map<String, dynamic>) continue;
@@ -583,6 +671,9 @@ class AppController extends ChangeNotifier {
         'capturedAt': DateTime.now().toIso8601String(),
       });
       final msg = MessageFilterService.sanitizeMessage(parsedMsg);
+      if (!msg.isSelf && (msg.text.trim().isNotEmpty || msg.attachments.isNotEmpty)) {
+        newIncomingForReply.add(msg);
+      }
       if (!MessageFilterService.isUsefulMessage(msg)) {
         continue;
       }
@@ -619,18 +710,26 @@ class AppController extends ChangeNotifier {
       }
     }
 
-    if (newMessages.isEmpty) {
+    final batchForAi = newMessages.isNotEmpty
+        ? newMessages
+        : (target.autoReplyEnabled ? newIncomingForReply : <ZaloMessage>[]);
+    if (newMessages.isEmpty && batchForAi.isEmpty) {
       notifyListeners();
       return;
     }
 
-    messages = [...messages, ...newMessages];
-    await _storage.saveMessages(messages);
+    if (newMessages.isNotEmpty) {
+      messages = [...messages, ...newMessages];
+      await _storage.saveMessages(messages);
+    }
 
-    targets[targetIndex] = target.copyWith(lastScannedAt: DateTime.now());
+    targets[targetIndex] = target.copyWith(
+      lastScannedAt: DateTime.now(),
+      unreadCount: 0,
+    );
     await _storage.saveTargets(targets);
 
-    if (!target.alertLevel.shouldAnalyzeAndSchedule) {
+    if (!target.alertLevel.shouldAnalyzeAndSchedule && !target.autoReplyEnabled) {
       statusLog =
           'Đã lưu ${newMessages.length} tin hữu ích từ "$targetName" (chế độ chỉ theo dõi).';
       notifyListeners();
@@ -639,12 +738,13 @@ class AppController extends ChangeNotifier {
 
     if (!settings.hasConfiguredApi) {
       statusLog =
-          'Đã thu thập ${newMessages.length} tin mới từ "$targetName" (chưa có API Key đang bật).';
+          'Đã thu thập ${batchForAi.length} tin mới từ "$targetName" (chưa có API Key đang bật).';
       notifyListeners();
       return;
     }
 
-    final hasIncomingFromOthers = newMessages.any((m) => !m.isSelf);
+    final hasIncomingFromOthers =
+        batchForAi.isNotEmpty && !batchForAi.last.isSelf;
     final canAutoReply = target.autoReplyEnabled &&
         hasIncomingFromOthers &&
         (target.lastAutoReplyAt == null ||
@@ -653,33 +753,39 @@ class AppController extends ChangeNotifier {
 
     isAnalyzing = true;
     statusLog =
-        'AI đang phân tích ${newMessages.length} tin nhắn từ "$targetName"...';
+        'AI đang phân tích ${batchForAi.length} tin nhắn từ "$targetName"...';
     notifyListeners();
 
     try {
-      final newIdSet = newMessages.map((m) => m.id).toSet();
-      final priorUseful = target.contextMessageCount > 0
+      final newIdSet = batchForAi.map((m) => m.id).toSet();
+      final loadAllContext = target.contextMessageCount < 0;
+      final shouldLoadContext = loadAllContext || target.contextMessageCount > 0;
+      final priorUseful = shouldLoadContext
           ? messages
               .where((m) =>
                   m.targetName.toLowerCase() == targetName.toLowerCase() &&
                   !newIdSet.contains(m.id))
               .toList()
           : <ZaloMessage>[];
-      final contextMessages = priorUseful.length > target.contextMessageCount
-          ? priorUseful.sublist(priorUseful.length - target.contextMessageCount)
-          : priorUseful;
-      final contextFiles = target.contextMessageCount > 0
+      final contextMessages = loadAllContext
+          ? priorUseful
+          : (priorUseful.length > target.contextMessageCount
+              ? priorUseful
+                  .sublist(priorUseful.length - target.contextMessageCount)
+              : priorUseful);
+      final groupFiles = shouldLoadContext
           ? fileAnalyses
               .where((f) =>
                   f.sourceTarget.toLowerCase() == targetName.toLowerCase())
-              .take(5)
               .toList()
           : <FileAnalysis>[];
+      final contextFiles =
+          loadAllContext ? groupFiles : groupFiles.take(5).toList();
 
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: targetName,
-        messages: newMessages,
+        messages: batchForAi,
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
@@ -688,11 +794,11 @@ class AppController extends ChangeNotifier {
         contextFiles: contextFiles,
       );
 
-      if (result.tasks.isNotEmpty) {
+      if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
         tasks = [...result.tasks, ...tasks];
         await _storage.saveTasks(tasks);
       }
-      if (result.reminders.isNotEmpty) {
+      if (target.alertLevel.shouldAnalyzeAndSchedule && result.reminders.isNotEmpty) {
         await _mergeExtractedReminders(result.reminders);
       }
 
@@ -717,7 +823,7 @@ class AppController extends ChangeNotifier {
           lastAutoReplyAt: DateTime.now(),
         );
         await _storage.saveTargets(targets);
-        final triggerPreview = newMessages
+        final triggerPreview = batchForAi
             .where((m) => !m.isSelf)
             .map((m) => '${m.sender}: ${m.text}')
             .take(2)
@@ -1187,10 +1293,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateTargetContextCount(String targetId, int count) async {
-    final clamped = count.clamp(0, 50);
+    final normalized = count < 0 ? -1 : count.clamp(0, 500);
     targets = targets
         .map((t) =>
-            t.id == targetId ? t.copyWith(contextMessageCount: clamped) : t)
+            t.id == targetId ? t.copyWith(contextMessageCount: normalized) : t)
         .toList();
     await _storage.saveTargets(targets);
     notifyListeners();
