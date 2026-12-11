@@ -885,87 +885,6 @@ class _TasksScreenState extends State<TasksScreen> {
               ],
             ),
           ),
-          if (c.lastSmartVoiceSummary.isNotEmpty || c.dailySummary.isNotEmpty)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFFEBF3FF), Color(0xFFF0F9FF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(14),
-                border:
-                    Border.all(color: AppTheme.primary.withValues(alpha: 0.22)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.record_voice_over_rounded,
-                        size: 18,
-                        color: AppTheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Tóm tắt thông minh AI',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13.5,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: () => c.speakLatestVoiceSummary(),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: AppTheme.primary,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          minimumSize: const Size(0, 28),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        icon: const Icon(Icons.volume_up_rounded, size: 15),
-                        label: const Text('Nghe',
-                            style: TextStyle(fontSize: 12)),
-                      ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        tooltip: 'Dừng đọc',
-                        icon: const Icon(Icons.stop_circle_outlined,
-                            size: 20, color: AppTheme.textSecondary),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => c.stopSpeaking(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    (() {
-                      final raw = c.lastSmartVoiceSummary.isNotEmpty
-                          ? c.lastSmartVoiceSummary
-                          : c.dailySummary;
-                      if (c.tasks.isNotEmpty &&
-                          raw.contains('chưa có đầu việc nào')) {
-                        return 'Đang có ${c.tasks.length} đầu việc ($urgentCount gấp, $pendingCount chưa xong). Bấm "Tóm tắt AI" ở góc trên để tổng hợp chi tiết.';
-                      }
-                      return raw;
-                    })(),
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      height: 1.45,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
@@ -1390,24 +1309,6 @@ class _TasksScreenState extends State<TasksScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Công việc & Báo thức'),
-          actions: [
-            IconButton(
-              tooltip: 'Nghe tóm tắt thông minh bằng giọng Việt',
-              icon: const Icon(Icons.record_voice_over_rounded),
-              onPressed: () => c.speakLatestVoiceSummary(),
-            ),
-            TextButton.icon(
-              onPressed: c.isAnalyzing ? null : () => c.refreshDailySummary(),
-              icon: c.isAnalyzing
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.auto_awesome_rounded, size: 18),
-              label: const Text('Tóm tắt AI'),
-            ),
-          ],
           bottom: TabBar(
             labelColor: AppTheme.primary,
             unselectedLabelColor: AppTheme.textSecondary,
