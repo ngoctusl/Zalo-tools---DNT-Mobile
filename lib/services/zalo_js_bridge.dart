@@ -5,8 +5,8 @@ class ZaloJsBridge {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
-  /// Chạy ngay AT_DOCUMENT_START để ngăn Zalo Web báo "đang xem trực tiếp"
-  /// khiến máy chủ Zalo tắt thông báo đẩy trên ứng dụng Zalo điện thoại.
+  /// Chạy ngay AT_DOCUMENT_START: chỉ ẩn trạng thái focus (KHÔNG ép document.hidden=true
+  /// để tránh kích hoạt hộp thoại "Nhấn kích hoạt để sử dụng trên Tab này" của Zalo Web).
   static const String keepPhoneNotifStartScript = r'''
 (function() {
   if (window.__zaloPhoneNotifGuardInstalled) return;
@@ -14,22 +14,6 @@ class ZaloJsBridge {
   window.__zaloWatchAllowFocus = false;
 
   try {
-    Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: function() { return !window.__zaloWatchAllowFocus; }
-    });
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      get: function() { return window.__zaloWatchAllowFocus ? 'visible' : 'hidden'; }
-    });
-    Object.defineProperty(document, 'webkitHidden', {
-      configurable: true,
-      get: function() { return !window.__zaloWatchAllowFocus; }
-    });
-    Object.defineProperty(document, 'webkitVisibilityState', {
-      configurable: true,
-      get: function() { return window.__zaloWatchAllowFocus ? 'visible' : 'hidden'; }
-    });
     var origHasFocus = document.hasFocus ? document.hasFocus.bind(document) : function() { return false; };
     document.hasFocus = function() {
       return window.__zaloWatchAllowFocus ? origHasFocus() : false;
@@ -228,8 +212,63 @@ class ZaloJsBridge {
     inputEl.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' }));
   }
 
+
+  var lastAutoActivateTs = 0;
+  function tryAutoClickActivateDialog() {
+    try {
+      var now = Date.now();
+      if (now - lastAutoActivateTs < 2500) return false;
+      var dialogs = document.querySelectorAll(
+        '.zl-modal__dialog, .modal-dialog, [role="dialog"], .z-modal, .zl-modal'
+      );
+      for (var i = 0; i < dialogs.length; i++) {
+        var dlg = dialogs[i];
+        var txt = (dlg.innerText || dlg.textContent || '').toLowerCase();
+        if (txt.indexOf('kích hoạt') !== -1 && (txt.indexOf('tab') !== -1 || txt.indexOf('mở zalo') !== -1)) {
+          var btns = dlg.querySelectorAll('button, .z--btn--fill--primary, [role="button"], a');
+          for (var j = 0; j < btns.length; j++) {
+            var bTxt = (btns[j].innerText || btns[j].textContent || '').trim().toLowerCase();
+            if (bTxt === 'kích hoạt' || bTxt.indexOf('kích hoạt') !== -1) {
+              lastAutoActivateTs = now;
+              window.__zaloWatchAllowFocus = true;
+              btns[j].click();
+              setTimeout(function() {
+                window.__zaloWatchAllowFocus = false;
+                window.__zaloWatchScanConversations();
+                window.__zaloWatchScanActiveChat();
+              }, 1400);
+              return true;
+            }
+          }
+        }
+      }
+      // Fallback: tìm nút "Kích hoạt" trực tiếp nếu cấu trúc modal thay đổi
+      var allBtns = document.querySelectorAll('button, [role="button"], .z--btn--fill--primary');
+      for (var k = 0; k < allBtns.length; k++) {
+        var btn = allBtns[k];
+        var label = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+        if (label === 'kích hoạt') {
+          var parentTxt = (btn.parentElement && btn.parentElement.parentElement ? (btn.parentElement.parentElement.innerText || '') : '').toLowerCase();
+          if (parentTxt.indexOf('tab') !== -1 || parentTxt.indexOf('sử dụng') !== -1) {
+            lastAutoActivateTs = now;
+            window.__zaloWatchAllowFocus = true;
+            btn.click();
+            setTimeout(function() {
+              window.__zaloWatchAllowFocus = false;
+              window.__zaloWatchScanConversations();
+              window.__zaloWatchScanActiveChat();
+            }, 1400);
+            return true;
+          }
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   window.__zaloWatchScanConversations = function() {
     try {
+      tryAutoClickActivateDialog();
       var items = document.querySelectorAll('.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"]');
       var results = [];
       var seen = {};
@@ -685,6 +724,7 @@ class ZaloJsBridge {
     window.__zaloWatchObserversAttached = true;
     try {
       var obs = new MutationObserver(function(mutations) {
+        tryAutoClickActivateDialog();
         var sawChat = false;
         var sawConv = false;
         for (var i = 0; i < mutations.length; i++) {
@@ -714,6 +754,7 @@ class ZaloJsBridge {
       obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     } catch (e) {}
   }
+  tryAutoClickActivateDialog();
   attachRealtimeObservers();
 })();
 ''';

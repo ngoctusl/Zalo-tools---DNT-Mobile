@@ -72,7 +72,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _saveGeneralSettings() async {
+  Future<void> _saveGeneralSettings({bool showToast = true}) async {
     final s = widget.controller.settings;
     final updated = s.copyWith(
       autoFallbackApi: _autoFallback,
@@ -93,7 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       autoOpenUnreadMonitored: _autoOpenUnread,
     );
     await widget.controller.updateSettings(updated);
-    if (mounted) {
+    if (showToast && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Đã lưu cài đặt hệ thống & báo thức.')),
       );
@@ -241,6 +241,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Widget _buildSubSectionHeader(IconData icon, String title) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: AppTheme.primary),
+          const SizedBox(width: 6),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.primary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPermissionRow({
     required String title,
     required String subtitle,
@@ -303,11 +323,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = widget.controller;
     final p = c.permissions;
     final profiles = c.settings.apiProfiles;
-    final activeId = c.settings.activeProfile?.id ?? c.settings.activeApiId;
+    final activeProfile = c.settings.activeProfile;
+    final activeId = activeProfile?.id ?? c.settings.activeApiId;
+    final enabledApiCount =
+        profiles.where((e) => e.enabled && e.apiKey.trim().isNotEmpty).length;
     final grantedCount = 5 - p.missingCount;
 
     const leadPresets = [0, 5, 10, 15, 30, 60, 1440];
     const urgentIntervals = [1, 2, 5, 10];
+
+    final apiSubtitle = activeProfile != null
+        ? 'Đang dùng: ${activeProfile.name} • $enabledApiCount/${profiles.length} API bật'
+        : 'Chưa có API Key — chạm để thêm Gemini / Groq / ChatGPT';
+
+    final alarmSummaryParts = <String>[
+      if (_instantVoiceNotify) 'Giọng nói tức thời',
+      if (_urgentRepeatThreeTimes) 'Nhắc gấp 3x',
+      if (_autoScheduleReminders)
+        (_defaultLeadMinutes == 0
+            ? 'Nhắc đúng giờ'
+            : 'Nhắc trước $_defaultLeadMinutes phút'),
+    ];
+    final alarmSubtitle = alarmSummaryParts.isNotEmpty
+        ? alarmSummaryParts.join(' • ')
+        : 'Đang tắt nhắc nhở tự động';
+
+    final zaloSummaryParts = <String>[
+      _autoScan ? 'Quét mỗi ${_scanInterval}s' : 'Quét thủ công',
+      if (_keepPhoneZaloNotif) 'Giữ thông báo máy',
+      if (_autoOpenUnread) 'Tự mở nhóm mới',
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -316,7 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
-              onPressed: _saveGeneralSettings,
+              onPressed: () => _saveGeneralSettings(),
               icon: const Icon(Icons.check_rounded, size: 17),
               label: const Text('Lưu'),
             ),
@@ -330,540 +375,660 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
         children: [
-          // 1. QUYỀN ỨNG DỤNG ANDROID
+          // 1. QUẢN LÝ AI API
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppSectionHeader(
-                    icon: Icons.verified_user_rounded,
-                    iconColor: grantedCount == 5
-                        ? AppTheme.success
-                        : AppTheme.warning,
-                    title: 'Quyền ứng dụng Android',
-                    subtitle: 'Đã cấp $grantedCount / 5 quyền cần thiết',
-                    trailing: IconButton(
-                      tooltip: 'Kiểm tra lại quyền',
-                      icon: const Icon(Icons.refresh_rounded, size: 20),
-                      onPressed: () => c.refreshPermissions(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  _buildPermissionRow(
-                    title: 'Thông báo nhắc việc',
-                    subtitle: 'Hiển thị nhắc nhở và chuông báo lịch hẹn',
-                    granted: p.notificationsGranted,
-                    onTap: () => c.requestSinglePermission('notifications'),
-                  ),
-                  _buildPermissionRow(
-                    title: 'Báo thức chính xác',
-                    subtitle: 'Đổ chuông đúng phút kể cả khi tắt màn hình',
-                    granted: p.canScheduleExactAlarms,
-                    onTap: () => c.requestSinglePermission('exact_alarm'),
-                  ),
-                  _buildPermissionRow(
-                    title: 'Chạy nền không bị tiết kiệm pin',
-                    subtitle: 'Giữ lịch nhắc và đọc giọng nói ổn định',
-                    granted: p.ignoringBatteryOptimizations,
-                    onTap: () => c.requestSinglePermission('battery'),
-                  ),
-                  _buildPermissionRow(
-                    title: 'Báo thức toàn màn hình',
-                    subtitle: 'Bật sáng màn hình khi tới giờ họp / việc gấp',
-                    granted: p.canUseFullScreenIntent,
-                    onTap: () => c.requestSinglePermission('fullscreen'),
-                  ),
-                  _buildPermissionRow(
-                    title: 'Đọc tệp & bộ nhớ',
-                    subtitle: 'Chọn tài liệu PDF/Word/Excel để AI phân tích',
-                    granted: p.storageGranted,
-                    onTap: () => c.requestSinglePermission('storage'),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () => c.requestAllPermissions(),
-                          icon: const Icon(Icons.security_rounded, size: 17),
-                          label: const Text('Yêu cầu tất cả quyền'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: () => c.requestSinglePermission('autostart'),
-                        child: const Text('Tự khởi chạy'),
-                      ),
-                    ],
-                  ),
-                ],
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              initiallyExpanded: activeProfile == null,
+              leading: Icon(
+                Icons.hub_rounded,
+                color: activeProfile == null
+                    ? const Color(0xFFF37021)
+                    : AppTheme.primary,
               ),
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          // 2. QUẢN LÝ NHIỀU AI API
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppSectionHeader(
-                    icon: Icons.hub_rounded,
-                    title: 'Danh sách AI API',
-                    subtitle: 'Hỗ trợ Gemini, Groq, ChatGPT & tự chuyển khi lỗi',
-                    trailing: FilledButton.tonalIcon(
-                      onPressed: () => _showApiEditorDialog(),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppTheme.primarySoft,
-                        foregroundColor: AppTheme.primary,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        minimumSize: const Size(0, 32),
-                      ),
-                      icon: const Icon(Icons.add_rounded, size: 17),
-                      label: const Text('Thêm', style: TextStyle(fontSize: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (profiles.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppTheme.border),
-                      ),
-                      child: const Text(
-                        'Chưa có API nào. Bấm "Thêm" để nhập key Google Gemini, Groq hoặc ChatGPT (hỗ trợ nhiều key dự phòng).',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ),
-                    )
-                  else
-                    ...profiles.map((api) {
-                      final isActive = api.id == activeId;
-                      final pColor = _providerColor(api.provider);
-                      final masked = api.apiKey.length > 8
-                          ? '${api.apiKey.substring(0, 4)}••••${api.apiKey.substring(api.apiKey.length - 4)}'
-                          : '••••';
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
-                        decoration: BoxDecoration(
-                          color: isActive
-                              ? AppTheme.primarySoft.withValues(alpha: 0.45)
-                              : const Color(0xFFF8FAFC),
-                          border: Border.all(
-                            color: isActive ? AppTheme.primary : AppTheme.border,
-                            width: isActive ? 1.4 : 1,
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              tooltip: 'Chọn làm API chính',
-                              icon: Icon(
-                                isActive
-                                    ? Icons.radio_button_checked_rounded
-                                    : Icons.radio_button_off_rounded,
-                                color: isActive
-                                    ? AppTheme.primary
-                                    : AppTheme.textSecondary,
-                                size: 21,
-                              ),
-                              onPressed: () => c.setActiveApiProfile(api.id),
+              title: const Text(
+                'Quản lý AI API',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                apiSubtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: activeProfile == null
+                      ? FontWeight.w600
+                      : FontWeight.normal,
+                  color: activeProfile == null
+                      ? const Color(0xFFF37021)
+                      : AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Hỗ trợ Gemini, Groq, ChatGPT & tự chuyển dự phòng',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textSecondary,
                             ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          api.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 13.5,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _showApiEditorDialog(),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.primarySoft,
+                            foregroundColor: AppTheme.primary,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            minimumSize: const Size(0, 32),
+                          ),
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label:
+                              const Text('Thêm', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (profiles.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: const Text(
+                          'Chưa có API nào. Bấm "Thêm" để nhập key Google Gemini, Groq hoặc ChatGPT.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      )
+                    else
+                      ...profiles.map((api) {
+                        final isActive = api.id == activeId;
+                        final pColor = _providerColor(api.provider);
+                        final masked = api.apiKey.length > 8
+                            ? '${api.apiKey.substring(0, 4)}••••${api.apiKey.substring(api.apiKey.length - 4)}'
+                            : '••••';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? AppTheme.primarySoft.withValues(alpha: 0.45)
+                                : const Color(0xFFF8FAFC),
+                            border: Border.all(
+                              color:
+                                  isActive ? AppTheme.primary : AppTheme.border,
+                              width: isActive ? 1.4 : 1,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              IconButton(
+                                tooltip: 'Chọn làm API chính',
+                                icon: Icon(
+                                  isActive
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_off_rounded,
+                                  color: isActive
+                                      ? AppTheme.primary
+                                      : AppTheme.textSecondary,
+                                  size: 21,
+                                ),
+                                onPressed: () => c.setActiveApiProfile(api.id),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            api.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      AppTagPill(
-                                        label: api.provider.displayName,
-                                        color: pColor,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '${api.effectiveModel} • $masked',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: AppTheme.textSecondary,
+                                        const SizedBox(width: 6),
+                                        AppTagPill(
+                                          label: api.provider.displayName,
+                                          color: pColor,
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${api.effectiveModel} • $masked',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppTheme.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Switch(
-                              value: api.enabled,
-                              onChanged: (v) =>
-                                  c.toggleApiProfileEnabled(api.id, v),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.edit_outlined, size: 18),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () =>
-                                  _showApiEditorDialog(existing: api),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded,
-                                  size: 18, color: AppTheme.danger),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => c.deleteApiProfile(api.id),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Tự động chuyển API dự phòng khi lỗi',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              Switch(
+                                value: api.enabled,
+                                onChanged: (v) =>
+                                    c.toggleApiProfileEnabled(api.id, v),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () =>
+                                    _showApiEditorDialog(existing: api),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline_rounded,
+                                    size: 18, color: AppTheme.danger),
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => c.deleteApiProfile(api.id),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động chuyển API dự phòng khi lỗi',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Tự thử các API đang bật còn lại khi hết quota hoặc lỗi mạng',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _autoFallback,
+                      onChanged: (v) => setState(() => _autoFallback = v),
                     ),
-                    subtitle: const Text(
-                      'Nếu API chính hết quota/lỗi mạng, tự động thử các API đang bật còn lại',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    value: _autoFallback,
-                    onChanged: (v) => setState(() => _autoFallback = v),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
           ),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
-          // 3. BÁO THỨC, GIỌNG NÓI & THÔNG BÁO THÔNG MINH
+          // 2. BÁO THỨC & GIỌNG NÓI THÔNG MINH
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const AppSectionHeader(
-                    icon: Icons.record_voice_over_rounded,
-                    iconColor: Color(0xFF7C3AED),
-                    title: 'Giọng nói & Báo thức thông minh',
-                    subtitle: 'Nhắc tức thời, tóm tắt giọng Việt & nhắc 3 lần việc gấp',
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Thông báo tức thời bằng giọng nói',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(Icons.alarm_on_rounded,
+                  color: Color(0xFF7C3AED)),
+              title: const Text(
+                'Báo thức & Giọng nói tiếng Việt',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                alarmSubtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 12.5, color: AppTheme.textSecondary),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildSubSectionHeader(Icons.record_voice_over_rounded,
+                        'Thông báo giọng nói & Việc gấp'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Thông báo tức thời bằng giọng nói',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Đọc ngay bằng giọng Việt khi có tin nhắn/file hữu ích mới',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _instantVoiceNotify,
+                      onChanged: (v) =>
+                          setState(() => _instantVoiceNotify = v),
                     ),
-                    subtitle: const Text(
-                      'Đọc ngay bằng giọng Tiếng Việt khi có tin nhắn/file hữu ích mới',
-                      style: TextStyle(fontSize: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tóm tắt thông minh bằng giọng nói',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'AI cô đọng ý chính tự nhiên thay vì đọc nguyên văn',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _smartVoiceSummary,
+                      onChanged: (v) => setState(() => _smartVoiceSummary = v),
                     ),
-                    value: _instantVoiceNotify,
-                    onChanged: (v) => setState(() => _instantVoiceNotify = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Tóm tắt thông minh nội dung mới bằng giọng nói',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Thông báo 3 lần cho việc gấp',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Nhắc 3 lần liên tiếp kèm chuông báo thức & giọng đọc',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _urgentRepeatThreeTimes,
+                      onChanged: (v) =>
+                          setState(() => _urgentRepeatThreeTimes = v),
                     ),
-                    subtitle: const Text(
-                      'AI cô đọng ý chính tự nhiên, dễ nghe thay vì đọc nguyên văn',
-                      style: TextStyle(fontSize: 12),
+                    if (_urgentRepeatThreeTimes) ...[
+                      const SizedBox(height: 4),
+                      DropdownButtonFormField<int>(
+                        initialValue:
+                            urgentIntervals.contains(_urgentRepeatInterval)
+                                ? _urgentRepeatInterval
+                                : 2,
+                        decoration: const InputDecoration(
+                          labelText: 'Khoảng cách giữa 3 lần nhắc việc gấp',
+                          isDense: true,
+                        ),
+                        items: urgentIntervals
+                            .map((m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text('Cách nhau $m phút (3 lần)'),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(() => _urgentRepeatInterval = v);
+                          }
+                        },
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    _buildSubSectionHeader(
+                        Icons.event_available_rounded, 'Lịch hẹn & Chuông báo'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động đặt báo thức từ tin nhắn/file',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'AI tự trích xuất ngày giờ họp, hạn nộp từ nhóm theo dõi',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _autoScheduleReminders,
+                      onChanged: (v) =>
+                          setState(() => _autoScheduleReminders = v),
                     ),
-                    value: _smartVoiceSummary,
-                    onChanged: (v) => setState(() => _smartVoiceSummary = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Thông báo 3 lần cho việc gấp',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'Nhắc 3 lần liên tiếp kèm chuông báo thức & giọng nói cho việc khẩn',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    value: _urgentRepeatThreeTimes,
-                    onChanged: (v) =>
-                        setState(() => _urgentRepeatThreeTimes = v),
-                  ),
-                  if (_urgentRepeatThreeTimes) ...[
                     const SizedBox(height: 6),
-                    DropdownButtonFormField<int>(
-                      initialValue:
-                          urgentIntervals.contains(_urgentRepeatInterval)
-                              ? _urgentRepeatInterval
-                              : 2,
+                    DropdownButtonFormField<ReminderAlertMode>(
+                      initialValue: _defaultReminderMode,
                       decoration: const InputDecoration(
-                        labelText: 'Khoảng cách giữa 3 lần nhắc việc gấp',
+                        labelText: 'Cách nhắc nhở mặc định',
                         isDense: true,
                       ),
-                      items: urgentIntervals
+                      items: ReminderAlertMode.values
                           .map((m) => DropdownMenuItem(
                                 value: m,
-                                child: Text('Cách nhau $m phút (3 lần)'),
+                                child: Text(m.displayName),
                               ))
                           .toList(),
                       onChanged: (v) {
                         if (v != null) {
-                          setState(() => _urgentRepeatInterval = v);
+                          setState(() => _defaultReminderMode = v);
                         }
                       },
                     ),
-                  ],
-                  const SizedBox(height: 6),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Tự động đặt báo thức từ tin nhắn/file',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'AI tự trích xuất ngày giờ họp, hạn nộp từ nhóm theo dõi',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    value: _autoScheduleReminders,
-                    onChanged: (v) =>
-                        setState(() => _autoScheduleReminders = v),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<ReminderAlertMode>(
-                    initialValue: _defaultReminderMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Cách nhắc nhở mặc định',
-                      isDense: true,
-                    ),
-                    items: ReminderAlertMode.values
-                        .map((m) => DropdownMenuItem(
-                              value: m,
-                              child: Text(m.displayName),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _defaultReminderMode = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<int>(
-                    initialValue: leadPresets.contains(_defaultLeadMinutes)
-                        ? _defaultLeadMinutes
-                        : 15,
-                    decoration: const InputDecoration(
-                      labelText: 'Nhắc trước mặc định',
-                      isDense: true,
-                    ),
-                    items: leadPresets
-                        .map((m) => DropdownMenuItem(
-                              value: m,
-                              child: Text(m == 0
-                                  ? 'Đúng giờ'
-                                  : (m == 60
-                                      ? 'Trước 1 giờ'
-                                      : (m == 1440
-                                          ? 'Trước 1 ngày'
-                                          : 'Trước $m phút'))),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _defaultLeadMinutes = v);
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Tốc độ đọc giọng Tiếng Việt: ${(_ttsSpeechRate * 100).round()}%',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  Slider(
-                    min: 0.30,
-                    max: 0.75,
-                    divisions: 9,
-                    value: _ttsSpeechRate.clamp(0.30, 0.75),
-                    onChanged: (v) => setState(() => _ttsSpeechRate = v),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          await widget.controller.updateSettings(
-                            widget.controller.settings
-                                .copyWith(ttsSpeechRate: _ttsSpeechRate),
-                          );
-                          await widget.controller.speakSampleVietnamese();
-                        },
-                        icon: const Icon(Icons.volume_up_rounded, size: 16),
-                        label: const Text('Nghe thử giọng Việt'),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      initialValue: leadPresets.contains(_defaultLeadMinutes)
+                          ? _defaultLeadMinutes
+                          : 15,
+                      decoration: const InputDecoration(
+                        labelText: 'Nhắc trước mặc định',
+                        isDense: true,
                       ),
-                      FilledButton.tonalIcon(
-                        onPressed: () async {
-                          await widget.controller.updateSettings(
-                            widget.controller.settings.copyWith(
-                              ttsSpeechRate: _ttsSpeechRate,
-                              urgentRepeatIntervalMinutes:
-                                  _urgentRepeatInterval,
-                            ),
-                          );
-                          await widget.controller.testUrgentThreeTimes();
-                        },
-                        style: FilledButton.styleFrom(
-                          backgroundColor:
-                              AppTheme.danger.withValues(alpha: 0.12),
-                          foregroundColor: AppTheme.danger,
+                      items: leadPresets
+                          .map((m) => DropdownMenuItem(
+                                value: m,
+                                child: Text(m == 0
+                                    ? 'Đúng giờ'
+                                    : (m == 60
+                                        ? 'Trước 1 giờ'
+                                        : (m == 1440
+                                            ? 'Trước 1 ngày'
+                                            : 'Trước $m phút'))),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _defaultLeadMinutes = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Tốc độ đọc giọng Tiếng Việt: ${(_ttsSpeechRate * 100).round()}%',
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    Slider(
+                      min: 0.30,
+                      max: 0.75,
+                      divisions: 9,
+                      value: _ttsSpeechRate.clamp(0.30, 0.75),
+                      onChanged: (v) => setState(() => _ttsSpeechRate = v),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await widget.controller.updateSettings(
+                              widget.controller.settings
+                                  .copyWith(ttsSpeechRate: _ttsSpeechRate),
+                            );
+                            await widget.controller.speakSampleVietnamese();
+                          },
+                          icon: const Icon(Icons.volume_up_rounded, size: 16),
+                          label: const Text('Nghe thử giọng Việt'),
                         ),
-                        icon: const Icon(Icons.notifications_active_rounded,
-                            size: 16),
-                        label: const Text('Thử nhắc 3 lần'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                        FilledButton.tonalIcon(
+                          onPressed: () async {
+                            await widget.controller.updateSettings(
+                              widget.controller.settings.copyWith(
+                                ttsSpeechRate: _ttsSpeechRate,
+                                urgentRepeatIntervalMinutes:
+                                    _urgentRepeatInterval,
+                              ),
+                            );
+                            await widget.controller.testUrgentThreeTimes();
+                          },
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                AppTheme.danger.withValues(alpha: 0.12),
+                            foregroundColor: AppTheme.danger,
+                          ),
+                          icon: const Icon(Icons.notifications_active_rounded,
+                              size: 16),
+                          label: const Text('Thử nhắc 3 lần'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
-          // 4. ZALO WEB & SYSTEM PROMPT
+          // 3. QUÉT ZALO WEB & CHỈ DẪN AI
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const AppSectionHeader(
-                    icon: Icons.tune_rounded,
-                    iconColor: Color(0xFF0F766E),
-                    title: 'Quét Zalo Web & Chỉ dẫn AI',
-                    subtitle: 'Tùy chỉnh chu kỳ quét và phong cách phân tích',
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _promptCtrl,
-                    maxLines: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'System Prompt mặc định cho AI',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Giả lập trình duyệt Desktop cho Zalo Web',
-                      style:
-                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'Hiển thị đầy đủ chat.zalo.me (tải lại trang sau khi đổi)',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    value: _desktopUa,
-                    onChanged: (v) => setState(() => _desktopUa = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Giữ thông báo trên app Zalo điện thoại',
-                      style:
-                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'Chặn Zalo Web tự đánh dấu Đã xem làm mất thông báo máy (tải lại Zalo Web sau khi đổi). Ngoài ra, trong app Zalo máy hãy bật: Cài đặt → Thông báo → Báo tin nhắn mới khi đang dùng Zalo PC/Web.',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
-                    value: _keepPhoneZaloNotif,
-                    onChanged: (v) => setState(() => _keepPhoneZaloNotif = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Tự mở nhóm theo dõi có tin chưa đọc',
-                      style:
-                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'Tự động chuyển sang nhóm được theo dõi khi phát hiện tin mới để đọc & tự trả lời',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
-                    value: _autoOpenUnread,
-                    onChanged: (v) => setState(() => _autoOpenUnread = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Tự động quét tin nhắn định kỳ',
-                      style:
-                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    value: _autoScan,
-                    onChanged: (v) => setState(() => _autoScan = v),
-                  ),
-                  Text(
-                    'Chu kỳ quét tự động: $_scanInterval giây',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                  Slider(
-                    min: 5,
-                    max: 60,
-                    divisions: 11,
-                    value: _scanInterval.toDouble(),
-                    onChanged: (v) => setState(() => _scanInterval = v.round()),
-                  ),
-                  Text(
-                    'Giãn cách tự động trả lời: $_cooldown giây',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                  Slider(
-                    min: 30,
-                    max: 600,
-                    divisions: 19,
-                    value: _cooldown.toDouble(),
-                    onChanged: (v) => setState(() => _cooldown = v.round()),
-                  ),
-                ],
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading:
+                  const Icon(Icons.tune_rounded, color: Color(0xFF0F766E)),
+              title: const Text(
+                'Quét Zalo Web & Chỉ dẫn AI',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
               ),
+              subtitle: Text(
+                zaloSummaryParts.join(' • '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 12.5, color: AppTheme.textSecondary),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Giữ thông báo trên app Zalo điện thoại',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Hạn chế Zalo Web cướp trạng thái đang xem. Trong app Zalo máy hãy bật thêm: Cài đặt → Thông báo → Báo tin nhắn mới khi đang dùng Zalo PC/Web.',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: _keepPhoneZaloNotif,
+                      onChanged: (v) =>
+                          setState(() => _keepPhoneZaloNotif = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự mở nhóm theo dõi có tin mới',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Tự chuyển sang nhóm có tin chưa đọc hoặc tin mới thay đổi để phân tích & trả lời',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: _autoOpenUnread,
+                      onChanged: (v) => setState(() => _autoOpenUnread = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động quét tin nhắn định kỳ',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      value: _autoScan,
+                      onChanged: (v) => setState(() => _autoScan = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Giả lập trình duyệt Desktop cho Zalo Web',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Hiển thị đầy đủ chat.zalo.me (tải lại trang sau khi đổi)',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: _desktopUa,
+                      onChanged: (v) => setState(() => _desktopUa = v),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Chu kỳ quét dự phòng: $_scanInterval giây',
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    Slider(
+                      min: 5,
+                      max: 60,
+                      divisions: 11,
+                      value: _scanInterval.toDouble(),
+                      onChanged: (v) =>
+                          setState(() => _scanInterval = v.round()),
+                    ),
+                    Text(
+                      'Giãn cách tự động trả lời: $_cooldown giây',
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    Slider(
+                      min: 30,
+                      max: 600,
+                      divisions: 19,
+                      value: _cooldown.toDouble(),
+                      onChanged: (v) => setState(() => _cooldown = v.round()),
+                    ),
+                    Theme(
+                      data: Theme.of(context)
+                          .copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(top: 6),
+                        title: const Text(
+                          'System Prompt mặc định cho AI (nâng cao)',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.primary,
+                          ),
+                        ),
+                        children: [
+                          TextField(
+                            controller: _promptCtrl,
+                            maxLines: 4,
+                            decoration: const InputDecoration(
+                              labelText: 'Chỉ dẫn hệ thống cho AI',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+
+          // 4. QUYỀN HỆ THỐNG & CHẠY NỀN
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              initiallyExpanded: p.missingCount > 0,
+              leading: Icon(
+                p.missingCount == 0
+                    ? Icons.verified_user_outlined
+                    : Icons.shield_outlined,
+                color: p.missingCount == 0
+                    ? AppTheme.primary
+                    : const Color(0xFFF37021),
+              ),
+              title: const Text(
+                'Quyền hệ thống & Chạy nền',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                p.missingCount == 0
+                    ? 'Đã cấp đủ $grantedCount/5 quyền'
+                    : 'Còn thiếu ${p.missingCount} quyền — chạm để cấp',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight:
+                      p.missingCount == 0 ? FontWeight.normal : FontWeight.w600,
+                  color: p.missingCount == 0
+                      ? const Color(0xFF16A34A)
+                      : const Color(0xFFF37021),
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildPermissionRow(
+                      title: 'Thông báo nhắc việc',
+                      subtitle: 'Hiển thị nhắc nhở và chuông báo lịch hẹn',
+                      granted: p.notificationsGranted,
+                      onTap: () => c.requestSinglePermission('notifications'),
+                    ),
+                    _buildPermissionRow(
+                      title: 'Báo thức chính xác',
+                      subtitle: 'Đổ chuông đúng phút kể cả khi tắt màn hình',
+                      granted: p.canScheduleExactAlarms,
+                      onTap: () => c.requestSinglePermission('exact_alarm'),
+                    ),
+                    _buildPermissionRow(
+                      title: 'Chạy nền không bị tiết kiệm pin',
+                      subtitle: 'Giữ lịch nhắc và đọc giọng nói ổn định',
+                      granted: p.ignoringBatteryOptimizations,
+                      onTap: () => c.requestSinglePermission('battery'),
+                    ),
+                    _buildPermissionRow(
+                      title: 'Báo thức toàn màn hình',
+                      subtitle: 'Bật sáng màn hình khi tới giờ họp / việc gấp',
+                      granted: p.canUseFullScreenIntent,
+                      onTap: () => c.requestSinglePermission('fullscreen'),
+                    ),
+                    _buildPermissionRow(
+                      title: 'Đọc tệp & bộ nhớ',
+                      subtitle: 'Chọn tài liệu PDF/Word/Excel để AI phân tích',
+                      granted: p.storageGranted,
+                      onTap: () => c.requestSinglePermission('storage'),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => c.requestAllPermissions(),
+                          icon: const Icon(Icons.security_rounded, size: 17),
+                          label: const Text('Cấp tất cả quyền'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              c.requestSinglePermission('autostart'),
+                          icon: const Icon(Icons.tune_rounded, size: 17),
+                          label: const Text('Pin / Tự chạy'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => c.refreshPermissions(),
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: const Text('Kiểm tra lại'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             height: 48,
             child: FilledButton.icon(
-              onPressed: _saveGeneralSettings,
+              onPressed: () => _saveGeneralSettings(),
               icon: const Icon(Icons.save_rounded),
               label: const Text('Lưu toàn bộ cài đặt'),
             ),

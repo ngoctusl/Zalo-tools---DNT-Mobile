@@ -8,4 +8,8 @@ build/
 .vscode/
 android/
 ios/
+__pycache__/
+*.pyc
+*.pyo
 .DS_Store
+Thumbs.db
