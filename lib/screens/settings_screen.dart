@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../app_version.dart';
 import '../models/app_settings.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -867,6 +868,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               label: const Text('Lưu toàn bộ cài đặt'),
             ),
           ),
+          const SizedBox(height: 18),
+          const Center(
+            child: Text(
+              'Zalo tools - DNT-Mobile • Phiên bản v$kAppVersion\nZalo: 0345511996',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: AppTheme.textSecondary,
+                height: 1.45,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
         ],
       ),
     );
