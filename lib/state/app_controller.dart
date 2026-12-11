@@ -566,7 +566,17 @@ class AppController extends ChangeNotifier {
     required List<WorkTask> newTasks,
     required List<ReminderItem> newReminders,
     MonitorAlertLevel? alertLevel,
+    bool isRelevantToUser = true,
   }) async {
+    if (settings.strictPersonalFilter &&
+        settings.hasUserProfile &&
+        !isRelevantToUser &&
+        newTasks.isEmpty &&
+        newReminders.isEmpty) {
+      statusLog = 'Nhóm "$targetName": tin không liên quan trực tiếp đến bạn (đã bỏ qua báo thức).';
+      notifyListeners();
+      return;
+    }
     final level = alertLevel ?? _alertLevelForTarget(targetName);
     final spoken = settings.smartVoiceSummaryEnabled &&
             voiceSummary.trim().isNotEmpty
@@ -810,6 +820,7 @@ class AppController extends ChangeNotifier {
           newTasks: result.tasks,
           newReminders: result.reminders,
           alertLevel: target.alertLevel,
+          isRelevantToUser: result.isRelevantToUser,
         );
       }
 
@@ -986,6 +997,7 @@ class AppController extends ChangeNotifier {
         newTasks: newTasks,
         newReminders: res.reminders,
         alertLevel: targetLevel,
+        isRelevantToUser: res.isRelevantToUser,
       );
 
       if (savedPath.isNotEmpty &&

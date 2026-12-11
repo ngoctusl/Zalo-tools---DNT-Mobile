@@ -15,6 +15,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _promptCtrl;
+  late TextEditingController _userFullNameCtrl;
+  late TextEditingController _userAliasesCtrl;
+  late TextEditingController _userRolesCtrl;
+  late TextEditingController _userOtherInfoCtrl;
+  late bool _strictPersonalFilter;
   late bool _autoFallback;
   late bool _desktopUa;
   late bool _autoScan;
@@ -36,6 +41,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     final s = widget.controller.settings;
     _promptCtrl = TextEditingController(text: s.systemPrompt);
+    _userFullNameCtrl = TextEditingController(text: s.userFullName);
+    _userAliasesCtrl = TextEditingController(text: s.userAliases);
+    _userRolesCtrl = TextEditingController(text: s.userRoles);
+    _userOtherInfoCtrl = TextEditingController(text: s.userOtherInfo);
+    _strictPersonalFilter = s.strictPersonalFilter;
     _autoFallback = s.autoFallbackApi;
     _desktopUa = s.useDesktopUserAgent;
     _autoScan = s.autoScanEnabled;
@@ -56,6 +66,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _promptCtrl.dispose();
+    _userFullNameCtrl.dispose();
+    _userAliasesCtrl.dispose();
+    _userRolesCtrl.dispose();
+    _userOtherInfoCtrl.dispose();
     super.dispose();
   }
 
@@ -91,6 +105,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       urgentRepeatIntervalMinutes: _urgentRepeatInterval,
       keepPhoneZaloNotifications: _keepPhoneZaloNotif,
       autoOpenUnreadMonitored: _autoOpenUnread,
+      userFullName: _userFullNameCtrl.text.trim(),
+      userAliases: _userAliasesCtrl.text.trim(),
+      userRoles: _userRolesCtrl.text.trim(),
+      userOtherInfo: _userOtherInfoCtrl.text.trim(),
+      strictPersonalFilter: _strictPersonalFilter,
     );
     await widget.controller.updateSettings(updated);
     if (showToast && mounted) {
@@ -329,7 +348,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         profiles.where((e) => e.enabled && e.apiKey.trim().isNotEmpty).length;
     final grantedCount = 5 - p.missingCount;
 
-    const leadPresets = [0, 5, 10, 15, 30, 60, 1440];
+    const leadPresets = [0, 5, 10, 15, 30, 45, 60, 120, 180, 720, 1440];
     const urgentIntervals = [1, 2, 5, 10];
 
     final apiSubtitle = activeProfile != null
@@ -353,6 +372,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (_keepPhoneZaloNotif) 'Giữ thông báo máy',
       if (_autoOpenUnread) 'Tự mở nhóm mới',
     ];
+
+    final hasProfile = _userFullNameCtrl.text.trim().isNotEmpty ||
+        _userAliasesCtrl.text.trim().isNotEmpty ||
+        _userRolesCtrl.text.trim().isNotEmpty ||
+        _userOtherInfoCtrl.text.trim().isNotEmpty;
+    final profileSubtitle = !hasProfile
+        ? 'Chưa khai báo (AI sẽ gom toàn bộ việc trong nhóm)'
+        : [
+            if (_userFullNameCtrl.text.trim().isNotEmpty)
+              _userFullNameCtrl.text.trim(),
+            if (_userRolesCtrl.text.trim().isNotEmpty)
+              _userRolesCtrl.text.trim(),
+            if (_userOtherInfoCtrl.text.trim().isNotEmpty)
+              _userOtherInfoCtrl.text.trim(),
+            if (_strictPersonalFilter) 'Lọc riêng cho tôi',
+          ].join(' • ');
 
     return Scaffold(
       appBar: AppBar(
@@ -574,7 +609,119 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 10),
 
-          // 2. BÁO THỨC & GIỌNG NÓI THÔNG MINH
+          // 2. HỒ SƠ CÁ NHÂN & LỌC VIỆC CỦA TÔI
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              initiallyExpanded: !hasProfile,
+              leading: Icon(
+                Icons.badge_rounded,
+                color: !hasProfile ? const Color(0xFFF37021) : AppTheme.primary,
+              ),
+              title: const Text(
+                'Hồ sơ cá nhân & Lọc việc của tôi',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                profileSubtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: !hasProfile ? FontWeight.w600 : FontWeight.normal,
+                  color: !hasProfile
+                      ? const Color(0xFFF37021)
+                      : AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Áp dụng chung cho mọi nhóm để AI phân biệt đúng thông báo/lời nhắc dành cho bạn và bỏ qua việc giao riêng cho người khác.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _userFullNameCtrl,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Họ và tên',
+                        hintText: 'VD: Dương Ngọc Tú',
+                        prefixIcon: Icon(Icons.person_outline_rounded, size: 19),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _userAliasesCtrl,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Tên gọi / biệt danh / @tag trong nhóm',
+                        hintText: 'VD: Tú, Thầy Tú, @Tu, DNT',
+                        prefixIcon: Icon(Icons.alternate_email_rounded, size: 19),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _userRolesCtrl,
+                      maxLines: 2,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Chức vụ, lớp phụ trách, môn dạy, tổ chuyên môn',
+                        hintText: 'VD: GVCN lớp 7A, dạy Tin học, Tổ KHTN',
+                        prefixIcon: Icon(Icons.work_outline_rounded, size: 19),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _userOtherInfoCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Thông tin khác (kiêm nhiệm, ban/nhóm, ghi chú riêng)',
+                        hintText:
+                            'VD: Ban quản lý bán trú, phụ trách CNTT, Công đoàn, lịch trực thứ 4, lớp con đang học...',
+                        prefixIcon: Icon(Icons.notes_rounded, size: 19),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text(
+                        'Chỉ báo việc & báo thức liên quan đến tôi',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Bỏ qua việc/lịch giao đích danh cho người, lớp hoặc tổ khác; vẫn giữ thông báo chung cả nhóm.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _strictPersonalFilter,
+                      onChanged: (v) =>
+                          setState(() => _strictPersonalFilter = v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // 3. BÁO THỨC & GIỌNG NÓI THÔNG MINH
           Card(
             clipBehavior: Clip.antiAlias,
             margin: EdgeInsets.zero,
@@ -712,20 +859,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ? _defaultLeadMinutes
                           : 15,
                       decoration: const InputDecoration(
-                        labelText: 'Nhắc trước mặc định',
+                        labelText: 'Báo trước cuộc họp / lịch hẹn bao lâu',
                         isDense: true,
                       ),
                       items: leadPresets
-                          .map((m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m == 0
-                                    ? 'Đúng giờ'
-                                    : (m == 60
-                                        ? 'Trước 1 giờ'
-                                        : (m == 1440
-                                            ? 'Trước 1 ngày'
-                                            : 'Trước $m phút'))),
-                              ))
+                          .map((m) {
+                            final String lbl;
+                            if (m == 0) {
+                              lbl = 'Đúng giờ';
+                            } else if (m == 1440) {
+                              lbl = 'Trước 1 ngày (24 giờ)';
+                            } else if (m >= 60 && m % 60 == 0) {
+                              lbl = 'Trước ${m ~/ 60} giờ';
+                            } else {
+                              lbl = 'Trước $m phút';
+                            }
+                            return DropdownMenuItem(value: m, child: Text(lbl));
+                          })
                           .toList(),
                       onChanged: (v) {
                         if (v != null) setState(() => _defaultLeadMinutes = v);

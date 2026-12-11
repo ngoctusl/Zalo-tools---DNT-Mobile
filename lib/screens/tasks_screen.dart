@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../models/app_settings.dart';
 import '../models/reminder_item.dart';
 import '../models/work_task.dart';
+import '../services/ai_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -82,8 +83,8 @@ class _TasksScreenState extends State<TasksScreen> {
 
   String _leadLabel(int mins) {
     if (mins <= 0) return 'Đúng giờ';
-    if (mins == 60) return 'Trước 1 giờ';
     if (mins == 1440) return 'Trước 1 ngày';
+    if (mins >= 60 && mins % 60 == 0) return 'Trước ${mins ~/ 60} giờ';
     return 'Trước $mins phút';
   }
 
@@ -291,10 +292,15 @@ class _TasksScreenState extends State<TasksScreen> {
       text: existing?.description ?? fromTask?.description ?? '',
     );
     final spokenCtrl = TextEditingController(
-      text: existing?.spokenMessage ?? '',
+      text: existing?.spokenMessage ??
+          (fromTask != null ? AiService.buildSpokenReminderForTask(fromTask) : ''),
     );
-    var scheduledAt =
-        existing?.scheduledAt ?? DateTime.now().add(const Duration(hours: 1));
+    final parsedTaskDt = fromTask != null
+        ? AiService.tryParseFlexibleDateTime(fromTask.deadline)
+        : null;
+    var scheduledAt = existing?.scheduledAt ??
+        parsedTaskDt ??
+        DateTime.now().add(const Duration(hours: 1));
     var leadMinutes = existing?.leadMinutes ?? s.defaultLeadMinutes;
     var alertMode = existing?.alertMode ?? s.defaultReminderMode;
     var repeat = existing?.repeat ?? ReminderRepeat.once;
@@ -304,7 +310,7 @@ class _TasksScreenState extends State<TasksScreen> {
     final sourceTarget =
         existing?.sourceTarget ?? fromTask?.sourceTarget ?? 'Thủ công';
 
-    const leadPresets = [0, 5, 10, 15, 30, 60, 1440];
+    const leadPresets = [0, 5, 10, 15, 30, 45, 60, 120, 180, 720, 1440];
 
     final saved = await showDialog<bool>(
       context: context,
@@ -397,7 +403,7 @@ class _TasksScreenState extends State<TasksScreen> {
                   initialValue:
                       leadPresets.contains(leadMinutes) ? leadMinutes : 15,
                   decoration: const InputDecoration(
-                    labelText: 'Thời điểm nhắc trước',
+                    labelText: 'Báo trước bao lâu',
                     isDense: true,
                   ),
                   items: leadPresets
@@ -941,9 +947,16 @@ class _TasksScreenState extends State<TasksScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    c.lastSmartVoiceSummary.isNotEmpty
-                        ? c.lastSmartVoiceSummary
-                        : c.dailySummary,
+                    (() {
+                      final raw = c.lastSmartVoiceSummary.isNotEmpty
+                          ? c.lastSmartVoiceSummary
+                          : c.dailySummary;
+                      if (c.tasks.isNotEmpty &&
+                          raw.contains('chưa có đầu việc nào')) {
+                        return 'Đang có ${c.tasks.length} đầu việc ($urgentCount gấp, $pendingCount chưa xong). Bấm "Tóm tắt AI" ở góc trên để tổng hợp chi tiết.';
+                      }
+                      return raw;
+                    })(),
                     style: const TextStyle(
                       fontSize: 12.5,
                       height: 1.45,

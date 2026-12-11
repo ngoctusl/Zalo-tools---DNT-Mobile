@@ -16,6 +16,7 @@ class AiBatchAnalysisResult {
   final List<ReminderItem> reminders;
   final String? suggestedReply;
   final String usedApiName;
+  final bool isRelevantToUser;
 
   const AiBatchAnalysisResult({
     required this.summary,
@@ -24,6 +25,7 @@ class AiBatchAnalysisResult {
     this.reminders = const [],
     this.suggestedReply,
     this.usedApiName = '',
+    this.isRelevantToUser = true,
   });
 }
 
@@ -34,6 +36,7 @@ class AiFileAnalysisResult {
   final List<String> extractedTasks;
   final List<ReminderItem> reminders;
   final String usedApiName;
+  final bool isRelevantToUser;
 
   const AiFileAnalysisResult({
     required this.summary,
@@ -42,10 +45,106 @@ class AiFileAnalysisResult {
     required this.extractedTasks,
     this.reminders = const [],
     this.usedApiName = '',
+    this.isRelevantToUser = true,
   });
 }
 
 class AiService {
+  /// Chuyển đổi linh hoạt chuỗi ngày giờ ISO hoặc định dạng Việt Nam
+  /// (VD: "2026-12-12T14:00:00", "14:00 12/12/2026", "12/12/2026 14h30", "12/12/2026")
+  static DateTime? tryParseFlexibleDateTime(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+
+    final iso = DateTime.tryParse(s);
+    if (iso != null) return iso;
+
+    final now = DateTime.now();
+
+    // 1. Giờ trước, ngày sau: "14:00 12/12/2026", "14h30 ngày 12/12", "8h 15-12-2026"
+    final mTimeDate = RegExp(
+      r'(\d{1,2})\s*[:hH]\s*(\d{2})?[^\d]{1,12}(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?',
+    ).firstMatch(s);
+    if (mTimeDate != null) {
+      final hour = int.tryParse(mTimeDate.group(1) ?? '');
+      final min = int.tryParse(mTimeDate.group(2) ?? '0') ?? 0;
+      final day = int.tryParse(mTimeDate.group(3) ?? '');
+      final month = int.tryParse(mTimeDate.group(4) ?? '');
+      var year = int.tryParse(mTimeDate.group(5) ?? '') ?? now.year;
+      if (year < 100) year += 2000;
+      if (hour != null &&
+          day != null &&
+          month != null &&
+          hour >= 0 &&
+          hour <= 23 &&
+          min >= 0 &&
+          min <= 59 &&
+          month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31) {
+        return DateTime(year, month, day, hour, min);
+      }
+    }
+
+    // 2. Ngày trước, giờ sau: "12/12/2026 14:00", "12/12/2026 lúc 14h30"
+    final mDateTime = RegExp(
+      r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?[^\d]{1,12}(\d{1,2})\s*[:hH]\s*(\d{2})?',
+    ).firstMatch(s);
+    if (mDateTime != null) {
+      final day = int.tryParse(mDateTime.group(1) ?? '');
+      final month = int.tryParse(mDateTime.group(2) ?? '');
+      var year = int.tryParse(mDateTime.group(3) ?? '') ?? now.year;
+      if (year < 100) year += 2000;
+      final hour = int.tryParse(mDateTime.group(4) ?? '');
+      final min = int.tryParse(mDateTime.group(5) ?? '0') ?? 0;
+      if (hour != null &&
+          day != null &&
+          month != null &&
+          hour >= 0 &&
+          hour <= 23 &&
+          min >= 0 &&
+          min <= 59 &&
+          month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31) {
+        return DateTime(year, month, day, hour, min);
+      }
+    }
+
+    // 3. Chỉ có ngày dd/MM/yyyy hoặc dd/MM -> mặc định 07:30 sáng
+    final mDateOnly = RegExp(
+      r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?',
+    ).firstMatch(s);
+    if (mDateOnly != null) {
+      final day = int.tryParse(mDateOnly.group(1) ?? '');
+      final month = int.tryParse(mDateOnly.group(2) ?? '');
+      var year = int.tryParse(mDateOnly.group(3) ?? '') ?? now.year;
+      if (year < 100) year += 2000;
+      if (day != null &&
+          month != null &&
+          month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31) {
+        return DateTime(year, month, day, 7, 30);
+      }
+    }
+
+    return null;
+  }
+
+  static String buildSpokenReminderForTask(WorkTask t) {
+    final buf = StringBuffer('Nhắc lịch: ${t.title}');
+    if (t.location.trim().isNotEmpty) {
+      buf.write(', tại ${t.location.trim()}');
+    }
+    if (t.requiredDocs.trim().isNotEmpty) {
+      buf.write(', cần chuẩn bị ${t.requiredDocs.trim()}');
+    }
+    return buf.toString();
+  }
   String _currentTimeContext() {
     final now = DateTime.now();
     const weekdays = [
@@ -78,6 +177,38 @@ class AiService {
     }
   }
 
+  String _buildPersonalContextSection(
+    AppSettings settings,
+    String targetName,
+    String myRoleNote,
+  ) {
+    final profileText = settings.formattedUserProfile;
+    final cleanRole = myRoleNote.trim();
+    if (profileText.isEmpty && cleanRole.isEmpty) return '';
+
+    final buf = StringBuffer();
+    buf.writeln('\nHồ sơ cá nhân của người dùng (Tôi):');
+    if (profileText.isNotEmpty) {
+      buf.writeln(profileText);
+    }
+    if (cleanRole.isNotEmpty) {
+      buf.writeln('- Vai trò riêng trong nhóm/hội thoại "$targetName": $cleanRole');
+    }
+    buf.writeln('Quy tắc xử lý theo Hồ sơ cá nhân:');
+    buf.writeln(
+        '- Khi soạn "suggestedReply", BẮT BUỘC dùng đúng cách xưng hô, giọng điệu, cấp bậc và góc nhìn phù hợp với hồ sơ/vai trò này.');
+    if (settings.strictPersonalFilter) {
+      buf.writeln(
+          '- Đánh giá "isRelevantToUser": đặt true CHỈ KHI nội dung liên quan trực tiếp đến người dùng (nhắc tên/biệt danh, trùng chức vụ/lớp/môn/tổ/ban kiêm nhiệm/thông tin khác ở trên) HOẶC là thông báo chung áp dụng cho toàn thể/cả nhóm (@All, mọi người, tất cả thành viên).');
+      buf.writeln(
+          '- Nếu nội dung CHỈ giao việc, nhắc lịch hoặc gọi đích danh người khác, lớp khác, tổ/ban khác không khớp với hồ sơ của Tôi: BẮT BUỘC đặt "isRelevantToUser": false, để "tasks": [], "extractedTasks": [], "reminders": [] và "voiceSummary": "" để không tạo báo thức hay đọc giọng nói làm phiền.');
+    } else {
+      buf.writeln(
+          '- Ưu tiên trích xuất các công việc, lịch hẹn và tóm tắt liên quan đến hồ sơ/vai trò trên hoặc áp dụng chung cho cả nhóm.');
+    }
+    return buf.toString();
+  }
+
   Future<AiBatchAnalysisResult> analyzeMessages({
     required AppSettings settings,
     required String targetName,
@@ -101,15 +232,8 @@ class AiService {
         .join('\n');
 
     final nowCtx = _currentTimeContext();
-    final cleanRole = myRoleNote.trim();
-    final roleSection = cleanRole.isNotEmpty
-        ? '''
-Vai trò cá nhân của người dùng (Tôi) trong nhóm/hội thoại "$targetName": $cleanRole.
-Quy tắc theo vai trò cá nhân:
-- Khi soạn "suggestedReply", BẮT BUỘC dùng đúng cách xưng hô, giọng điệu, cấp bậc và góc nhìn phù hợp với vai trò này.
-- Ưu tiên trích xuất các công việc, lịch hẹn và tóm tắt liên quan đến vai trò trên hoặc áp dụng chung cho cả nhóm.
-'''
-        : '';
+    final roleSection =
+        _buildPersonalContextSection(settings, targetName, myRoleNote);
     final contextBuf = StringBuffer();
     if (contextMessages.isNotEmpty) {
       const maxHistoryChars = 24000;
@@ -148,6 +272,7 @@ $transcript
 
 Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng cấu trúc sau:
 {
+  "isRelevantToUser": true,
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
   "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ nhóm $targetName và nhấn mạnh nếu có việc gấp",
   "tasks": [
@@ -166,7 +291,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     {
       "title": "Tên lịch hẹn / cuộc họp / hạn nộp cần đặt báo thức",
       "description": "Chi tiết ngắn gọn",
-      "scheduledAt": "YYYY-MM-DDTHH:mm:00 (quy đổi chính xác theo thời gian hiện tại; chỉ tạo mục này khi có mốc thời gian cụ thể hoặc suy ra được rõ ràng)",
+      "scheduledAt": "YYYY-MM-DDTHH:mm:00 (BẮT BUỘC tạo lịch hẹn trong mảng reminders cho MỌI cuộc họp, lịch tập trung, sinh hoạt chuyên môn hoặc hạn nộp có ngày giờ cụ thể hoặc suy ra được; nếu chỉ có ngày thì mặc định 07:30)",
       "isUrgent": true,
       "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt để đọc thành tiếng khi đến giờ"
     }
@@ -218,13 +343,71 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         ? null
         : replyRaw.toString().trim();
 
+    final isRelevant = decoded['isRelevantToUser'] is bool
+        ? decoded['isRelevantToUser'] as bool
+        : true;
+    final suppressNonPersonal =
+        settings.strictPersonalFilter && settings.hasUserProfile && !isRelevant;
+    final filteredTasks = suppressNonPersonal ? <WorkTask>[] : tasks;
+
+    // Tự động tạo lịch hẹn & báo thức cho mọi cuộc họp / công việc có mốc ngày giờ sắp tới nếu AI bỏ sót
+    final combinedReminders = List<ReminderItem>.from(reminders);
+    final nowTs = DateTime.now();
+    for (final t in filteredTasks) {
+      if (t.deadline.trim().isEmpty) continue;
+      final parsedDt = tryParseFlexibleDateTime(t.deadline);
+      if (parsedDt == null) continue;
+      if (parsedDt.isBefore(nowTs.subtract(const Duration(minutes: 10)))) {
+        continue;
+      }
+      final alreadyExists = combinedReminders.any((r) =>
+          r.title.toLowerCase() == t.title.toLowerCase() ||
+          r.scheduledAt.difference(parsedDt).abs().inMinutes <= 10);
+      if (alreadyExists) continue;
+
+      final remId =
+          'rem_task_${DateTime.now().microsecondsSinceEpoch}_${t.title.hashCode.abs()}';
+      final notifId = (remId.hashCode.abs() % 200000) * 4 + 20000;
+      combinedReminders.add(
+        ReminderItem(
+          id: remId,
+          notificationId: notifId,
+          title: t.title,
+          description: [
+            if (t.location.trim().isNotEmpty) 'Địa điểm: ${t.location.trim()}',
+            if (t.requiredDocs.trim().isNotEmpty)
+              'Chuẩn bị: ${t.requiredDocs.trim()}',
+            if (t.description.trim().isNotEmpty) t.description.trim(),
+          ].join(' • '),
+          sourceTarget: targetName,
+          sender: messages.isNotEmpty ? messages.last.sender : targetName,
+          scheduledAt: parsedDt,
+          leadMinutes: settings.defaultLeadMinutes,
+          alertMode: settings.defaultReminderMode,
+          repeat: ReminderRepeat.once,
+          spokenMessage: buildSpokenReminderForTask(t),
+          isUrgent:
+              t.priority == TaskPriority.high || t.category == TaskCategory.meeting,
+          enabled: settings.autoScheduleReminders,
+          isAutoExtracted: true,
+          createdAt: nowTs,
+        ),
+      );
+    }
+
+    final filteredReminders =
+        suppressNonPersonal ? <ReminderItem>[] : combinedReminders;
+
     return AiBatchAnalysisResult(
       summary: summary,
-      voiceSummary: voiceSummary.isNotEmpty ? voiceSummary : summary,
-      tasks: tasks,
-      reminders: reminders,
+      voiceSummary: suppressNonPersonal
+          ? ''
+          : (voiceSummary.isNotEmpty ? voiceSummary : summary),
+      tasks: filteredTasks,
+      reminders: filteredReminders,
       suggestedReply: suggestedReply,
       usedApiName: callResult.apiName,
+      isRelevantToUser: isRelevant,
     );
   }
 
@@ -240,22 +423,21 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     }
 
     final nowCtx = _currentTimeContext();
-    final cleanRole = myRoleNote.trim();
-    final roleHint = cleanRole.isNotEmpty
-        ? '\nVai trò cá nhân của người dùng trong nhóm này: $cleanRole (hãy nhấn mạnh các yêu cầu, lịch trình liên quan đến vai trò này).'
-        : '';
+    final roleHint =
+        _buildPersonalContextSection(settings, targetName, myRoleNote);
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
 Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/hội thoại Zalo "$targetName".$roleHint
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
+  "isRelevantToUser": true,
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu)",
   "voiceSummary": "Tóm tắt ngắn gọn tự nhiên bằng tiếng Việt (1-3 câu, không markdown hay emoji) để đọc thành tiếng cho người dùng nghe điểm quan trọng nhất của file này",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
   "reminders": [
     {
-      "title": "Lịch họp / hạn nộp trong tài liệu (nếu có mốc ngày giờ cụ thể)",
+      "title": "BẮT BUỘC trích xuất mọi lịch họp / lịch tập trung / hạn nộp có ngày giờ trong tài liệu",
       "description": "Chi tiết ngắn gọn",
       "scheduledAt": "YYYY-MM-DDTHH:mm:00",
       "isUrgent": true,
@@ -281,17 +463,28 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
     final summary = decoded['summary']?.toString() ?? callResult.text;
     final voiceSummary = (decoded['voiceSummary']?.toString() ?? '').trim();
 
+    final isRelevant = decoded['isRelevantToUser'] is bool
+        ? decoded['isRelevantToUser'] as bool
+        : true;
+    final rawExtractedTasks =
+        (decoded['extractedTasks'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList();
+    final suppressNonPersonal =
+        settings.strictPersonalFilter && settings.hasUserProfile && !isRelevant;
+
     return AiFileAnalysisResult(
       summary: summary,
-      voiceSummary: voiceSummary.isNotEmpty ? voiceSummary : summary,
+      voiceSummary: suppressNonPersonal
+          ? ''
+          : (voiceSummary.isNotEmpty ? voiceSummary : summary),
       keyPoints: (decoded['keyPoints'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
-      extractedTasks: (decoded['extractedTasks'] as List<dynamic>? ?? [])
-          .map((e) => e.toString())
-          .toList(),
-      reminders: reminders,
+      extractedTasks: suppressNonPersonal ? const [] : rawExtractedTasks,
+      reminders: suppressNonPersonal ? const [] : reminders,
       usedApiName: callResult.apiName,
+      isRelevantToUser: isRelevant,
     );
   }
 
@@ -339,7 +532,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       final title = (raw['title'] ?? '').toString().trim();
       final dtStr = (raw['scheduledAt'] ?? '').toString().trim();
       if (title.isEmpty || dtStr.isEmpty) continue;
-      final parsed = DateTime.tryParse(dtStr);
+      final parsed = tryParseFlexibleDateTime(dtStr);
       if (parsed == null) continue;
       if (parsed.isBefore(now.subtract(const Duration(minutes: 10)))) continue;
 

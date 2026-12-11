@@ -245,6 +245,11 @@ class AppSettings {
   final int urgentRepeatIntervalMinutes;
   final bool keepPhoneZaloNotifications;
   final bool autoOpenUnreadMonitored;
+  final String userFullName;
+  final String userAliases;
+  final String userRoles;
+  final String userOtherInfo;
+  final bool strictPersonalFilter;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -269,6 +274,11 @@ class AppSettings {
     this.urgentRepeatIntervalMinutes = 2,
     this.keepPhoneZaloNotifications = true,
     this.autoOpenUnreadMonitored = true,
+    this.userFullName = '',
+    this.userAliases = '',
+    this.userRoles = '',
+    this.userOtherInfo = '',
+    this.strictPersonalFilter = true,
   });
 
   AiApiProfile? get activeProfile {
@@ -295,6 +305,29 @@ class AppSettings {
 
   bool get hasConfiguredApi => orderedActiveProfiles.isNotEmpty;
 
+  bool get hasUserProfile =>
+      userFullName.trim().isNotEmpty ||
+      userAliases.trim().isNotEmpty ||
+      userRoles.trim().isNotEmpty ||
+      userOtherInfo.trim().isNotEmpty;
+
+  String get formattedUserProfile {
+    final lines = <String>[];
+    if (userFullName.trim().isNotEmpty) {
+      lines.add('- Họ và tên: ${userFullName.trim()}');
+    }
+    if (userAliases.trim().isNotEmpty) {
+      lines.add('- Tên gọi / biệt danh / @tag trong nhóm: ${userAliases.trim()}');
+    }
+    if (userRoles.trim().isNotEmpty) {
+      lines.add('- Chức vụ, lớp phụ trách, môn dạy, tổ chuyên môn: ${userRoles.trim()}');
+    }
+    if (userOtherInfo.trim().isNotEmpty) {
+      lines.add('- Thông tin khác (kiêm nhiệm, ban/nhóm, ghi chú riêng): ${userOtherInfo.trim()}');
+    }
+    return lines.join('\n');
+  }
+
   AppSettings copyWith({
     List<AiApiProfile>? apiProfiles,
     String? activeApiId,
@@ -314,6 +347,11 @@ class AppSettings {
     int? urgentRepeatIntervalMinutes,
     bool? keepPhoneZaloNotifications,
     bool? autoOpenUnreadMonitored,
+    String? userFullName,
+    String? userAliases,
+    String? userRoles,
+    String? userOtherInfo,
+    bool? strictPersonalFilter,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -342,6 +380,11 @@ class AppSettings {
           keepPhoneZaloNotifications ?? this.keepPhoneZaloNotifications,
       autoOpenUnreadMonitored:
           autoOpenUnreadMonitored ?? this.autoOpenUnreadMonitored,
+      userFullName: userFullName ?? this.userFullName,
+      userAliases: userAliases ?? this.userAliases,
+      userRoles: userRoles ?? this.userRoles,
+      userOtherInfo: userOtherInfo ?? this.userOtherInfo,
+      strictPersonalFilter: strictPersonalFilter ?? this.strictPersonalFilter,
     );
   }
 
@@ -364,6 +407,11 @@ class AppSettings {
         'urgentRepeatIntervalMinutes': urgentRepeatIntervalMinutes,
         'keepPhoneZaloNotifications': keepPhoneZaloNotifications,
         'autoOpenUnreadMonitored': autoOpenUnreadMonitored,
+        'userFullName': userFullName,
+        'userAliases': userAliases,
+        'userRoles': userRoles,
+        'userOtherInfo': userOtherInfo,
+        'strictPersonalFilter': strictPersonalFilter,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -429,6 +477,15 @@ class AppSettings {
       urgentRepeatIntervalMinutes:
           ((json['urgentRepeatIntervalMinutes'] as num?)?.toInt() ?? 2)
               .clamp(1, 30),
+      keepPhoneZaloNotifications:
+          json['keepPhoneZaloNotifications'] as bool? ?? true,
+      autoOpenUnreadMonitored:
+          json['autoOpenUnreadMonitored'] as bool? ?? true,
+      userFullName: json['userFullName'] as String? ?? '',
+      userAliases: json['userAliases'] as String? ?? '',
+      userRoles: json['userRoles'] as String? ?? '',
+      userOtherInfo: json['userOtherInfo'] as String? ?? '',
+      strictPersonalFilter: json['strictPersonalFilter'] as bool? ?? true,
     );
   }
 }
