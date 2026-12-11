@@ -318,7 +318,7 @@ class MainActivity : FlutterActivity() {{
                     startActivityForResult(intent, reqPickFile)
                 }} else if (call.method == "saveFileToCache") {{
                     try {{
-                        val rawName = (call.argument<String>("fileName") ?: "file.bin").replace(Regex("[^a-zA-Z0-9._\-\u00C0-\u1EF9 ]"), "_")
+                        val rawName = (call.argument<String>("fileName") ?: "file.bin").replace(Regex("[^a-zA-Z0-9._ \u00C0-\u1EF9-]"), "_")
                         val bytes = call.argument<ByteArray>("bytes")
                         if (bytes == null || bytes.isEmpty()) {{
                             result.success("")
