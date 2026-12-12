@@ -270,10 +270,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                 decoration: const InputDecoration(
                   labelText: 'Ghi chú vai trò, xưng hô & kiểu nói chuyện',
                   hintText:
-                      '- Vai trò nhóm/hội thoại: ...
-- Vai trò của tôi: ...
-- Cách xưng hô: ...
-- Kiểu nói chuyện: ...',
+                      '- Vai trò nhóm/hội thoại: ...\n- Vai trò của tôi: ...\n- Cách xưng hô: ...\n- Kiểu nói chuyện: ...',
                 ),
               ),
             ],

@@ -2421,15 +2421,10 @@ class AppController extends ChangeNotifier {
         : [
             'Tóm tắt: ${analysis.summary}',
             if (analysis.keyPoints.isNotEmpty)
-              'Ý chính:
-${analysis.keyPoints.map((e) => '- $e').join('
-')}',
+              'Ý chính:\n${analysis.keyPoints.map((e) => '- $e').join('\n')}',
             if (analysis.extractedTasks.isNotEmpty)
-              'Đầu việc:
-${analysis.extractedTasks.map((e) => '- $e').join('
-')}',
-          ].join('
-');
+              'Đầu việc:\n${analysis.extractedTasks.map((e) => '- $e').join('\n')}',
+          ].join('\n');
     if (content.trim().isEmpty) {
       return 'Tài liệu "${analysis.fileName}" chưa có nội dung văn bản để lưu.';
     }

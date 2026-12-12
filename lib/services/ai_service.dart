@@ -992,8 +992,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           if (sb != sa) return sb.compareTo(sa);
           return b.analyzedAt.compareTo(a.analyzedAt);
         });
-      contextBuf.writeln('
---- TÀI LIỆU / CÔNG VĂN ZALO ĐÃ PHÂN TÍCH ---');
+      contextBuf.writeln('\n--- TÀI LIỆU / CÔNG VĂN ZALO ĐÃ PHÂN TÍCH ---');
       var fBudget = 5500;
       for (final f in rankedFiles.take(8)) {
         if (fBudget < 200) break;
@@ -1030,8 +1029,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           .toList();
       final pickedTasks = [...activeTasks.take(20), ...closedMatched];
       if (pickedTasks.isNotEmpty) {
-        contextBuf.writeln('
---- CÔNG VIỆC HIỆN CÓ ---');
+        contextBuf.writeln('\n--- CÔNG VIỆC HIỆN CÓ ---');
         for (final t in pickedTasks) {
           contextBuf.writeln(
               '- [${t.status.label} | ${t.priority.name}] ${t.title} (Nhóm: ${t.sourceTarget}'
@@ -1052,8 +1050,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
           .where((r) => r.status == ReminderStatus.active)
           .toList();
       if (activeRems.isNotEmpty) {
-        contextBuf.writeln('
---- LỊCH HẸN & BÁO THỨC ĐANG CHỜ ---');
+        contextBuf.writeln('\n--- LỊCH HẸN & BÁO THỨC ĐANG CHỜ ---');
         for (final r in activeRems.take(15)) {
           contextBuf.writeln(
               '- ${DateFormat('HH:mm dd/MM/yyyy').format(r.scheduledAt)}: ${r.title}'
@@ -1081,8 +1078,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
         if (seenIds.add(m.id)) combined.add(m);
       }
       if (combined.isNotEmpty) {
-        contextBuf.writeln('
---- TIN NHẮN ZALO GẦN ĐÂY / LIÊN QUAN ---');
+        contextBuf.writeln('\n--- TIN NHẮN ZALO GẦN ĐÂY / LIÊN QUAN ---');
         var mBudget = 5000;
         for (final m in combined) {
           final line =
@@ -1099,8 +1095,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     if (cleanScope.isNotEmpty) {
       final targetMatch = targets.where((t) => t.name.trim().toLowerCase() == scopeLower).toList();
       if (targetMatch.isNotEmpty && targetMatch.first.aiPersonaNotes.trim().isNotEmpty) {
-        contextBuf.writeln('
---- GHI CHÚ VAI TRÒ & PHONG CÁCH NHÓM "$cleanScope" ---');
+        contextBuf.writeln('\n--- GHI CHÚ VAI TRÒ & PHONG CÁCH NHÓM "$cleanScope" ---');
         contextBuf.writeln(targetMatch.first.aiPersonaNotes.trim());
       }
     }
@@ -1109,8 +1104,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     final recentHistory = history.length > 6 ? history.sublist(history.length - 6) : history;
     final histBuf = StringBuffer();
     if (recentHistory.isNotEmpty) {
-      histBuf.writeln('
---- LỊCH SỬ HỎI ĐÁP TRƯỚC ĐÓ ---');
+      histBuf.writeln('\n--- LỊCH SỬ HỎI ĐÁP TRƯỚC ĐÓ ---');
       for (final h in recentHistory) {
         if (h.isError) continue;
         histBuf.writeln('${h.isUser ? "Người dùng" : "Trợ lý AI"}: ${h.text}');
@@ -1118,15 +1112,12 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
     }
 
     final userProfile = settings.formattedUserProfile.isNotEmpty
-        ? '
-Hồ sơ người dùng (Tôi):
-${settings.formattedUserProfile}
-'
+        ? '\nHồ sơ người dùng (Tôi):\n${settings.formattedUserProfile}\n'
         : '';
 
     final prompt = '''
 Thời gian hiện tại: ${_currentTimeContext()}
-Phạm vi tra cứu: ${cleanScope.isEmpty ? "Toàn bộ dữ liệu (Bộ não chung, Bộ não các nhóm, Tài liệu, Việc & Hẹn, Tin nhắn)" : "Nhóm/Hội thoại "$cleanScope" và Bộ não chung"}
+Phạm vi tra cứu: ${cleanScope.isEmpty ? "Toàn bộ dữ liệu (Bộ não chung, Bộ não các nhóm, Tài liệu, Việc & Hẹn, Tin nhắn)" : "Nhóm/Hội thoại '$cleanScope' và Bộ não chung"}
 $userProfile
 DỮ LIỆU ĐÃ TRA CỨU TỪ ỨNG DỤNG:
 ${contextBuf.isEmpty ? "(Hiện chưa có tài liệu, công việc hay tin nhắn nào được lưu trong phạm vi này.)" : contextBuf.toString()}
