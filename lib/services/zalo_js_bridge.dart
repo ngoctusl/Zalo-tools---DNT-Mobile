@@ -269,7 +269,7 @@ class ZaloJsBridge {
   window.__zaloWatchScanConversations = function() {
     try {
       tryAutoClickActivateDialog();
-      var items = document.querySelectorAll('.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"]');
+      var items = document.querySelectorAll('.conv-item, [class*="conv-item"], [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"], .msg-item');
       var results = [];
       var seen = {};
       items.forEach(function(el) {
@@ -1064,9 +1064,11 @@ class ZaloJsBridge {
         }
         if (sawConv) {
           clearTimeout(convDebounceTimer);
+          var waitMs = window.__zaloWatchFoundConvs ? 1200 : 350;
           convDebounceTimer = setTimeout(function() {
-            window.__zaloWatchScanConversations();
-          }, 1800);
+            var count = window.__zaloWatchScanConversations();
+            if (count > 0) window.__zaloWatchFoundConvs = true;
+          }, waitMs);
         }
       });
       obs.observe(document.body, { childList: true, subtree: true, characterData: true });

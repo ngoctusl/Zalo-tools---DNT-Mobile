@@ -150,6 +150,21 @@ class PhoneZaloListenerService {
     }
   }
 
+  Future<List<Map<String, dynamic>>> getActiveConversations() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('getActiveZaloConversations');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+          .toList();
+    } catch (e) {
+      debugPrint('PhoneZaloListenerService.getActiveConversations warning: $e');
+      return const [];
+    }
+  }
+
   Future<bool> setKeepAliveService(bool enabled) async {
     try {
       final ok = await _channel.invokeMethod<bool>('setKeepAliveService', {

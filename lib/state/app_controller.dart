@@ -120,6 +120,9 @@ class AppController extends ChangeNotifier {
     );
     await PhoneZaloListenerService.instance
         .setKeepAliveService(settings.phoneNotifListenerEnabled);
+    if (settings.phoneNotifListenerEnabled) {
+      unawaited(syncTargetsFromPhoneNotifications());
+    }
 
     isInitialized = true;
     _restartTimer();
@@ -350,7 +353,70 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<int> syncTargetsFromPhoneNotifications() async {
+    final active = await PhoneZaloListenerService.instance.getActiveConversations();
+    if (active.isEmpty) return 0;
+    var added = 0;
+    final updated = List<MonitoredTarget>.from(targets);
+    for (final item in active) {
+      final name = (item['name'] ?? '').toString().trim();
+      if (name.isEmpty) continue;
+      final preview = (item['preview'] ?? '').toString().trim();
+      final isGroup = item['isGroup'] == true;
+      final norm = _normalizeTargetTitle(name);
+      final idx = updated.indexWhere((t) => _normalizeTargetTitle(t.name) == norm);
+      if (idx < 0) {
+        updated.add(
+          MonitoredTarget(
+            id: name,
+            name: name,
+            isGroup: isGroup,
+            isMonitored: false,
+            lastMessagePreview: preview,
+            unreadCount: 1,
+          ),
+        );
+        added++;
+      } else if (preview.isNotEmpty && updated[idx].lastMessagePreview != preview) {
+        updated[idx] = updated[idx].copyWith(lastMessagePreview: preview);
+      }
+    }
+    if (added > 0 || updated.length != targets.length) {
+      targets = updated
+        ..sort((a, b) {
+          if (a.isMonitored != b.isMonitored) return a.isMonitored ? -1 : 1;
+          return b.unreadCount.compareTo(a.unreadCount);
+        });
+      await _storage.saveTargets(targets);
+      statusLog = 'Đã nhận nhanh $added hội thoại từ thông báo Zalo máy.';
+      notifyListeners();
+    }
+    return added;
+  }
+
+  Future<void> syncTargetsNow({bool openWebIfPaused = false}) async {
+    await syncTargetsFromPhoneNotifications();
+    if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
+      await triggerScanNow();
+      return;
+    }
+    if (openWebIfPaused) {
+      currentTabIndex = 0;
+      statusLog = 'Đang mở Zalo Web để tải nhanh toàn bộ danh sách hội thoại...';
+      notifyListeners();
+      await setPauseZaloWebForPhoneNotif(false);
+    }
+  }
+
   Future<void> onWebViewPageReady() async {
+    // Quét nhanh liên tiếp trong vài giây đầu ngay khi Zalo Web vừa tải xong danh sách hội thoại
+    for (final delayMs in [600, 1800, 3500, 6000, 9500]) {
+      Future.delayed(Duration(milliseconds: delayMs), () {
+        if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
+          unawaited(triggerScanNow(silent: true));
+        }
+      });
+    }
     if (_pendingJumpTarget.isEmpty) return;
     final target = _pendingJumpTarget;
     Future.delayed(const Duration(milliseconds: 1400), () async {
@@ -828,8 +894,41 @@ class AppController extends ChangeNotifier {
   Future<void> _handlePhoneZaloNotification(PhoneZaloNotifEvent ev) async {
     if (!settings.phoneNotifListenerEnabled) return;
 
-    final target = _matchMonitoredTargetByTitle(ev.title);
-    if (target == null) return;
+    var target = _matchMonitoredTargetByTitle(ev.title);
+    if (target == null) {
+      // Tự động thêm người/nhóm mới từ thông báo Zalo máy vào danh sách để chọn theo dõi ngay
+      final cleanTitle = ev.title.trim();
+      if (cleanTitle.isNotEmpty) {
+        final normTitle = _normalizeTargetTitle(cleanTitle);
+        final existsIdx = targets.indexWhere(
+          (t) => _normalizeTargetTitle(t.name) == normTitle,
+        );
+        if (existsIdx < 0) {
+          targets = [
+            ...targets,
+            MonitoredTarget(
+              id: cleanTitle,
+              name: cleanTitle,
+              isGroup: ev.sender.isNotEmpty &&
+                  _normalizeTargetTitle(ev.sender) != normTitle,
+              isMonitored: false,
+              lastMessagePreview: ev.text.trim(),
+              unreadCount: 1,
+            ),
+          ];
+          await _storage.saveTargets(targets);
+          notifyListeners();
+        } else {
+          targets[existsIdx] = targets[existsIdx].copyWith(
+            lastMessagePreview: ev.text.trim(),
+            unreadCount: targets[existsIdx].unreadCount + 1,
+          );
+          await _storage.saveTargets(targets);
+          notifyListeners();
+        }
+      }
+      return;
+    }
 
     final targetKey = target.name.toLowerCase();
     final now = DateTime.now();

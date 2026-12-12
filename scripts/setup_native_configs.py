@@ -622,6 +622,9 @@ class MainActivity : FlutterActivity() {{
                     }}
                     result.success(list)
                 }}
+                "getActiveZaloConversations" -> {{
+                    result.success(ZaloNotificationListenerService.getActiveZaloConversations())
+                }}
                 else -> result.notImplemented()
             }}
         }}
@@ -688,6 +691,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     )
 
     companion object {{
+        @Volatile
+        private var activeInstance: ZaloNotificationListenerService? = null
         private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
         private val replyByKey = ConcurrentHashMap<String, CachedReply>()
         private val replyByTitle = ConcurrentHashMap<String, CachedReply>()
@@ -748,6 +753,51 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 false
             }}
         }}
+
+        fun getActiveZaloConversations(): List<Map<String, Any>> {{
+            val svc = activeInstance ?: return emptyList()
+            val out = mutableListOf<Map<String, Any>>()
+            val seen = HashSet<String>()
+            try {{
+                val active = svc.activeNotifications ?: return emptyList()
+                for (sbn in active) {{
+                    if (!zaloPackages.contains(sbn.packageName)) continue
+                    val notif = sbn.notification ?: continue
+                    if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+                    if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) continue
+                    val extras = notif.extras ?: continue
+                    val rawTitle = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+                        ?: extras.getCharSequence(Notification.EXTRA_TITLE)
+                        ?: "").toString().trim()
+                    val title = stripCountSuffix(rawTitle)
+                    if (title.isEmpty()) continue
+                    val key = normalizeTitle(title)
+                    if (!seen.add(key)) continue
+                    val preview = (extras.getCharSequence(Notification.EXTRA_TEXT)
+                        ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                        ?: "").toString().trim()
+                    val isGroup = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) != null
+                    out.add(
+                        mapOf(
+                            "name" to title,
+                            "preview" to preview,
+                            "isGroup" to isGroup
+                        )
+                    )
+                }}
+            }} catch (_: Exception) {{}}
+            return out
+        }}
+    }}
+
+    override fun onListenerConnected() {{
+        super.onListenerConnected()
+        activeInstance = this
+    }}
+
+    override fun onListenerDisconnected() {{
+        super.onListenerDisconnected()
+        if (activeInstance === this) activeInstance = null
     }}
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {{

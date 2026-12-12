@@ -277,9 +277,29 @@ class _TargetsScreenState extends State<TargetsScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Quét lại danh sách từ Zalo Web',
+            tooltip: 'Đồng bộ nhanh danh sách từ Zalo ĐT & Zalo Web',
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => c.triggerScanNow(),
+            onPressed: () async {
+              final added = await c.syncTargetsFromPhoneNotifications();
+              if (!c.settings.pauseZaloWebForPhoneNotif) {
+                await c.triggerScanNow();
+              } else if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      added > 0
+                          ? 'Đã thêm nhanh $added hội thoại từ thông báo Zalo máy.'
+                          : 'Zalo Web đang ngắt để giữ thông báo ĐT. Bấm "Tải từ Web" nếu muốn lấy toàn bộ danh sách.',
+                    ),
+                    action: SnackBarAction(
+                      label: 'Tải từ Web',
+                      onPressed: () => c.syncTargetsNow(openWebIfPaused: true),
+                    ),
+                    duration: const Duration(seconds: 4),
+                  ),
+                );
+              }
+            },
           ),
           IconButton(
             tooltip: 'Thêm thủ công',
