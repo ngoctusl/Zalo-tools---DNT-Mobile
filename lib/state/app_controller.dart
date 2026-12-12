@@ -67,6 +67,8 @@ class AppController extends ChangeNotifier {
   String _pendingWebReplyText = '';
   String _pendingWebReplyTrigger = '';
   String _pendingWebReplyApi = '';
+  String _pendingJumpTarget = '';
+  List<String> _pendingJumpSnippets = const [];
 
   Future<void> init() async {
     settings = await _storage.loadSettings();
@@ -96,6 +98,14 @@ class AppController extends ChangeNotifier {
       _processedFileKeys.add('${f.sourceTarget}::${f.fileName}');
     }
 
+    _reminderService.onNotificationTap = (targetName, snippet) {
+      unawaited(
+        openTargetInWebView(
+          targetName,
+          highlightSnippets: [if (snippet.trim().isNotEmpty) snippet.trim()],
+        ),
+      );
+    };
     await _reminderService.initialize();
     await _reminderService.rescheduleAll(reminders, settings);
     permissions = await _permissionService.checkPermissions();
@@ -291,16 +301,68 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> openTargetInWebView(String targetName) async {
-    final wc = _webController;
-    if (wc == null) return;
-    await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
-    await wc.evaluateJavascript(
-      source: ZaloJsBridge.buildOpenConversationCall(targetName),
-    );
+  Future<void> openTargetInWebView(
+    String targetName, {
+    List<String> highlightSnippets = const [],
+  }) async {
+    final cleanTarget = targetName.trim();
+    if (cleanTarget.isEmpty) return;
+    final cleanSnippets = highlightSnippets
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    _pendingJumpTarget = cleanTarget;
+    _pendingJumpSnippets = cleanSnippets;
     currentTabIndex = 0;
-    statusLog = 'Đang tìm mở chính xác "$targetName"...';
+
+    if (settings.pauseZaloWebForPhoneNotif) {
+      statusLog = 'Đang mở Zalo Web để chuyển tới "$cleanTarget"...';
+      notifyListeners();
+      await setPauseZaloWebForPhoneNotif(false);
+      return;
+    }
+
+    final wc = _webController;
+    if (wc == null) {
+      statusLog = 'Đang khởi động Zalo Web để mở "$cleanTarget"...';
+      notifyListeners();
+      return;
+    }
+
+    await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+    if (activeChatTitle.toLowerCase() == cleanTarget.toLowerCase() &&
+        cleanSnippets.isNotEmpty) {
+      _pendingJumpTarget = '';
+      _pendingJumpSnippets = const [];
+      statusLog = 'Đang định vị vùng tin nhắn trong "$cleanTarget"...';
+      notifyListeners();
+      await wc.evaluateJavascript(
+        source: ZaloJsBridge.buildHighlightMessageCall(cleanSnippets),
+      );
+      return;
+    }
+
+    await wc.evaluateJavascript(
+      source: ZaloJsBridge.buildOpenConversationCall(cleanTarget),
+    );
+    statusLog = 'Đang chuyển tới "$cleanTarget" và định vị thông báo...';
     notifyListeners();
+  }
+
+  Future<void> onWebViewPageReady() async {
+    if (_pendingJumpTarget.isEmpty) return;
+    final target = _pendingJumpTarget;
+    Future.delayed(const Duration(milliseconds: 1400), () async {
+      final wc = _webController;
+      if (wc == null || _pendingJumpTarget != target) return;
+      try {
+        await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+        await wc.evaluateJavascript(
+          source: ZaloJsBridge.buildOpenConversationCall(target),
+        );
+      } catch (_) {}
+    });
   }
 
   Future<void> handleDirectDownload(DownloadStartRequest req) async {
@@ -462,14 +524,26 @@ class AppController extends ChangeNotifier {
       } else if (type == 'open_result') {
         final ok = data['ok'] == true;
         final name = (data['targetName'] ?? '').toString();
+        final snippetsToHighlight = List<String>.from(_pendingJumpSnippets);
+        _pendingJumpTarget = '';
+        _pendingJumpSnippets = const [];
         statusLog = ok
-            ? 'Đã mở chính xác hội thoại "$name".'
+            ? (snippetsToHighlight.isNotEmpty
+                ? 'Đã mở "$name", đang đánh dấu khu vực thông báo...'
+                : 'Đã mở chính xác hội thoại "$name".')
             : 'Không tìm thấy đúng hội thoại "$name" trên Zalo Web.';
         if (ok) {
-          Future.delayed(const Duration(milliseconds: 850), () {
+          Future.delayed(const Duration(milliseconds: 900), () {
             _webController?.evaluateJavascript(
               source: 'window.__zaloWatchScanActiveChat();',
             );
+            if (snippetsToHighlight.isNotEmpty) {
+              _webController?.evaluateJavascript(
+                source: ZaloJsBridge.buildHighlightMessageCall(
+                  snippetsToHighlight,
+                ),
+              );
+            }
           });
         } else {
           unawaited(logError(
@@ -479,6 +553,11 @@ class AppController extends ChangeNotifier {
           ));
         }
         notifyListeners();
+      } else if (type == 'highlight_result') {
+        if (data['ok'] == true) {
+          statusLog = 'Đã định vị và làm nổi bật khu vực tin nhắn thông báo.';
+          notifyListeners();
+        }
       } else if (type == 'error') {
         final errMsg = '${data['message']}';
         if (errMsg.contains('chưa bấm Gửi được') ||
@@ -647,7 +726,16 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final level = alertLevel ?? _alertLevelForTarget(targetName);
+    final matchedIdx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    final matchedTarget = matchedIdx >= 0 ? targets[matchedIdx] : null;
+    final level = alertLevel ?? matchedTarget?.alertLevel ?? MonitorAlertLevel.phoneNotification;
+    final targetSpeakEnabled =
+        matchedTarget?.speakNotification ?? level.shouldSpeakVoice;
+    final targetVoiceVolume =
+        (matchedTarget?.voiceVolume ?? 0.8).clamp(0.1, 1.0);
+
     final spoken = settings.smartVoiceSummaryEnabled &&
             voiceSummary.trim().isNotEmpty
         ? voiceSummary.trim()
@@ -655,11 +743,11 @@ class AppController extends ChangeNotifier {
 
     lastSmartVoiceSummary = spoken;
 
-    if (!level.shouldNotify) {
+    if (!level.shouldNotify && !targetSpeakEnabled) {
       return;
     }
 
-    final allowVoice = level.shouldSpeakVoice &&
+    final allowVoice = targetSpeakEnabled &&
         (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled);
 
     final urgentTasks =
@@ -668,7 +756,7 @@ class AppController extends ChangeNotifier {
 
     if ((urgentTasks.isNotEmpty || hasUrgentReminder) &&
         settings.urgentRepeatThreeTimes &&
-        level == MonitorAlertLevel.soundAndVoice) {
+        (level == MonitorAlertLevel.soundAndVoice || targetSpeakEnabled)) {
       final urgentTitle = urgentTasks.isNotEmpty
           ? urgentTasks.first.title
           : 'Có việc gấp từ $targetName';
@@ -680,6 +768,7 @@ class AppController extends ChangeNotifier {
         intervalMinutes: settings.urgentRepeatIntervalMinutes,
         speakVoice: allowVoice,
         speechRate: settings.ttsSpeechRate,
+        voiceVolume: targetVoiceVolume,
       );
       return;
     }
@@ -691,6 +780,7 @@ class AppController extends ChangeNotifier {
       sourceTarget: targetName,
       speakNow: allowVoice,
       speechRate: settings.ttsSpeechRate,
+      voiceVolume: targetVoiceVolume,
     );
   }
 
@@ -1604,10 +1694,43 @@ class AppController extends ChangeNotifier {
   Future<void> updateTargetAlertLevel(
       String targetId, MonitorAlertLevel level) async {
     targets = targets
-        .map((t) => t.id == targetId ? t.copyWith(alertLevel: level) : t)
+        .map((t) => t.id == targetId
+            ? t.copyWith(
+                alertLevel: level,
+                speakNotification: level == MonitorAlertLevel.soundAndVoice,
+              )
+            : t)
         .toList();
     await _storage.saveTargets(targets);
     notifyListeners();
+  }
+
+  Future<void> updateTargetVoiceSettings(
+    String targetId, {
+    bool? speakNotification,
+    double? voiceVolume,
+  }) async {
+    targets = targets
+        .map((t) => t.id == targetId
+            ? t.copyWith(
+                speakNotification: speakNotification ?? t.speakNotification,
+                voiceVolume: voiceVolume != null
+                    ? voiceVolume.clamp(0.1, 1.0)
+                    : t.voiceVolume,
+              )
+            : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> testTargetVoiceVolume(String targetName, double volume) async {
+    final pct = (volume.clamp(0.1, 1.0) * 100).round();
+    await _reminderService.speakVietnamese(
+      'Thử đọc thông báo cho $targetName ở mức âm lượng $pct phần trăm.',
+      speechRate: settings.ttsSpeechRate,
+      volume: volume.clamp(0.1, 1.0),
+    );
   }
 
   Future<void> updateTargetRoleNote(String targetId, String roleNote) async {

@@ -828,6 +828,142 @@ class ZaloJsBridge {
   }
 
   // Mở hội thoại khớp CHÍNH XÁC TUYỆT ĐỐI (hỗ trợ cả danh sách đang hiện + tự tìm qua ô Tìm kiếm Zalo Web)
+  function ensureHighlightStyle() {
+    if (document.getElementById('zalo-watch-hl-style')) return;
+    var st = document.createElement('style');
+    st.id = 'zalo-watch-hl-style';
+    st.textContent =
+      '@keyframes zaloWatchPulse { 0% { box-shadow: 0 0 0 0 rgba(245,158,11,0.75); } 60% { box-shadow: 0 0 0 10px rgba(245,158,11,0); } 100% { box-shadow: 0 0 0 0 rgba(245,158,11,0); } } ' +
+      '.zalo-watch-hl-target { position: relative !important; outline: 3px solid #F59E0B !important; outline-offset: 4px !important; border-radius: 12px !important; background-color: rgba(254, 243, 199, 0.55) !important; animation: zaloWatchPulse 1.4s ease-out 5 !important; transition: background-color 0.4s ease; } ' +
+      '.zalo-watch-hl-badge { position: absolute; top: -22px; left: 6px; z-index: 9999; background: #F59E0B; color: #FFFFFF; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; box-shadow: 0 2px 6px rgba(0,0,0,0.2); pointer-events: none; white-space: nowrap; }';
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function buildSearchCandidates(snippets) {
+    var out = [];
+    var seen = {};
+    function pushPart(s) {
+      var clean = normalizeTitle(s || '').replace(/^["'“”↩]+|["'“”]+$/g, '').trim();
+      if (clean.length < 3) return;
+      var low = clean.toLowerCase();
+      if (!seen[low]) {
+        seen[low] = true;
+        out.push(low);
+      }
+      if (low.length > 36) {
+        var p36 = low.slice(0, 36).trim();
+        if (p36.length >= 4 && !seen[p36]) {
+          seen[p36] = true;
+          out.push(p36);
+        }
+      }
+    }
+    (snippets || []).forEach(function(raw) {
+      var txt = (raw || '').toString();
+      txt.split('|').forEach(function(seg) {
+        var s = seg.trim();
+        if (!s) return;
+        pushPart(s);
+        var cIdx = s.indexOf(':');
+        if (cIdx > 0 && cIdx < 45) {
+          pushPart(s.slice(cIdx + 1));
+        }
+      });
+    });
+    return out;
+  }
+
+  window.__zaloWatchHighlightMessage = function(snippets) {
+    try {
+      ensureHighlightStyle();
+      var candidates = buildSearchCandidates(snippets);
+      if (candidates.length === 0) {
+        postToFlutter({ type: 'highlight_result', ok: false });
+        return false;
+      }
+
+      var attempts = 0;
+      function tryFindAndHighlight() {
+        attempts++;
+        var prevB = document.querySelectorAll('.zalo-watch-hl-badge');
+        prevB.forEach(function(el) { el.remove(); });
+        var prevT = document.querySelectorAll('.zalo-watch-hl-target');
+        prevT.forEach(function(el) { el.classList.remove('zalo-watch-hl-target'); });
+
+        var nodes = Array.from(document.querySelectorAll(
+          '[id^="bb_msg_"], [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"], .chat-item'
+        ));
+        var matched = null;
+        var bestScore = 0;
+
+        for (var i = nodes.length - 1; i >= 0; i--) {
+          var n = nodes[i];
+          var txt = normalizeTitle(n.innerText || n.textContent || '').toLowerCase();
+          if (!txt || txt.length < 2) continue;
+          for (var c = 0; c < candidates.length; c++) {
+            var cand = candidates[c];
+            if (txt.indexOf(cand) !== -1) {
+              matched = n;
+              bestScore = 100;
+              break;
+            }
+          }
+          if (bestScore >= 100) break;
+        }
+
+        if (!matched && nodes.length > 0) {
+          for (var j = nodes.length - 1; j >= 0; j--) {
+            var n2 = nodes[j];
+            var txt2 = normalizeTitle(n2.innerText || n2.textContent || '').toLowerCase();
+            if (!txt2) continue;
+            for (var c2 = 0; c2 < candidates.length; c2++) {
+              var words = candidates[c2].split(' ').filter(function(w) { return w.length >= 2; });
+              if (words.length < 2) continue;
+              var hits = 0;
+              for (var w = 0; w < words.length; w++) {
+                if (txt2.indexOf(words[w]) !== -1) hits++;
+              }
+              var ratio = hits / words.length;
+              if (ratio >= 0.65 && ratio > bestScore) {
+                bestScore = ratio;
+                matched = n2;
+              }
+            }
+          }
+        }
+
+        if (matched) {
+          var box = matched.querySelector('.card, .chat-message, [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"]') || matched;
+          box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          box.classList.add('zalo-watch-hl-target');
+          var badge = document.createElement('div');
+          badge.className = 'zalo-watch-hl-badge';
+          badge.textContent = '📍 Khu vực thông báo';
+          box.appendChild(badge);
+          setTimeout(function() {
+            box.classList.remove('zalo-watch-hl-target');
+            if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
+          }, 9000);
+          postToFlutter({ type: 'highlight_result', ok: true });
+          return true;
+        }
+
+        if (attempts < 5) {
+          setTimeout(tryFindAndHighlight, 650);
+          return false;
+        }
+        postToFlutter({ type: 'highlight_result', ok: false });
+        return false;
+      }
+
+      tryFindAndHighlight();
+      return true;
+    } catch (e) {
+      postToFlutter({ type: 'highlight_result', ok: false });
+      return false;
+    }
+  };
+
   window.__zaloWatchOpenConversation = async function(targetName) {
     try {
       var wanted = normalizeTitle(targetName);
@@ -968,5 +1104,9 @@ class ZaloJsBridge {
 
   static String buildOpenConversationCall(String targetName) {
     return 'window.__zaloWatchOpenConversation(${jsonEncode(targetName)});';
+  }
+
+  static String buildHighlightMessageCall(List<String> snippets) {
+    return 'window.__zaloWatchHighlightMessage(${jsonEncode(snippets)});';
   }
 }

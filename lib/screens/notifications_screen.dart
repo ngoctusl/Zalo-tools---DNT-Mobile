@@ -186,7 +186,22 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       ? const Color(0xFFFECACA)
                       : const Color(0xFF99F6E4);
 
+                  final jumpSnippets = <String>[
+                    if (item.triggerSummary.trim().isNotEmpty)
+                      item.triggerSummary.trim(),
+                    if (!isError && item.content.trim().isNotEmpty)
+                      item.content.trim(),
+                  ];
+                  void openInWeb() {
+                    if (item.targetName.trim().isEmpty) return;
+                    c.openTargetInWebView(
+                      item.targetName,
+                      highlightSnippets: jumpSnippets,
+                    );
+                  }
+
                   return Card(
+                    clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                       side: BorderSide(
@@ -196,7 +211,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         width: item.isRead ? 1 : 1.3,
                       ),
                     ),
-                    child: Padding(
+                    child: InkWell(
+                      onTap: item.targetName.trim().isNotEmpty ? openInWeb : null,
+                      child: Padding(
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -351,12 +368,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                               if (item.targetName.isNotEmpty) ...[
                                 const SizedBox(width: 6),
                                 FilledButton.tonalIcon(
-                                  onPressed: () =>
-                                      c.openTargetInWebView(item.targetName),
-                                  icon: const Icon(Icons.open_in_new_rounded,
+                                  onPressed: openInWeb,
+                                  icon: const Icon(Icons.my_location_rounded,
                                       size: 14),
                                   label: const Text(
-                                    'Mở nhóm',
+                                    'Xem trên Web',
                                     style: TextStyle(fontSize: 12),
                                   ),
                                   style: FilledButton.styleFrom(
@@ -374,6 +390,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                           ),
                         ],
                       ),
+                    ),
                     ),
                   );
                 },

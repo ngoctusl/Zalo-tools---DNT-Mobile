@@ -70,6 +70,8 @@ class MonitoredTarget {
   final bool isGroup;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
+  final bool speakNotification;
+  final double voiceVolume;
   final String myRoleNote;
   final int contextMessageCount;
   final bool autoReplyEnabled;
@@ -85,7 +87,9 @@ class MonitoredTarget {
     required this.name,
     this.isGroup = true,
     this.isMonitored = false,
-    this.alertLevel = MonitorAlertLevel.soundAndVoice,
+    this.alertLevel = MonitorAlertLevel.phoneNotification,
+    this.speakNotification = false,
+    this.voiceVolume = 0.8,
     this.myRoleNote = '',
     this.contextMessageCount = 10,
     this.autoReplyEnabled = false,
@@ -104,6 +108,8 @@ class MonitoredTarget {
     bool? isGroup,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
+    bool? speakNotification,
+    double? voiceVolume,
     String? myRoleNote,
     int? contextMessageCount,
     bool? autoReplyEnabled,
@@ -120,6 +126,8 @@ class MonitoredTarget {
       isGroup: isGroup ?? this.isGroup,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
+      speakNotification: speakNotification ?? this.speakNotification,
+      voiceVolume: voiceVolume ?? this.voiceVolume,
       myRoleNote: myRoleNote ?? this.myRoleNote,
       contextMessageCount: contextMessageCount ?? this.contextMessageCount,
       autoReplyEnabled: autoReplyEnabled ?? this.autoReplyEnabled,
@@ -138,6 +146,8 @@ class MonitoredTarget {
         'isGroup': isGroup,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
+        'speakNotification': speakNotification,
+        'voiceVolume': voiceVolume,
         'myRoleNote': myRoleNote,
         'contextMessageCount': contextMessageCount,
         'autoReplyEnabled': autoReplyEnabled,
@@ -166,6 +176,11 @@ class MonitoredTarget {
       isGroup: json['isGroup'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,
+      speakNotification: json['speakNotification'] is bool
+          ? json['speakNotification'] as bool
+          : level == MonitorAlertLevel.soundAndVoice,
+      voiceVolume: ((json['voiceVolume'] as num?)?.toDouble() ?? 0.8)
+          .clamp(0.1, 1.0),
       myRoleNote: json['myRoleNote'] as String? ?? '',
       contextMessageCount: (json['contextMessageCount'] as num?)?.toInt() ?? 10,
       autoReplyEnabled: json['autoReplyEnabled'] as bool? ?? false,

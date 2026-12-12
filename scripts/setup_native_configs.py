@@ -696,20 +696,20 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
         private fun stripCountSuffix(raw: String): String {{
             return raw.trim()
-                .replace(Regex("[ \t]*[(][0-9]+[^)]*[)][ \t]*$"), "")
-                .replace(Regex("[ \t]*•[ \t]*[0-9]+[ \t]+tin.*$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("[ \\t]*[(][0-9]+[^)]*[)][ \\t]*$"), "")
+                .replace(Regex("[ \\t]*•[ \\t]*[0-9]+[ \\t]+tin.*$", RegexOption.IGNORE_CASE), "")
                 .trim()
         }}
 
         private fun normalizeTitle(raw: String): String =
-            stripCountSuffix(raw).lowercase().replace(Regex("[ \t\n\r]+"), " ")
+            stripCountSuffix(raw).lowercase().replace(Regex("[ \\t\\n\\r]+"), " ")
 
         private fun isNoiseLine(raw: String): Boolean {{
             val low = raw.trim().lowercase()
             if (low.isEmpty()) return true
             if (low.startsWith("bạn:") || low.startsWith("tôi:") || low == "đang gọi..." || low == "cuộc gọi đến") return true
-            if (Regex("^[0-9]+[ \t]+tin nhắn mới").containsMatchIn(low)) return true
-            if (Regex("^có[ \t]+[0-9]+[ \t]+tin nhắn").containsMatchIn(low)) return true
+            if (Regex("^[0-9]+[ \\t]+tin nhắn mới").containsMatchIn(low)) return true
+            if (Regex("^có[ \\t]+[0-9]+[ \\t]+tin nhắn").containsMatchIn(low)) return true
             return false
         }}
 

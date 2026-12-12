@@ -462,6 +462,13 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                             color: levelColor,
                                             icon: _alertLevelIcon(t.alertLevel),
                                           ),
+                                          if (t.speakNotification)
+                                            AppTagPill(
+                                              label:
+                                                  'Đọc ${(t.voiceVolume * 100).round()}%',
+                                              color: const Color(0xFF7C3AED),
+                                              icon: Icons.volume_up_rounded,
+                                            ),
                                           if (hasRole)
                                             AppTagPill(
                                               label: t.myRoleNote.trim(),
@@ -606,6 +613,132 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                   c.updateTargetAlertLevel(t.id, val);
                                 }
                               },
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                              decoration: BoxDecoration(
+                                color: t.speakNotification
+                                    ? const Color(0xFFF5F3FF)
+                                    : const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: t.speakNotification
+                                      ? const Color(0xFFDDD6FE)
+                                      : AppTheme.border,
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  SwitchListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    secondary: Icon(
+                                      t.speakNotification
+                                          ? Icons.record_voice_over_rounded
+                                          : Icons.volume_off_rounded,
+                                      size: 19,
+                                      color: t.speakNotification
+                                          ? const Color(0xFF7C3AED)
+                                          : AppTheme.textSecondary,
+                                    ),
+                                    title: const Text(
+                                      'Đọc thông báo bằng giọng nói',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      t.speakNotification
+                                          ? 'Sẽ đọc lên khi có tin mới từ nhóm/người này'
+                                          : 'Đang tắt — chỉ hiện thông báo chữ, không đọc lên',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    value: t.speakNotification,
+                                    onChanged: (v) =>
+                                        c.updateTargetVoiceSettings(
+                                      t.id,
+                                      speakNotification: v,
+                                    ),
+                                  ),
+                                  if (t.speakNotification) ...[
+                                    const SizedBox(height: 2),
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.volume_down_rounded,
+                                          size: 16,
+                                          color: Color(0xFF7C3AED),
+                                        ),
+                                        Expanded(
+                                          child: SliderTheme(
+                                            data: SliderTheme.of(context)
+                                                .copyWith(
+                                              trackHeight: 3,
+                                              thumbShape:
+                                                  const RoundSliderThumbShape(
+                                                enabledThumbRadius: 7,
+                                              ),
+                                              overlayShape:
+                                                  const RoundSliderOverlayShape(
+                                                overlayRadius: 14,
+                                              ),
+                                            ),
+                                            child: Slider(
+                                              value:
+                                                  t.voiceVolume.clamp(0.1, 1.0),
+                                              min: 0.1,
+                                              max: 1.0,
+                                              divisions: 9,
+                                              activeColor:
+                                                  const Color(0xFF7C3AED),
+                                              label:
+                                                  '${(t.voiceVolume * 100).round()}%',
+                                              onChanged: (val) =>
+                                                  c.updateTargetVoiceSettings(
+                                                t.id,
+                                                voiceVolume: val,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        SizedBox(
+                                          width: 38,
+                                          child: Text(
+                                            '${(t.voiceVolume * 100).round()}%',
+                                            textAlign: TextAlign.right,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: Color(0xFF6D28D9),
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Nghe thử mức âm lượng',
+                                          visualDensity: VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(
+                                            minWidth: 32,
+                                            minHeight: 32,
+                                          ),
+                                          icon: const Icon(
+                                            Icons.play_circle_fill_rounded,
+                                            size: 22,
+                                            color: Color(0xFF7C3AED),
+                                          ),
+                                          onPressed: () =>
+                                              c.testTargetVoiceVolume(
+                                            t.name,
+                                            t.voiceVolume,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
                             const SizedBox(height: 8),
                             DropdownButtonFormField<int>(

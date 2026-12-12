@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -18,6 +19,7 @@ class ReminderService {
 
   bool _initialized = false;
   Timer? _foregroundTimer;
+  void Function(String targetName, String snippet)? onNotificationTap;
   final List<Timer> _urgentVoiceTimers = [];
   List<ReminderItem> _trackedReminders = const [];
   final Set<String> _spokenKeys = {};
@@ -52,9 +54,24 @@ class ReminderService {
         initSettings,
         onDidReceiveNotificationResponse: (resp) {
           final payload = resp.payload?.trim() ?? '';
-          if (payload.isNotEmpty) {
-            speakVietnamese(payload, speechRate: _speechRate);
-          }
+          if (payload.isEmpty) return;
+          try {
+            if (payload.startsWith('{')) {
+              final map = jsonDecode(payload) as Map<String, dynamic>;
+              final target = (map['target'] ?? '').toString().trim();
+              final snippet = (map['snippet'] ?? '').toString().trim();
+              if (target.isNotEmpty && onNotificationTap != null) {
+                onNotificationTap!.call(target, snippet);
+                return;
+              }
+              final spoken = (map['spoken'] ?? '').toString().trim();
+              if (spoken.isNotEmpty) {
+                speakVietnamese(spoken, speechRate: _speechRate);
+                return;
+              }
+            }
+          } catch (_) {}
+          speakVietnamese(payload, speechRate: _speechRate);
         },
       );
     } catch (e) {
@@ -138,18 +155,23 @@ class ReminderService {
     return base;
   }
 
-  Future<void> speakVietnamese(String text, {double? speechRate}) async {
+  Future<void> speakVietnamese(
+    String text, {
+    double? speechRate,
+    double volume = 1.0,
+  }) async {
     if (text.trim().isEmpty) return;
     await initialize();
     if (speechRate != null) {
       _speechRate = speechRate.clamp(0.25, 0.85);
     }
+    final safeVol = volume.clamp(0.05, 1.0);
     try {
       await _tts.stop();
       await _tts.setLanguage('vi-VN');
       await _tts.setSpeechRate(_speechRate);
       await _tts.setPitch(1.0);
-      await _tts.setVolume(1.0);
+      await _tts.setVolume(safeVol);
       await _tts.speak(text.trim());
     } catch (e) {
       debugPrint('TTS speak error: $e');
@@ -236,6 +258,7 @@ class ReminderService {
     required String sourceTarget,
     bool speakNow = true,
     double speechRate = 0.48,
+    double voiceVolume = 1.0,
   }) async {
     await initialize();
     _speechRate = speechRate.clamp(0.25, 0.85);
@@ -252,13 +275,17 @@ class ReminderService {
         '💬 $title',
         body,
         details,
-        payload: spokenText,
+        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
       );
     } catch (e) {
       debugPrint('notifyInstantVoice show error: $e');
     }
     if (speakNow && spokenText.trim().isNotEmpty) {
-      await speakVietnamese(spokenText, speechRate: _speechRate);
+      await speakVietnamese(
+        spokenText,
+        speechRate: _speechRate,
+        volume: voiceVolume,
+      );
     }
   }
 
@@ -271,6 +298,7 @@ class ReminderService {
     int intervalMinutes = 2,
     bool speakVoice = true,
     double speechRate = 0.48,
+    double voiceVolume = 1.0,
   }) async {
     await initialize();
     _speechRate = speechRate.clamp(0.25, 0.85);
@@ -290,14 +318,17 @@ class ReminderService {
         '🚨 VIỆC GẤP (1/3): $title',
         body,
         details,
-        payload: spokenText,
+        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
       );
     } catch (e) {
       debugPrint('Urgent alert 1/3 failed: $e');
     }
     if (speakVoice && spokenText.trim().isNotEmpty) {
-      await speakVietnamese('Thông báo việc gấp lần 1: $spokenText',
-          speechRate: _speechRate);
+      await speakVietnamese(
+        'Thông báo việc gấp lần 1: $spokenText',
+        speechRate: _speechRate,
+        volume: voiceVolume,
+      );
     }
 
     // Lần 2/3 và Lần 3/3: lên lịch hệ thống + hẹn timer đọc giọng nói nếu app đang mở
@@ -312,12 +343,16 @@ class ReminderService {
         body: body,
         when: fireAt,
         details: details,
-        payload: attemptSpoken,
+        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': attemptSpoken}),
       );
 
       if (speakVoice && spokenText.trim().isNotEmpty) {
         final timer = Timer(Duration(minutes: k * safeGap), () {
-          speakVietnamese(attemptSpoken, speechRate: _speechRate);
+          speakVietnamese(
+            attemptSpoken,
+            speechRate: _speechRate,
+            volume: voiceVolume,
+          );
         });
         _urgentVoiceTimers.add(timer);
       }
@@ -486,7 +521,7 @@ class ReminderService {
         '🔔 Thử báo thức: ${item.title}',
         item.effectiveSpokenMessage,
         _buildNotificationDetails(item),
-        payload: item.effectiveSpokenMessage,
+        payload: jsonEncode({'target': item.sourceTarget, 'snippet': item.title, 'spoken': item.effectiveSpokenMessage}),
       );
     } catch (e) {
       debugPrint('Show test reminder failed: $e');

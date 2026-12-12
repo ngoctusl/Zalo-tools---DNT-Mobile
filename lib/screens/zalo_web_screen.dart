@@ -348,6 +348,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                 }
                 await controller.evaluateJavascript(
                     source: ZaloJsBridge.initScript);
+                await widget.controller.onWebViewPageReady();
                 await widget.controller.triggerScanNow(silent: true);
                 Future.delayed(const Duration(seconds: 2), () {
                   if (mounted) {
