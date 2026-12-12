@@ -1,11 +1,24 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+class PhoneZaloMsgItem {
+  final String sender;
+  final String text;
+  final DateTime timestamp;
+
+  const PhoneZaloMsgItem({
+    required this.sender,
+    required this.text,
+    required this.timestamp,
+  });
+}
+
 class PhoneZaloNotifEvent {
   final String key;
   final String title;
   final String sender;
   final String text;
+  final List<PhoneZaloMsgItem> messages;
   final bool hasReplyAction;
   final DateTime timestamp;
 
@@ -14,21 +27,59 @@ class PhoneZaloNotifEvent {
     required this.title,
     required this.sender,
     required this.text,
+    this.messages = const [],
     required this.hasReplyAction,
     required this.timestamp,
   });
 
   factory PhoneZaloNotifEvent.fromMap(Map<dynamic, dynamic> map) {
     final tsMs = (map['timestamp'] as num?)?.toInt();
+    final baseTs = tsMs != null && tsMs > 0
+        ? DateTime.fromMillisecondsSinceEpoch(tsMs)
+        : DateTime.now();
+    final title = (map['title'] ?? '').toString().trim();
+    final sender = (map['sender'] ?? '').toString().trim();
+    final text = (map['text'] ?? '').toString().trim();
+
+    final parsedItems = <PhoneZaloMsgItem>[];
+    final rawMsgs = map['messages'];
+    if (rawMsgs is List) {
+      for (final item in rawMsgs) {
+        if (item is Map) {
+          final mText = (item['text'] ?? '').toString().trim();
+          if (mText.isEmpty) continue;
+          final mSender = (item['sender'] ?? sender).toString().trim();
+          final mTsMs = (item['timestamp'] as num?)?.toInt();
+          parsedItems.add(
+            PhoneZaloMsgItem(
+              sender: mSender.isNotEmpty ? mSender : title,
+              text: mText,
+              timestamp: mTsMs != null && mTsMs > 0
+                  ? DateTime.fromMillisecondsSinceEpoch(mTsMs)
+                  : baseTs,
+            ),
+          );
+        }
+      }
+    }
+    if (parsedItems.isEmpty && text.isNotEmpty) {
+      parsedItems.add(
+        PhoneZaloMsgItem(
+          sender: sender.isNotEmpty ? sender : title,
+          text: text,
+          timestamp: baseTs,
+        ),
+      );
+    }
+
     return PhoneZaloNotifEvent(
       key: (map['key'] ?? '').toString(),
-      title: (map['title'] ?? '').toString().trim(),
-      sender: (map['sender'] ?? '').toString().trim(),
-      text: (map['text'] ?? '').toString().trim(),
+      title: title,
+      sender: sender,
+      text: text,
+      messages: parsedItems,
       hasReplyAction: map['hasReplyAction'] == true,
-      timestamp: tsMs != null && tsMs > 0
-          ? DateTime.fromMillisecondsSinceEpoch(tsMs)
-          : DateTime.now(),
+      timestamp: baseTs,
     );
   }
 }
@@ -51,9 +102,11 @@ class PhoneZaloListenerService {
       _initialized = true;
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'onZaloNotification' && call.arguments is Map) {
-          final ev =
-              PhoneZaloNotifEvent.fromMap(call.arguments as Map<dynamic, dynamic>);
-          if (ev.title.isNotEmpty && ev.text.isNotEmpty) {
+          final ev = PhoneZaloNotifEvent.fromMap(
+            call.arguments as Map<dynamic, dynamic>,
+          );
+          if (ev.title.isNotEmpty &&
+              (ev.text.isNotEmpty || ev.messages.isNotEmpty)) {
             _onNotification?.call(ev);
           }
         }
@@ -67,7 +120,8 @@ class PhoneZaloListenerService {
         for (final item in pending) {
           if (item is Map) {
             final ev = PhoneZaloNotifEvent.fromMap(item);
-            if (ev.title.isNotEmpty && ev.text.isNotEmpty) {
+            if (ev.title.isNotEmpty &&
+                (ev.text.isNotEmpty || ev.messages.isNotEmpty)) {
               _onNotification?.call(ev);
             }
           }

@@ -57,7 +57,16 @@ class AppController extends ChangeNotifier {
   final Map<String, DateTime> _lastAutoOpenAt = {};
   final Map<String, String> _lastSeenPreviewByTarget = {};
   final Map<String, DateTime> _recentPhoneNotifAt = {};
+  final Map<String, List<ZaloMessage>> _phoneDebounceBuffers = {};
+  final Map<String, Timer> _phoneDebounceTimers = {};
+  final Map<String, PhoneZaloNotifEvent> _phoneLatestEventByTarget = {};
+  final Map<String, DateTime> _recentlySentReplies = {};
+  final Set<String> _analyzingTargetKeys = {};
   final Set<String> _pendingAutoOpenKeys = {};
+  String _pendingWebReplyTarget = '';
+  String _pendingWebReplyText = '';
+  String _pendingWebReplyTrigger = '';
+  String _pendingWebReplyApi = '';
 
   Future<void> init() async {
     settings = await _storage.loadSettings();
@@ -260,6 +269,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> triggerScanNow({bool silent = false}) async {
+    if (settings.pauseZaloWebForPhoneNotif) return;
     final wc = _webController;
     if (wc == null) return;
     if (!silent) {
@@ -416,7 +426,38 @@ class AppController extends ChangeNotifier {
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
       } else if (type == 'reply_sent') {
-        statusLog = 'Đã tự động trả lời: "${data['text']}"';
+        final ok = data['ok'] == true;
+        final sentText = (data['text'] ?? _pendingWebReplyText).toString();
+        final quoteTxt = (data['quoteText'] ?? '').toString().trim();
+        if (ok) {
+          final targetName = _pendingWebReplyTarget.isNotEmpty
+              ? _pendingWebReplyTarget
+              : activeChatTitle;
+          final triggerSummary = quoteTxt.isNotEmpty
+              ? 'Trả lời tin: "$quoteTxt"'
+              : _pendingWebReplyTrigger;
+          final usedApi = _pendingWebReplyApi.isNotEmpty
+              ? _pendingWebReplyApi
+              : 'Zalo Web';
+          final idx = targets.indexWhere(
+            (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+          );
+          if (idx >= 0) {
+            targets[idx] = targets[idx].copyWith(
+              lastAutoReplyAt: DateTime.now(),
+            );
+            await _storage.saveTargets(targets);
+          }
+          if (sentText.trim().isNotEmpty) {
+            unawaited(logAutoReply(
+              targetName: targetName.isNotEmpty ? targetName : 'Zalo Web',
+              replyText: sentText,
+              triggerSummary: triggerSummary,
+              usedApiName: usedApi,
+            ));
+          }
+          statusLog = 'Đã tự động trả lời: "$sentText"';
+        }
         notifyListeners();
       } else if (type == 'open_result') {
         final ok = data['ok'] == true;
@@ -440,6 +481,14 @@ class AppController extends ChangeNotifier {
         notifyListeners();
       } else if (type == 'error') {
         final errMsg = '${data['message']}';
+        if (errMsg.contains('chưa bấm Gửi được') ||
+            errMsg.contains('Không tìm thấy ô nhập tin nhắn') ||
+            errMsg.startsWith('sendReply:')) {
+          _pendingWebReplyTarget = '';
+          _pendingWebReplyText = '';
+          _pendingWebReplyTrigger = '';
+          _pendingWebReplyApi = '';
+        }
         statusLog = 'JS Bridge: $errMsg';
         unawaited(logError('Lỗi Zalo Web Bridge', errMsg,
             targetName: activeChatTitle));
@@ -645,112 +694,193 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  String _normalizeTargetTitle(String raw) {
+    return raw
+        .trim()
+        .replaceAll(RegExp(r'\s*\(\d+[^)]*\)\s*$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .toLowerCase();
+  }
+
   MonitoredTarget? _matchMonitoredTargetByTitle(String rawTitle) {
-    final wanted = rawTitle.trim().toLowerCase();
+    final wanted = _normalizeTargetTitle(rawTitle);
     if (wanted.isEmpty) return null;
     for (final t in targets) {
       if (!t.isMonitored) continue;
-      if (t.name.trim().toLowerCase() == wanted) return t;
+      if (_normalizeTargetTitle(t.name) == wanted) return t;
     }
     for (final t in targets) {
       if (!t.isMonitored) continue;
-      final tn = t.name.trim().toLowerCase();
-      if (tn.length >= 3 && (wanted.startsWith('$tn:') || wanted.startsWith('$tn ('))) {
+      final tn = _normalizeTargetTitle(t.name);
+      if (tn.length >= 2 &&
+          (wanted.startsWith('$tn:') ||
+              wanted.startsWith('$tn (') ||
+              wanted.startsWith('$tn -') ||
+              wanted.endsWith('@ $tn') ||
+              wanted.endsWith(': $tn'))) {
         return t;
       }
     }
     return null;
   }
 
+  bool _isRecentSelfEcho(String targetKey, String text) {
+    final now = DateTime.now();
+    _recentlySentReplies.removeWhere((_, ts) => now.difference(ts).inSeconds > 90);
+    final normText = text.trim().toLowerCase();
+    return _recentlySentReplies.containsKey('$targetKey|$normText');
+  }
+
+  void _recordSelfReplyEcho(String targetKey, String text) {
+    _recentlySentReplies['$targetKey|${text.trim().toLowerCase()}'] = DateTime.now();
+  }
+
   Future<void> _handlePhoneZaloNotification(PhoneZaloNotifEvent ev) async {
     if (!settings.phoneNotifListenerEnabled) return;
-    final cleanText = ev.text.trim();
-    if (cleanText.isEmpty) return;
 
     final target = _matchMonitoredTargetByTitle(ev.title);
     if (target == null) return;
 
-    final dedupKey = '${target.name.toLowerCase()}|${cleanText.toLowerCase()}';
+    final targetKey = target.name.toLowerCase();
     final now = DateTime.now();
-    final prevAt = _recentPhoneNotifAt[dedupKey];
-    if (prevAt != null && now.difference(prevAt).inSeconds < 20) {
-      return;
+    final rawItems = ev.messages.isNotEmpty
+        ? ev.messages
+        : (ev.text.trim().isNotEmpty
+            ? [
+                PhoneZaloMsgItem(
+                  sender: ev.sender.isNotEmpty ? ev.sender : target.name,
+                  text: ev.text.trim(),
+                  timestamp: ev.timestamp,
+                )
+              ]
+            : <PhoneZaloMsgItem>[]);
+    if (rawItems.isEmpty) return;
+
+    final newlyBuffered = <ZaloMessage>[];
+    for (final item in rawItems) {
+      final cleanText = item.text.trim();
+      if (cleanText.isEmpty) continue;
+      if (_isRecentSelfEcho(targetKey, cleanText)) continue;
+
+      final dedupKey = '$targetKey|${cleanText.toLowerCase()}';
+      final prevAt = _recentPhoneNotifAt[dedupKey];
+      if (prevAt != null && now.difference(prevAt).inSeconds < 30) {
+        continue;
+      }
+      _recentPhoneNotifAt[dedupKey] = now;
+
+      final hh = item.timestamp.hour.toString().padLeft(2, '0');
+      final mm = item.timestamp.minute.toString().padLeft(2, '0');
+      final senderName = item.sender.isNotEmpty ? item.sender : target.name;
+      final msg = ZaloMessage(
+        id: 'pn_${item.timestamp.millisecondsSinceEpoch}_${cleanText.hashCode.abs()}',
+        targetName: target.name,
+        sender: senderName,
+        text: cleanText,
+        timeLabel: '$hh:$mm',
+        isSelf: false,
+        capturedAt: item.timestamp,
+        attachments: const [],
+      );
+
+      final sig = MessageFilterService.contentSignature(msg);
+      if (!_messageSignatures.add(sig)) continue;
+      newlyBuffered.add(msg);
     }
-    _recentPhoneNotifAt[dedupKey] = now;
-    if (_recentPhoneNotifAt.length > 120) {
+
+    if (_recentPhoneNotifAt.length > 200) {
       _recentPhoneNotifAt.removeWhere((_, v) => now.difference(v).inMinutes > 5);
     }
+    if (newlyBuffered.isEmpty) return;
 
-    final hh = ev.timestamp.hour.toString().padLeft(2, '0');
-    final mm = ev.timestamp.minute.toString().padLeft(2, '0');
-    final senderName = ev.sender.isNotEmpty ? ev.sender : target.name;
-    final msg = ZaloMessage(
-      id: 'pn_${ev.timestamp.millisecondsSinceEpoch}_${cleanText.hashCode.abs()}',
-      targetName: target.name,
-      sender: senderName,
-      text: cleanText,
-      timeLabel: '$hh:$mm',
-      isSelf: false,
-      capturedAt: ev.timestamp,
-      attachments: const [],
-    );
-
-    final sig = MessageFilterService.contentSignature(msg);
-    if (!_messageSignatures.add(sig)) {
-      return;
-    }
-
-    messages = [msg, ...messages];
+    // Lưu tin nhắn theo đúng thứ tự thời gian (cũ -> mới)
+    messages = [...messages, ...newlyBuffered];
     if (messages.length > 1000) {
-      messages = messages.sublist(0, 1000);
+      messages = messages.sublist(messages.length - 1000);
     }
     await _storage.saveMessages(messages);
 
+    // Gom tin nhắn liên tiếp trong 5 giây trước khi gọi AI để trả lời trọn ý & tiết kiệm API
+    final buf = _phoneDebounceBuffers.putIfAbsent(targetKey, () => []);
+    buf.addAll(newlyBuffered);
+    _phoneLatestEventByTarget[targetKey] = ev;
+
+    _phoneDebounceTimers[targetKey]?.cancel();
+    _phoneDebounceTimers[targetKey] = Timer(const Duration(seconds: 5), () {
+      unawaited(_flushPhoneNotifBatch(targetKey));
+    });
+    statusLog = 'Đang gom ${buf.length} tin Zalo máy từ "${target.name}"...';
+    notifyListeners();
+  }
+
+  Future<void> _flushPhoneNotifBatch(String targetKey) async {
+    _phoneDebounceTimers.remove(targetKey)?.cancel();
+    if (_analyzingTargetKeys.contains(targetKey)) {
+      _phoneDebounceTimers[targetKey] = Timer(const Duration(seconds: 3), () {
+        unawaited(_flushPhoneNotifBatch(targetKey));
+      });
+      return;
+    }
+
+    final batch = List<ZaloMessage>.from(
+      _phoneDebounceBuffers.remove(targetKey) ?? const [],
+    );
+    final latestEv = _phoneLatestEventByTarget.remove(targetKey);
+    if (batch.isEmpty || latestEv == null) return;
+
+    final targetIdx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetKey && t.isMonitored,
+    );
+    if (targetIdx < 0) return;
+    final target = targets[targetIdx];
+
     if (!settings.hasConfiguredApi) {
-      statusLog = 'Nhận tin Zalo máy (${target.name}) nhưng chưa cấu hình API.';
+      statusLog = 'Nhận ${batch.length} tin Zalo máy (${target.name}) nhưng chưa cấu hình API.';
       notifyListeners();
       return;
     }
 
+    final now = DateTime.now();
     final canAutoReply = settings.lockScreenAutoReplyEnabled &&
         target.autoReplyEnabled &&
         (target.lastAutoReplyAt == null ||
             now.difference(target.lastAutoReplyAt!).inSeconds >=
                 settings.autoReplyCooldownSeconds);
 
+    final batchIds = batch.map((m) => m.id).toSet();
     final loadAllContext = target.contextMessageCount < 0;
     final shouldLoadContext = loadAllContext || target.contextMessageCount > 0;
     final priorUseful = shouldLoadContext
         ? messages
             .where((m) =>
-                m.targetName.toLowerCase() == target.name.toLowerCase() &&
-                m.id != msg.id)
+                m.targetName.toLowerCase() == targetKey &&
+                !batchIds.contains(m.id))
             .toList()
         : <ZaloMessage>[];
     final contextMessages = loadAllContext
         ? priorUseful
         : (priorUseful.length > target.contextMessageCount
-            ? priorUseful
-                .sublist(priorUseful.length - target.contextMessageCount)
+            ? priorUseful.sublist(priorUseful.length - target.contextMessageCount)
             : priorUseful);
     final groupFiles = shouldLoadContext
         ? fileAnalyses
-            .where((f) =>
-                f.sourceTarget.toLowerCase() == target.name.toLowerCase())
+            .where((f) => f.sourceTarget.toLowerCase() == targetKey)
             .toList()
         : <FileAnalysis>[];
     final contextFiles =
         loadAllContext ? groupFiles : groupFiles.take(5).toList();
 
-    isAnalyzing = true;
-    statusLog = 'Đang phân tích tin Zalo máy từ "${target.name}"...';
+    _analyzingTargetKeys.add(targetKey);
+    isAnalyzing = _analyzingTargetKeys.isNotEmpty;
+    statusLog = 'AI đang phân tích ${batch.length} tin Zalo máy từ "${target.name}"...';
     notifyListeners();
 
     try {
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: target.name,
-        messages: [msg],
+        messages: batch,
+        unansweredMessages: batch,
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
@@ -778,25 +908,61 @@ class AppController extends ChangeNotifier {
         isRelevantToUser: result.isRelevantToUser,
       );
 
-      if (canAutoReply &&
-          result.suggestedReply != null &&
-          result.suggestedReply!.trim().isNotEmpty) {
-        final replyText = result.suggestedReply!.trim();
+      final phoneReplies = result.suggestedReplies.isNotEmpty
+          ? result.suggestedReplies
+          : ((result.suggestedReply != null &&
+                  result.suggestedReply!.trim().isNotEmpty)
+              ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
+              : <AiReplyItem>[]);
+
+      if (canAutoReply && phoneReplies.isNotEmpty) {
+        final replyText = phoneReplies.length == 1
+            ? phoneReplies.first.replyText.trim()
+            : phoneReplies.map((r) {
+                if (r.quoteMessageText.trim().isNotEmpty) {
+                  final q = r.quoteMessageText.trim();
+                  final shortQ = q.length > 40 ? '${q.substring(0, 40)}...' : q;
+                  return '↩ "$shortQ": ${r.replyText.trim()}';
+                }
+                return r.replyText.trim();
+              }).join('\n');
+
         final sent = await PhoneZaloListenerService.instance.sendQuickReply(
-          key: ev.key,
-          title: ev.title,
+          key: latestEv.key,
+          title: latestEv.title,
           text: replyText,
         );
         if (sent) {
+          _recordSelfReplyEcho(targetKey, replyText);
           final idx = targets.indexWhere((t) => t.id == target.id);
           if (idx >= 0) {
             targets[idx] = targets[idx].copyWith(lastAutoReplyAt: DateTime.now());
             await _storage.saveTargets(targets);
           }
+          final sentAt = DateTime.now();
+          final selfMsg = ZaloMessage(
+            id: 'self_pn_${sentAt.millisecondsSinceEpoch}',
+            targetName: target.name,
+            sender: 'Tôi',
+            text: replyText,
+            timeLabel:
+                '${sentAt.hour.toString().padLeft(2, '0')}:${sentAt.minute.toString().padLeft(2, '0')}',
+            isSelf: true,
+            capturedAt: sentAt,
+          );
+          messages = [...messages, selfMsg];
+          if (messages.length > 1000) {
+            messages = messages.sublist(messages.length - 1000);
+          }
+          await _storage.saveMessages(messages);
+          final triggerSummary = batch
+              .map((m) => '${m.sender}: ${m.text}')
+              .take(3)
+              .join(' | ');
           await logAutoReply(
             targetName: target.name,
             replyText: replyText,
-            triggerSummary: '$senderName: $cleanText',
+            triggerSummary: triggerSummary,
             usedApiName: '${result.usedApiName} • Zalo ĐT',
           );
           statusLog = 'Đã tự trả lời qua Zalo máy cho "${target.name}".';
@@ -809,7 +975,7 @@ class AppController extends ChangeNotifier {
         }
       } else {
         statusLog =
-            'Đã xử lý tin Zalo máy "${target.name}" (${result.usedApiName}): +${result.tasks.length} việc, +${result.reminders.length} hẹn.';
+            'Đã xử lý ${batch.length} tin Zalo máy "${target.name}" (${result.usedApiName}): +${result.tasks.length} việc, +${result.reminders.length} hẹn.';
       }
     } catch (e) {
       statusLog = 'Lỗi phân tích tin Zalo máy: $e';
@@ -819,7 +985,8 @@ class AppController extends ChangeNotifier {
         targetName: target.name,
       );
     } finally {
-      isAnalyzing = false;
+      _analyzingTargetKeys.remove(targetKey);
+      isAnalyzing = _analyzingTargetKeys.isNotEmpty;
       notifyListeners();
     }
   }
@@ -864,25 +1031,39 @@ class AppController extends ChangeNotifier {
 
     final target = targets[targetIndex];
     _pendingAutoOpenKeys.remove(target.name.toLowerCase());
-    final newMessages = <ZaloMessage>[];
-    final newIncomingForReply = <ZaloMessage>[];
-
+    final allScreenMessages = <ZaloMessage>[];
     for (final raw in rawMsgs) {
       if (raw is! Map<String, dynamic>) continue;
       final id = (raw['id'] as String? ?? '').trim();
       if (id.isEmpty) continue;
-      final uniqueKey = '$targetName::$id';
-      if (_processedMessageIds.contains(uniqueKey)) continue;
-
-      _processedMessageIds.add(uniqueKey);
       final parsedMsg = ZaloMessage.fromJson({
         ...raw,
         'targetName': targetName,
         'capturedAt': DateTime.now().toIso8601String(),
       });
-      final msg = MessageFilterService.sanitizeMessage(parsedMsg);
-      if (!msg.isSelf && (msg.text.trim().isNotEmpty || msg.attachments.isNotEmpty)) {
-        newIncomingForReply.add(msg);
+      allScreenMessages.add(MessageFilterService.sanitizeMessage(parsedMsg));
+    }
+
+    var lastSelfIndex = -1;
+    for (var i = 0; i < allScreenMessages.length; i++) {
+      if (allScreenMessages[i].isSelf) {
+        lastSelfIndex = i;
+      }
+    }
+
+    final newMessages = <ZaloMessage>[];
+    final unansweredNewIncoming = <ZaloMessage>[];
+
+    for (var i = 0; i < allScreenMessages.length; i++) {
+      final msg = allScreenMessages[i];
+      final uniqueKey = '$targetName::${msg.id}';
+      if (_processedMessageIds.contains(uniqueKey)) continue;
+
+      _processedMessageIds.add(uniqueKey);
+      if (i > lastSelfIndex &&
+          !msg.isSelf &&
+          (msg.text.trim().isNotEmpty || msg.attachments.isNotEmpty)) {
+        unansweredNewIncoming.add(msg);
       }
       if (!MessageFilterService.isUsefulMessage(msg)) {
         continue;
@@ -922,7 +1103,7 @@ class AppController extends ChangeNotifier {
 
     final batchForAi = newMessages.isNotEmpty
         ? newMessages
-        : (target.autoReplyEnabled ? newIncomingForReply : <ZaloMessage>[]);
+        : (target.autoReplyEnabled ? unansweredNewIncoming : <ZaloMessage>[]);
     if (newMessages.isEmpty && batchForAi.isEmpty) {
       notifyListeners();
       return;
@@ -953,8 +1134,10 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    final lastScreenIsSelf =
+        allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
     final hasIncomingFromOthers =
-        batchForAi.isNotEmpty && !batchForAi.last.isSelf;
+        !lastScreenIsSelf && unansweredNewIncoming.isNotEmpty;
     final canAutoReply = target.autoReplyEnabled &&
         hasIncomingFromOthers &&
         (target.lastAutoReplyAt == null ||
@@ -996,6 +1179,7 @@ class AppController extends ChangeNotifier {
         settings: settings,
         targetName: targetName,
         messages: batchForAi,
+        unansweredMessages: unansweredNewIncoming,
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
@@ -1024,27 +1208,59 @@ class AppController extends ChangeNotifier {
         );
       }
 
-      if (canAutoReply &&
-          result.suggestedReply != null &&
-          result.suggestedReply!.isNotEmpty) {
-        await _webController?.evaluateJavascript(
-          source: ZaloJsBridge.buildSendReplyCall(result.suggestedReply!),
-        );
-        targets[targetIndex] = targets[targetIndex].copyWith(
-          lastAutoReplyAt: DateTime.now(),
-        );
-        await _storage.saveTargets(targets);
-        final triggerPreview = batchForAi
-            .where((m) => !m.isSelf)
+      final repliesToSend = result.suggestedReplies.isNotEmpty
+          ? result.suggestedReplies
+          : ((result.suggestedReply != null &&
+                  result.suggestedReply!.trim().isNotEmpty)
+              ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
+              : <AiReplyItem>[]);
+
+      if (canAutoReply && repliesToSend.isNotEmpty) {
+        final triggerPreview = unansweredNewIncoming
             .map((m) => '${m.sender}: ${m.text}')
             .take(2)
             .join(' | ');
-        unawaited(logAutoReply(
-          targetName: targetName,
-          replyText: result.suggestedReply!,
-          triggerSummary: triggerPreview,
-          usedApiName: result.usedApiName,
-        ));
+
+        final isSinglePlainReply = repliesToSend.length == 1 &&
+            repliesToSend.first.quoteMessageId.isEmpty;
+
+        var sentViaPhoneNotif = false;
+        if (isSinglePlainReply && settings.phoneNotifListenerEnabled) {
+          sentViaPhoneNotif =
+              await PhoneZaloListenerService.instance.sendQuickReply(
+            key: '',
+            title: targetName,
+            text: repliesToSend.first.replyText.trim(),
+          );
+        }
+
+        if (sentViaPhoneNotif) {
+          targets[targetIndex] = targets[targetIndex].copyWith(
+            lastAutoReplyAt: DateTime.now(),
+          );
+          await _storage.saveTargets(targets);
+          unawaited(logAutoReply(
+            targetName: targetName,
+            replyText: repliesToSend.first.replyText.trim(),
+            triggerSummary: triggerPreview,
+            usedApiName: '${result.usedApiName} • Zalo ĐT',
+          ));
+        } else {
+          _pendingWebReplyTarget = targetName;
+          _pendingWebReplyText = repliesToSend.first.replyText.trim();
+          _pendingWebReplyTrigger = triggerPreview;
+          _pendingWebReplyApi = '${result.usedApiName} • Zalo Web';
+          final queuePayload = repliesToSend
+              .map((r) => {
+                    'replyText': r.replyText.trim(),
+                    'quoteMessageId': r.quoteMessageId.trim(),
+                    'quoteMessageText': r.quoteMessageText.trim(),
+                  })
+              .toList();
+          await _webController?.evaluateJavascript(
+            source: ZaloJsBridge.buildSendRepliesQueueCall(queuePayload),
+          );
+        }
       }
 
       final remNote = result.reminders.isNotEmpty
@@ -1620,6 +1836,10 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _scanTimer?.cancel();
+    for (final t in _phoneDebounceTimers.values) {
+      t.cancel();
+    }
+    _phoneDebounceTimers.clear();
     _reminderService.dispose();
     super.dispose();
   }

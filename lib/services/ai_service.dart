@@ -9,12 +9,25 @@ import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import 'file_parser_service.dart';
 
+class AiReplyItem {
+  final String replyText;
+  final String quoteMessageId;
+  final String quoteMessageText;
+
+  const AiReplyItem({
+    required this.replyText,
+    this.quoteMessageId = '',
+    this.quoteMessageText = '',
+  });
+}
+
 class AiBatchAnalysisResult {
   final String summary;
   final String voiceSummary;
   final List<WorkTask> tasks;
   final List<ReminderItem> reminders;
   final String? suggestedReply;
+  final List<AiReplyItem> suggestedReplies;
   final String usedApiName;
   final bool isRelevantToUser;
 
@@ -24,6 +37,7 @@ class AiBatchAnalysisResult {
     required this.tasks,
     this.reminders = const [],
     this.suggestedReply,
+    this.suggestedReplies = const [],
     this.usedApiName = '',
     this.isRelevantToUser = true,
   });
@@ -217,6 +231,7 @@ class AiService {
     required String autoReplyInstruction,
     String myRoleNote = '',
     AutoReplyMode autoReplyMode = AutoReplyMode.whenNeeded,
+    List<ZaloMessage> unansweredMessages = const [],
     List<ZaloMessage> contextMessages = const [],
     List<FileAnalysis> contextFiles = const [],
   }) async {
@@ -263,10 +278,20 @@ class AiService {
       }
     }
     final contextSection = contextBuf.toString();
+    final unansweredForReply = unansweredMessages.isNotEmpty
+        ? unansweredMessages.where((m) => !m.isSelf).toList()
+        : messages.where((m) => !m.isSelf).toList();
+    final unansweredSection = (generateAutoReply && unansweredForReply.isNotEmpty)
+        ? '\nDanh sách tin nhắn CHƯA ĐƯỢC TÔI TRẢ LỜI (chỉ xem xét trả lời các tin này, TUYỆT ĐỐI KHÔNG trả lời lại các tin cũ mà Tôi đã trả lời trước đó):\n' +
+            unansweredForReply
+                .map((m) =>
+                    '- [ID: ${m.id}] [${m.timeLabel}] ${m.sender}: ${m.text}')
+                .join('\n')
+        : '';
 
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$contextSection
+Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$contextSection$unansweredSection
 Nội dung tin nhắn mới cần xử lý:
 $transcript
 
@@ -296,7 +321,20 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       "spokenMessage": "Câu đọc nhắc nhở tự nhiên bằng tiếng Việt để đọc thành tiếng khi đến giờ"
     }
   ],
-  "suggestedReply": ${!generateAutoReply ? 'null' : (autoReplyMode == AutoReplyMode.always ? '"LUÔN soạn 1 câu trả lời tự động phù hợp bằng tiếng Việt cho tin nhắn mới (chỉ trả về null duy nhất nếu tin nhắn cuối cùng là của Tôi). Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và theo hướng dẫn: $autoReplyInstruction."' : '"CHỈ soạn câu trả lời khi tin nhắn thực sự cần phản hồi (có câu hỏi, yêu cầu xác nhận, nhắc trực tiếp đến Tôi/vai trò của Tôi, hoặc thông báo quan trọng cần đáp lại); nếu chỉ là tán gẫu, sticker, người khác đã trả lời đủ, hoặc tin nhắn cuối là của Tôi thì trả về null. Nếu trả lời, dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và theo hướng dẫn: $autoReplyInstruction."')}
+  "suggestedReplies": ${!generateAutoReply ? '[]' : '''[
+    {
+      "quoteMessageId": "ID chính xác từ [ID: ...] của tin cần trích dẫn trả lời, hoặc để rỗng \"\" nếu chỉ cần trả lời gộp gọn 1 tin",
+      "quoteMessageText": "Đoạn ngắn nguyên văn của tin cần trích dẫn (hoặc để rỗng \"\" nếu trả lời gộp 1 tin)",
+      "replyText": "Nội dung câu trả lời tự nhiên, ngắn gọn bằng tiếng Việt"
+    }
+  ]
+  /* QUY TẮC BẮT BUỘC cho suggestedReplies:
+     1) CHỈ trả lời những tin trong danh sách CHƯA ĐƯỢC TÔI TRẢ LỜI. Nếu tin đã được Tôi trả lời trước đó, hoặc tin cuối là của Tôi, hoặc chỉ là lời kết/xác nhận xã giao không cần đáp lại (như "Ừ con...", "Ok", "Cảm ơn", "👍") thì trả về mảng rỗng [].
+     2) Nếu có nhiều tin chưa trả lời nhưng CÙNG chủ đề / hỏi nội dung giống nhau: BẮT BUỘC gộp gọn thành ĐÚNG 1 phần tử duy nhất (quoteMessageId: "").
+     3) Nếu có từ 2 tin chưa trả lời hỏi về các chủ đề / nội dung KHÁC NHAU: tách thành từng phần tử riêng (tối đa 3 phần tử), mỗi phần tử điền đúng quoteMessageId và quoteMessageText của tin tương ứng để dùng chức năng Trả lời (Quote) của Zalo.
+     4) Chế độ trả lời: ${autoReplyMode == AutoReplyMode.always ? 'Luôn trả lời các tin chưa trả lời (trừ khi tin cuối là của Tôi hoặc chỉ là lời kết đã khép hội thoại).' : 'Chỉ trả lời khi thực sự có câu hỏi, yêu cầu xác nhận hoặc nhắc trực tiếp đến Tôi.'}
+     5) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction */'''},
+  "suggestedReply": null
 }
 ''';
 
@@ -336,12 +374,38 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       sender: messages.isNotEmpty ? messages.last.sender : '',
     );
 
+    final parsedReplies = <AiReplyItem>[];
+    final rawRepliesList = decoded['suggestedReplies'];
+    if (rawRepliesList is List) {
+      for (final item in rawRepliesList) {
+        if (item is Map<String, dynamic>) {
+          final rt = (item['replyText'] ?? item['text'] ?? '').toString().trim();
+          if (rt.isEmpty || rt.toLowerCase() == 'null') continue;
+          parsedReplies.add(
+            AiReplyItem(
+              replyText: rt,
+              quoteMessageId: (item['quoteMessageId'] ?? '').toString().trim(),
+              quoteMessageText:
+                  (item['quoteMessageText'] ?? '').toString().trim(),
+            ),
+          );
+        } else if (item is String && item.trim().isNotEmpty) {
+          parsedReplies.add(AiReplyItem(replyText: item.trim()));
+        }
+        if (parsedReplies.length >= 3) break;
+      }
+    }
     final replyRaw = decoded['suggestedReply'];
-    final suggestedReply = (replyRaw == null ||
+    final fallbackSingleReply = (replyRaw == null ||
             replyRaw.toString().trim().isEmpty ||
             replyRaw.toString().trim().toLowerCase() == 'null')
         ? null
         : replyRaw.toString().trim();
+    if (parsedReplies.isEmpty && fallbackSingleReply != null) {
+      parsedReplies.add(AiReplyItem(replyText: fallbackSingleReply));
+    }
+    final suggestedReply =
+        parsedReplies.isNotEmpty ? parsedReplies.first.replyText : null;
 
     final isRelevant = decoded['isRelevantToUser'] is bool
         ? decoded['isRelevantToUser'] as bool
@@ -406,6 +470,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       tasks: filteredTasks,
       reminders: filteredReminders,
       suggestedReply: suggestedReply,
+      suggestedReplies: parsedReplies,
       usedApiName: callResult.apiName,
       isRelevantToUser: isRelevant,
     );

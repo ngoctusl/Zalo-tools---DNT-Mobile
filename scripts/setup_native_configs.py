@@ -667,10 +667,11 @@ class MainActivity : FlutterActivity() {{
     target.write_text(kt_code, encoding="utf-8")
     print(f"[OK] Patched {target} with file_picker + permissions + zalo_notif MethodChannels")
 
-    # Generate ZaloNotificationListenerService.kt (reads Zalo phone notifications without dismissing them & replies via RemoteInput even on lock screen)
+    # Generate ZaloNotificationListenerService.kt (reads full MessagingStyle/InboxStyle Zalo phone notifications without dismissing them & replies via RemoteInput even on lock screen)
     listener_kt = f"""package {pkg_name}
 
 import android.app.Notification
+import android.app.Person
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
@@ -691,15 +692,47 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         private val replyByKey = ConcurrentHashMap<String, CachedReply>()
         private val replyByTitle = ConcurrentHashMap<String, CachedReply>()
         private val recentDedup = ConcurrentHashMap<String, Long>()
+        private const val REPLY_TTL_MS = 30L * 60L * 1000L
+
+        private fun stripCountSuffix(raw: String): String {{
+            return raw.trim()
+                .replace(Regex("[ \t]*[(][0-9]+[^)]*[)][ \t]*$"), "")
+                .replace(Regex("[ \t]*•[ \t]*[0-9]+[ \t]+tin.*$", RegexOption.IGNORE_CASE), "")
+                .trim()
+        }}
 
         private fun normalizeTitle(raw: String): String =
-            raw.trim().lowercase().replace(Regex("[ \\t\\n\\r]+"), " ")
+            stripCountSuffix(raw).lowercase().replace(Regex("[ \t\n\r]+"), " ")
+
+        private fun isNoiseLine(raw: String): Boolean {{
+            val low = raw.trim().lowercase()
+            if (low.isEmpty()) return true
+            if (low.startsWith("bạn:") || low.startsWith("tôi:") || low == "đang gọi..." || low == "cuộc gọi đến") return true
+            if (Regex("^[0-9]+[ \t]+tin nhắn mới").containsMatchIn(low)) return true
+            if (Regex("^có[ \t]+[0-9]+[ \t]+tin nhắn").containsMatchIn(low)) return true
+            return false
+        }}
 
         fun sendQuickReply(context: Context, key: String, title: String, replyText: String): Boolean {{
             val cleanText = replyText.trim()
             if (cleanText.isEmpty()) return false
-            val cached = replyByKey[key] ?: replyByTitle[normalizeTitle(title)] ?: return false
-            val remoteInputs = cached.action.remoteInputs ?: return false
+            val now = System.currentTimeMillis()
+            var cached = if (key.isNotEmpty()) replyByKey[key] else null
+            if (cached == null && title.isNotEmpty()) {{
+                val norm = normalizeTitle(title)
+                cached = replyByTitle[norm]
+                if (cached == null && norm.length >= 2) {{
+                    for ((k, v) in replyByTitle.entries) {{
+                        if (now - v.timestamp <= REPLY_TTL_MS && (k == norm || k.startsWith("$norm:") || k.endsWith("@ $norm") || norm.startsWith("$k:"))) {{
+                            cached = v
+                            break
+                        }}
+                    }}
+                }}
+            }}
+            val targetCached = cached ?: return false
+            if (now - targetCached.timestamp > REPLY_TTL_MS) return false
+            val remoteInputs = targetCached.action.remoteInputs ?: return false
             if (remoteInputs.isEmpty()) return false
 
             return try {{
@@ -709,12 +742,18 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     bundle.putCharSequence(ri.resultKey, cleanText)
                 }}
                 RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
-                cached.action.actionIntent.send(context, 0, intent)
+                targetCached.action.actionIntent.send(context, 0, intent)
                 true
             }} catch (_: Exception) {{
                 false
             }}
         }}
+    }}
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {{
+        if (sbn == null) return
+        if (!zaloPackages.contains(sbn.packageName)) return
+        replyByKey.remove(sbn.key)
     }}
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {{
@@ -727,14 +766,15 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notification.extras ?: return
-        val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+        val rawTitle = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)
             ?: "").toString().trim()
-        var text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT)
-            ?: "").toString().trim()
-        var sender = title
+        val title = stripCountSuffix(rawTitle)
+        if (title.isEmpty()) return
 
+        val extracted = mutableListOf<Map<String, Any>>()
+
+        // 1. Ưu tiên đọc đầy đủ mảng EXTRA_MESSAGES (MessagingStyle Android)
         try {{
             val rawMsgs = if (Build.VERSION.SDK_INT >= 33) {{
                 extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
@@ -743,21 +783,96 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 extras.getParcelableArray(Notification.EXTRA_MESSAGES)
             }}
             if (rawMsgs != null && rawMsgs.isNotEmpty()) {{
-                val lastBundle = rawMsgs.last() as? Bundle
-                if (lastBundle != null) {{
-                    val msgText = lastBundle.getCharSequence("text")?.toString()?.trim() ?: ""
-                    val msgSender = lastBundle.getCharSequence("sender")?.toString()?.trim() ?: ""
-                    if (msgText.isNotEmpty()) text = msgText
-                    if (msgSender.isNotEmpty()) sender = msgSender
+                for (item in rawMsgs) {{
+                    val b = item as? Bundle ?: continue
+                    val msgText = b.getCharSequence("text")?.toString()?.trim() ?: ""
+                    if (isNoiseLine(msgText)) continue
+                    var msgSender = b.getCharSequence("sender")?.toString()?.trim() ?: ""
+                    if (msgSender.isEmpty() && Build.VERSION.SDK_INT >= 28) {{
+                        val person = if (Build.VERSION.SDK_INT >= 33) {{
+                            b.getParcelable("sender_person", Person::class.java)
+                        }} else {{
+                            @Suppress("DEPRECATION")
+                            b.getParcelable("sender_person") as? Person
+                        }}
+                        msgSender = person?.name?.toString()?.trim() ?: ""
+                    }}
+                    if (msgSender.isEmpty()) msgSender = title
+                    val msgTime = b.getLong("time", sbn.postTime)
+                    extracted.add(
+                        mapOf(
+                            "sender" to msgSender,
+                            "text" to msgText,
+                            "timestamp" to if (msgTime > 0L) msgTime else sbn.postTime
+                        )
+                    )
                 }}
             }}
         }} catch (_: Exception) {{}}
 
-        if (title.isEmpty() || text.isEmpty()) return
+        // 2. Fallback: EXTRA_TEXT_LINES (InboxStyle khi có nhiều tin liên tiếp)
+        if (extracted.isEmpty()) {{
+            try {{
+                val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                if (lines != null && lines.isNotEmpty()) {{
+                    for (cs in lines) {{
+                        val line = cs?.toString()?.trim() ?: ""
+                        if (isNoiseLine(line)) continue
+                        var lineSender = title
+                        var lineText = line
+                        val colonIdx = line.indexOf(':')
+                        if (colonIdx in 1..40) {{
+                            val maybeSender = line.substring(0, colonIdx).trim()
+                            val maybeText = line.substring(colonIdx + 1).trim()
+                            if (maybeSender.isNotEmpty() && maybeText.isNotEmpty()) {{
+                                lineSender = maybeSender
+                                lineText = maybeText
+                            }}
+                        }}
+                        if (!isNoiseLine(lineText)) {{
+                            extracted.add(
+                                mapOf(
+                                    "sender" to lineSender,
+                                    "text" to lineText,
+                                    "timestamp" to sbn.postTime
+                                )
+                            )
+                        }}
+                    }}
+                }}
+            }} catch (_: Exception) {{}}
+        }}
 
-        val lowerText = text.lowercase()
-        if (lowerText.startsWith("bạn:") || lowerText.startsWith("tôi:") || lowerText == "đang gọi...") return
-        if (Regex("^[0-9]+[ \\t]+tin nhắn mới").containsMatchIn(lowerText)) return
+        // 3. Fallback cuối: EXTRA_BIG_TEXT / EXTRA_TEXT
+        if (extracted.isEmpty()) {{
+            val fallbackText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+                ?: "").toString().trim()
+            if (!isNoiseLine(fallbackText)) {{
+                var fallbackSender = title
+                var cleanFallback = fallbackText
+                val colonIdx = fallbackText.indexOf(':')
+                if (colonIdx in 1..40 && fallbackText.indexOf("http") != 0) {{
+                    val maybeSender = fallbackText.substring(0, colonIdx).trim()
+                    val maybeText = fallbackText.substring(colonIdx + 1).trim()
+                    if (maybeSender.isNotEmpty() && maybeText.isNotEmpty() && !maybeSender.lowercase().startsWith("bạn")) {{
+                        fallbackSender = maybeSender
+                        cleanFallback = maybeText
+                    }}
+                }}
+                if (!isNoiseLine(cleanFallback)) {{
+                    extracted.add(
+                        mapOf(
+                            "sender" to fallbackSender,
+                            "text" to cleanFallback,
+                            "timestamp" to sbn.postTime
+                        )
+                    )
+                }}
+            }}
+        }}
+
+        if (extracted.isEmpty()) return
 
         var hasReplyAction = false
         val actions = notification.actions
@@ -775,20 +890,28 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }}
 
         val now = System.currentTimeMillis()
-        val dedupKey = "${{normalizeTitle(title)}}|${{text}}"
-        val prevTs = recentDedup[dedupKey]
-        if (prevTs != null && now - prevTs < 5000L) return
-        recentDedup[dedupKey] = now
-        if (recentDedup.size > 120) {{
-            recentDedup.entries.removeIf {{ now - it.value > 60000L }}
+        val freshItems = mutableListOf<Map<String, Any>>()
+        for (item in extracted) {{
+            val itemText = (item["text"] as? String) ?: continue
+            val dedupKey = "${{normalizeTitle(title)}}|${{itemText}}"
+            val prevTs = recentDedup[dedupKey]
+            if (prevTs != null && now - prevTs < 15000L) continue
+            recentDedup[dedupKey] = now
+            freshItems.add(item)
         }}
+        if (recentDedup.size > 200) {{
+            recentDedup.entries.removeIf {{ now - it.value > 120000L }}
+        }}
+        if (freshItems.isEmpty()) return
 
+        val lastItem = freshItems.last()
         MainActivity.dispatchZaloNotification(
             mapOf(
                 "key" to sbn.key,
                 "title" to title,
-                "sender" to sender,
-                "text" to text,
+                "sender" to ((lastItem["sender"] as? String) ?: title),
+                "text" to ((lastItem["text"] as? String) ?: ""),
+                "messages" to freshItems,
                 "hasReplyAction" to hasReplyAction,
                 "timestamp" to sbn.postTime
             )

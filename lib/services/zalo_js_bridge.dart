@@ -515,9 +515,9 @@ class ZaloJsBridge {
       '[data-id="btn_Send_Msg"], [data-id="btn_Chat_Send"], [data-translate-title="STR_SEND"], .send-btn-chatbar, .chat-input-btn-send, [title="Gửi"], [title*="Gửi"], a.send-btn, .z-send-btn, i.fa-send, i.fa-send-o, i.fa-Sent-msg_24_Filled, .fa-Sent-msg_24_Filled'
     );
     if (!sendEl) {
-      var bar = document.querySelector('#chat-input-content-id, .chat-input-container, .chat-input-v2');
+      var bar = document.querySelector('#chat-input-content-id, .chat-input-container, .chat-input-v2, #chatInput');
       if (bar) {
-        var btns = bar.querySelectorAll('div[role="button"], button, a');
+        var btns = bar.querySelectorAll('div[role="button"], button, a, .icon-only');
         for (var i = btns.length - 1; i >= 0; i--) {
           var t = ((btns[i].getAttribute('title') || '') + ' ' + (btns[i].getAttribute('data-id') || '') + ' ' + (btns[i].className || '')).toLowerCase();
           if (t.indexOf('send') !== -1 || t.indexOf('gửi') !== -1 || t.indexOf('sent') !== -1) {
@@ -529,45 +529,154 @@ class ZaloJsBridge {
     }
     if (!sendEl) return false;
     var clickable = sendEl.closest('button, a, div[role="button"], .send-btn-chatbar, .chat-input-btn-send') || sendEl;
+    try {
+      clickable.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      clickable.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    } catch (e) {}
     clickable.click();
     return true;
   }
 
-  window.__zaloWatchSendReply = function(replyText) {
-    try {
-      var text = (replyText || '').trim();
-      if (!text) return false;
+  function getEditorText(input, richBox) {
+    var raw = (input ? (input.innerText || input.textContent || '') : '') ||
+      (richBox ? (richBox.innerText || richBox.textContent || '') : '');
+    return raw.replace(/[\u200B\u00A0\s]+/g, '').trim();
+  }
 
-      var input = document.querySelector(
-        '#input_line_0, #richInput [contenteditable="true"], #richInput, div[contenteditable="true"][id*="input"], div[contenteditable="true"][role="textbox"], div[contenteditable="true"]'
+  function findMessageBubbleForQuote(quoteId, quoteText) {
+    if (quoteId) {
+      var byId = document.getElementById(quoteId);
+      if (byId) return byId;
+      try {
+        var byQid = document.querySelector('[data-qid="' + quoteId.replace(/"/g, '') + '"]');
+        if (byQid) return byQid;
+      } catch (e) {}
+    }
+    var wanted = normalizeTitle(quoteText || '').toLowerCase();
+    if (!wanted || wanted.length < 2) return null;
+    var snippet = wanted.slice(0, 40);
+    var nodes = Array.from(document.querySelectorAll(
+      '[id^="bb_msg_"], [data-id^="div_ReceivedMsg_"], .chat-item'
+    ));
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      var n = nodes[i];
+      if (n.classList.contains('me') || (n.getAttribute('data-id') || '').indexOf('SentMsg') !== -1) {
+        continue;
+      }
+      var txt = normalizeTitle(n.innerText || n.textContent || '').toLowerCase();
+      if (txt.indexOf(snippet) !== -1) {
+        return n;
+      }
+    }
+    return null;
+  }
+
+  function triggerZaloQuoteOnBubble(bubble, cb) {
+    if (!bubble) {
+      cb(false);
+      return;
+    }
+    try {
+      bubble.scrollIntoView({ block: 'center' });
+      var rect = bubble.getBoundingClientRect();
+      var cx = rect.left + Math.min(rect.width * 0.5, 80);
+      var cy = rect.top + Math.min(rect.height * 0.5, 24);
+      ['mouseenter', 'mouseover', 'mousemove'].forEach(function(evName) {
+        bubble.dispatchEvent(new MouseEvent(evName, {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy
+        }));
+      });
+    } catch (e) {}
+
+    setTimeout(function() {
+      var quoteBtn = bubble.querySelector(
+        '[data-id*="Quote"], [data-translate-title="STR_QUOTE"], [title="Trả lời"], [title*="Trả lời"], [title*="Quote"], .fa-Reply_24_Line, i.fa-quote'
+      ) || document.querySelector(
+        '.message-action-list [data-id*="Quote"], .message-action-list [title*="Trả lời"], .message-action-list [title*="Quote"], .msg-action-bar [title*="Trả lời"]'
       );
-      if (!input) {
-        postToFlutter({ type: 'error', message: 'Không tìm thấy ô nhập tin nhắn Zalo Web để tự trả lời.' });
+      if (quoteBtn) {
+        var clickTarget = quoteBtn.closest('button, a, div[role="button"], .z--btn') || quoteBtn;
+        clickTarget.click();
+        setTimeout(function() { cb(true); }, 220);
+        return;
+      }
+      // Fallback: menu chuột phải trên bong bóng tin nhắn -> bấm "Trả lời"
+      try {
+        var r2 = bubble.getBoundingClientRect();
+        bubble.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: r2.left + 24,
+          clientY: r2.top + 16
+        }));
+      } catch (e) {}
+      setTimeout(function() {
+        var menuItems = document.querySelectorAll('.zmenu-item, [role="menuitem"], .popover-v2 .truncate, .z-menu-item');
+        for (var i = 0; i < menuItems.length; i++) {
+          var label = normalizeTitle(menuItems[i].innerText || menuItems[i].textContent || '').toLowerCase();
+          if (label === 'trả lời' || label === 'quote' || label === 'reply') {
+            var mi = menuItems[i].closest('.zmenu-item, [role="menuitem"], .z-menu-item') || menuItems[i];
+            mi.click();
+            setTimeout(function() { cb(true); }, 220);
+            return;
+          }
+        }
+        cb(false);
+      }, 220);
+    }, 220);
+  }
+
+  function sendSingleReplyNow(replyText, quoteId, quoteText, onDone) {
+    try {
+      var baseText = (replyText || '').trim();
+      if (!baseText) {
+        if (onDone) onDone(false);
         return false;
       }
 
-      window.__zaloWatchAllowFocus = true;
-      input.click();
-      input.focus();
+      var hasQuoteReq = !!(quoteId || quoteText);
+      var bubble = hasQuoteReq ? findMessageBubbleForQuote(quoteId, quoteText) : null;
 
-      try {
-        var range = document.createRange();
-        range.selectNodeContents(input);
-        var sel = window.getSelection();
-        if (sel) {
-          sel.removeAllRanges();
-          sel.addRange(range);
+      var proceedFillAndSend = function(quotedNative) {
+        var text = baseText;
+        if (hasQuoteReq && !quotedNative && quoteText) {
+          var shortQ = quoteText.trim();
+          if (shortQ.length > 45) shortQ = shortQ.slice(0, 45) + '...';
+          text = '↩ "' + shortQ + '": ' + baseText;
         }
-      } catch (e) {}
 
-      // Cách 1: execCommand insertText
-      try {
-        document.execCommand('selectAll', false, null);
-        document.execCommand('insertText', false, text);
-      } catch (e) {}
+        var richBox = document.querySelector('#richInput');
+        var input = document.querySelector(
+          '#input_line_0, #richInput [contenteditable="true"], #richInput, div[contenteditable="true"][id*="input"], div[contenteditable="true"][role="textbox"], div[contenteditable="true"]'
+        );
+        if (!input) {
+          postToFlutter({ type: 'error', message: 'Không tìm thấy ô nhập tin nhắn Zalo Web để tự trả lời.' });
+          if (onDone) onDone(false);
+          return;
+        }
 
-      // Cách 2: ClipboardEvent paste (tương thích cao với Zalo Web React editor)
-      if (((input.innerText || input.textContent || '').trim()).length === 0) {
+        window.__zaloWatchAllowFocus = true;
+        if (richBox) {
+          try { richBox.click(); } catch (e) {}
+        }
+        input.click();
+        input.focus();
+
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(input);
+          var sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch (e) {}
+
+        // Cách 1 (Ưu tiên cho React editor Zalo Web): ClipboardEvent paste
         try {
           var dt = new DataTransfer();
           dt.setData('text/plain', text);
@@ -577,52 +686,112 @@ class ZaloJsBridge {
             clipboardData: dt
           });
           input.dispatchEvent(pasteEvt);
+          if (getEditorText(input, richBox).length === 0 && richBox && richBox !== input) {
+            richBox.dispatchEvent(pasteEvt);
+          }
         } catch (e) {}
-      }
 
-      // Cách 3: Gán trực tiếp + InputEvent
-      if (((input.innerText || input.textContent || '').trim()).length === 0) {
-        input.textContent = text;
-        input.dispatchEvent(new InputEvent('input', {
-          bubbles: true,
-          cancelable: true,
-          inputType: 'insertText',
-          data: text
-        }));
-      }
+        // Cách 2: execCommand insertText
+        if (getEditorText(input, richBox).length === 0) {
+          try {
+            document.execCommand('selectAll', false, null);
+            document.execCommand('insertText', false, text);
+          } catch (e) {}
+        }
 
-      setTimeout(function() {
-        var clicked = clickZaloSendButton();
-        if (!clicked) {
-          dispatchEnterKey(input);
+        // Cách 3: Gán trực tiếp + beforeinput + input event
+        if (getEditorText(input, richBox).length === 0) {
+          try {
+            input.dispatchEvent(new InputEvent('beforeinput', {
+              bubbles: true,
+              cancelable: true,
+              inputType: 'insertText',
+              data: text
+            }));
+          } catch (e) {}
+          input.textContent = text;
+          input.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: text
+          }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
         }
 
         setTimeout(function() {
-          var remaining = (input.innerText || input.textContent || '').trim();
-          if (remaining.length > 0) {
+          var clicked = clickZaloSendButton();
+          if (!clicked) {
             dispatchEnterKey(input);
-            clickZaloSendButton();
+            if (richBox && richBox !== input) dispatchEnterKey(richBox);
           }
+
           setTimeout(function() {
-            var finalRem = (input.innerText || input.textContent || '').replace(/[\u200B\u00A0\s]+/g, '').trim();
-            window.__zaloWatchAllowFocus = false;
-            if (finalRem.length === 0) {
-              postToFlutter({ type: 'reply_sent', ok: true, text: text });
-            } else {
-              postToFlutter({
-                type: 'error',
-                message: 'Đã điền tin trả lời vào ô chat nhưng Zalo Web chưa bấm Gửi được. Hãy kiểm tra kết nối hoặc mở thẳng nhóm.'
-              });
+            if (getEditorText(input, richBox).length > 0) {
+              dispatchEnterKey(input);
+              if (richBox && richBox !== input) dispatchEnterKey(richBox);
+              clickZaloSendButton();
             }
+            setTimeout(function() {
+              var finalRem = getEditorText(input, richBox);
+              window.__zaloWatchAllowFocus = false;
+              if (finalRem.length === 0) {
+                postToFlutter({
+                  type: 'reply_sent',
+                  ok: true,
+                  text: text,
+                  quoteText: quoteText || ''
+                });
+                if (onDone) onDone(true);
+              } else {
+                postToFlutter({
+                  type: 'error',
+                  message: 'Đã điền tin trả lời vào ô chat nhưng Zalo Web chưa bấm Gửi được. Hãy kiểm tra kết nối hoặc mở thẳng nhóm.'
+                });
+                if (onDone) onDone(false);
+              }
+            }, 320);
           }, 300);
-        }, 280);
-      }, 240);
+        }, 320);
+      };
+
+      if (hasQuoteReq && bubble) {
+        triggerZaloQuoteOnBubble(bubble, proceedFillAndSend);
+      } else {
+        proceedFillAndSend(false);
+      }
       return true;
     } catch (e) {
       window.__zaloWatchAllowFocus = false;
       postToFlutter({ type: 'error', message: 'sendReply: ' + e.message });
+      if (onDone) onDone(false);
       return false;
     }
+  }
+
+  window.__zaloWatchSendReply = function(replyText, quoteId, quoteText) {
+    return sendSingleReplyNow(replyText, quoteId || '', quoteText || '', null);
+  };
+
+  window.__zaloWatchSendReplyQueue = function(items) {
+    if (!Array.isArray(items) || items.length === 0) return false;
+    var idx = 0;
+    function next() {
+      if (idx >= items.length) return;
+      var cur = items[idx++];
+      sendSingleReplyNow(
+        cur.replyText || '',
+        cur.quoteMessageId || '',
+        cur.quoteMessageText || '',
+        function(ok) {
+          if (ok && idx < items.length) {
+            setTimeout(next, 500);
+          }
+        }
+      );
+    }
+    next();
+    return true;
   };
 
   function findExactNodeInList(wanted, selector) {
@@ -785,8 +954,16 @@ class ZaloJsBridge {
     return 'window.__zaloWatchClickFileDownload(${jsonEncode(fileName)});';
   }
 
-  static String buildSendReplyCall(String replyText) {
-    return 'window.__zaloWatchSendReply(${jsonEncode(replyText)});';
+  static String buildSendReplyCall(
+    String replyText, {
+    String quoteMessageId = '',
+    String quoteMessageText = '',
+  }) {
+    return 'window.__zaloWatchSendReply(${jsonEncode(replyText)}, ${jsonEncode(quoteMessageId)}, ${jsonEncode(quoteMessageText)});';
+  }
+
+  static String buildSendRepliesQueueCall(List<Map<String, String>> items) {
+    return 'window.__zaloWatchSendReplyQueue(${jsonEncode(items)});';
   }
 
   static String buildOpenConversationCall(String targetName) {
