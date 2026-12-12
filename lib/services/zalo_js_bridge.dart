@@ -166,14 +166,19 @@ class ZaloJsBridge {
   function extractConversationTitle(el) {
     if (!el) return '';
     var titleEl = el.querySelector(
-      '.conv-item-title__name, [data-id="lbl_Conv_Name"], .conv-name, .conv-item-title .truncate, [class*="conv-name"], [class*="search-item__name"], [class*="contact-item__name"], .txt-highlight, span[title]'
+      '.conv-item-title__name, [data-id="lbl_Conv_Name"], .conv-name, .conv-item-title .truncate, [class*="conv-name"], [class*="search-item__name"], [class*="contact-item__name"], [class*="item-title"], span[title]'
     );
     if (titleEl) {
       var direct = normalizeTitle(titleEl.getAttribute('title') || titleEl.innerText || titleEl.textContent || '');
       if (direct) return direct;
     }
     var fallback = el.querySelector('.truncate, [class*="title"], [class*="name"]');
-    return fallback ? normalizeTitle(fallback.getAttribute('title') || fallback.innerText || fallback.textContent || '') : '';
+    if (fallback) {
+      var fb = normalizeTitle(fallback.getAttribute('title') || fallback.innerText || fallback.textContent || '');
+      if (fb) return fb;
+    }
+    var rawLines = (el.innerText || el.textContent || '').split(/\r?\n/).map(normalizeTitle).filter(Boolean);
+    return rawLines.length > 0 ? rawLines[0] : '';
   }
 
   function getActiveChatFullName() {
@@ -266,6 +271,34 @@ class ZaloJsBridge {
     return false;
   }
 
+
+  function extractAvatarUrl(el) {
+    try {
+      if (!el) return '';
+      var avatarWrap = el.querySelector('.zavatar-container, .zavatar, [class*="zavatar"], [class*="avatar"]') || el;
+      var imgs = avatarWrap.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        var src = (img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '').trim();
+        if (!src) continue;
+        if (src.indexOf('http://') === 0 || src.indexOf('https://') === 0 || src.indexOf('data:image/') === 0) {
+          if (src.indexOf('.svg') !== -1 && imgs.length > 1) continue;
+          return src;
+        }
+      }
+      var bgNodes = avatarWrap.querySelectorAll('[style*="background-image"], .zavatar-img, .a-child');
+      for (var j = 0; j < bgNodes.length; j++) {
+        var bg = window.getComputedStyle(bgNodes[j]).backgroundImage || bgNodes[j].style.backgroundImage || '';
+        var m = bg.match(/url\(["']?(https?:\/\/[^"')]+|data:image\/[^"')]+)["']?\)/i);
+        if (m && m[1]) return m[1];
+      }
+      var selfBg = window.getComputedStyle(avatarWrap).backgroundImage || '';
+      var m2 = selfBg.match(/url\(["']?(https?:\/\/[^"')]+|data:image\/[^"')]+)["']?\)/i);
+      if (m2 && m2[1]) return m2[1];
+    } catch (e) {}
+    return '';
+  }
+
   window.__zaloWatchScanConversations = function() {
     try {
       tryAutoClickActivateDialog();
@@ -286,10 +319,12 @@ class ZaloJsBridge {
         var unread = badgeEl ? parseInt((badgeEl.innerText || '0').replace(/\D/g, ''), 10) || 0 : 0;
 
         var isGroup = !!el.querySelector('[class*="group"], .fa-users, [data-id*="Group"]') || name.indexOf(',') !== -1;
+        var avatarUrl = extractAvatarUrl(el);
 
         results.push({
           id: name,
           name: name,
+          avatarUrl: avatarUrl,
           isGroup: isGroup,
           lastMessagePreview: preview,
           unreadCount: unread
@@ -839,24 +874,67 @@ class ZaloJsBridge {
     return true;
   };
 
-  function findExactNodeInList(wanted, selector) {
-    var wantedLower = wanted.toLowerCase();
+  function normalizeForMatch(s) {
+    var out = normalizeTitle(s || '');
+    if (out.normalize) {
+      try { out = out.normalize('NFC'); } catch (e) {}
+    }
+    return out.replace(/\.{2,}$|…+$/g, '').trim().toLowerCase();
+  }
+
+  function foldVietnameseJs(s) {
+    var out = normalizeForMatch(s);
+    if (out.normalize) {
+      try { out = out.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+    }
+    return out.replace(/đ/g, 'd').replace(/[^a-z0-9\s()\-]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function titlesMatch(candidateTitle, wantedTitle, allowFuzzy) {
+    var cNorm = normalizeForMatch(candidateTitle);
+    var wNorm = normalizeForMatch(wantedTitle);
+    if (!cNorm || !wNorm) return 0;
+    if (cNorm === wNorm) return 100;
+    var cFold = foldVietnameseJs(candidateTitle);
+    var wFold = foldVietnameseJs(wantedTitle);
+    if (cFold && wFold && cFold === wFold) return 95;
+    // Khớp tiền tố khi Zalo Web cắt ngắn tên nhóm bằng "..." hoặc "…"
+    var isTrunc = /(\.{2,}|…)\s*$/.test(candidateTitle || '') || /(\.{2,}|…)\s*$/.test(wantedTitle || '');
+    if (isTrunc && cNorm.length >= 6 && wNorm.indexOf(cNorm) === 0) return 90;
+    if (isTrunc && wNorm.length >= 6 && cNorm.indexOf(wNorm) === 0) return 90;
+    if (cFold.length >= 8 && wFold.indexOf(cFold) === 0) return 85;
+    if (wFold.length >= 8 && cFold.indexOf(wFold) === 0) return 85;
+    if (allowFuzzy && cFold.length >= 5 && wFold.length >= 5) {
+      if (cFold.indexOf(wFold) !== -1 || wFold.indexOf(cFold) !== -1) return 70;
+    }
+    return 0;
+  }
+
+  function clickZaloItem(el) {
+    if (!el) return;
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.click(); } catch (e) {}
+  }
+
+  function findExactNodeInList(wanted, selector, allowFuzzy) {
     var items = Array.from(document.querySelectorAll(selector));
-    var exactNode = null;
-    var caseInsensitiveNode = null;
+    var bestNode = null;
+    var bestScore = 0;
     for (var i = 0; i < items.length; i++) {
       var el = items[i];
+      if (!el || el.offsetParent === null) continue;
       var title = extractConversationTitle(el);
       if (!title) continue;
-      if (title === wanted) {
-        exactNode = el;
-        break;
-      }
-      if (!caseInsensitiveNode && title.toLowerCase() === wantedLower) {
-        caseInsensitiveNode = el;
+      var score = titlesMatch(title, wanted, !!allowFuzzy);
+      if (score > bestScore) {
+        bestScore = score;
+        bestNode = el;
+        if (score >= 100) break;
       }
     }
-    return exactNode || caseInsensitiveNode;
+    return bestNode;
   }
 
   function clearZaloSearchBox(searchInput) {
@@ -1014,13 +1092,27 @@ class ZaloJsBridge {
       var wanted = normalizeTitle(targetName);
       if (!wanted) return false;
 
-      var listSelector = '.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"]';
+      var listSelector = '.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"], .msg-item';
+      var searchInputSelector = '#contact-search-input, input[data-id="txt_Main_Search"], input[placeholder*="Tìm kiếm"], input[placeholder*="Search"], .search-input input';
+
+      // Bước 0: Đợi Zalo Web tải xong danh sách hội thoại / ô tìm kiếm (tối đa 8 giây) & tự bấm Kích hoạt nếu có
+      for (var waitTry = 0; waitTry < 16; waitTry++) {
+        tryAutoClickActivateDialog();
+        var activeNow = getActiveChatFullName();
+        if (activeNow && titlesMatch(activeNow, wanted, false) >= 85) {
+          postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'already_open' });
+          return true;
+        }
+        if (document.querySelector(listSelector) || document.querySelector(searchInputSelector)) {
+          break;
+        }
+        await new Promise(function(r) { setTimeout(r, 500); });
+      }
 
       // Bước 1: Tìm trong danh sách hội thoại đang hiển thị
-      var chosen = findExactNodeInList(wanted, listSelector);
+      var chosen = findExactNodeInList(wanted, listSelector, false);
       if (chosen) {
-        chosen.scrollIntoView({ behavior: 'instant', block: 'center' });
-        chosen.click();
+        clickZaloItem(chosen);
         postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'list' });
         return true;
       }
@@ -1031,39 +1123,41 @@ class ZaloJsBridge {
       );
       if (backBtn) {
         backBtn.click();
-        await new Promise(function(r) { setTimeout(r, 380); });
-        chosen = findExactNodeInList(wanted, listSelector);
+        await new Promise(function(r) { setTimeout(r, 500); });
+        chosen = findExactNodeInList(wanted, listSelector, false);
         if (chosen) {
-          chosen.scrollIntoView({ behavior: 'instant', block: 'center' });
-          chosen.click();
+          clickZaloItem(chosen);
           postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'list' });
           return true;
         }
       }
 
       // Bước 3: Dùng ô Tìm kiếm của Zalo Web để tìm nhóm/người dùng bị ẩn khỏi danh sách ảo
-      var searchInput = document.querySelector(
-        '#contact-search-input, input[data-id="txt_Main_Search"], input[placeholder*="Tìm kiếm"], .search-input input'
-      );
+      var searchInput = document.querySelector(searchInputSelector);
       if (searchInput) {
         window.__zaloWatchAllowFocus = true;
         searchInput.click();
         searchInput.focus();
         setNativeInputValue(searchInput, wanted);
-        await new Promise(function(r) { setTimeout(r, 900); });
+        try {
+          searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, data: wanted, inputType: 'insertText' }));
+        } catch (e) {}
 
         var searchResultSelector =
-          '[data-id^="div_SearchResult_"], .global-search-item, .search-result-item, [id*="search-result"] [role="listitem"], [class*="search-item"], [class*="contact-item"], .conv-item';
-        chosen = findExactNodeInList(wanted, searchResultSelector);
-        if (chosen) {
-          chosen.scrollIntoView({ behavior: 'instant', block: 'center' });
-          chosen.click();
-          setTimeout(function() {
-            clearZaloSearchBox(searchInput);
-            window.__zaloWatchAllowFocus = false;
-          }, 300);
-          postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'search' });
-          return true;
+          '[data-id^="div_SearchResult_"], [data-id^="div_GlobalSearch_"], .global-search-item, .search-result-item, #search-result-container [role="listitem"], [id*="search-result"] [role="listitem"], [class*="search-item"], [class*="contact-item"], .conv-item';
+
+        for (var sTry = 0; sTry < 6; sTry++) {
+          await new Promise(function(r) { setTimeout(r, 450); });
+          chosen = findExactNodeInList(wanted, searchResultSelector, sTry >= 3);
+          if (chosen) {
+            clickZaloItem(chosen);
+            setTimeout(function() {
+              clearZaloSearchBox(searchInput);
+              window.__zaloWatchAllowFocus = false;
+            }, 350);
+            postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'search' });
+            return true;
+          }
         }
         clearZaloSearchBox(searchInput);
         window.__zaloWatchAllowFocus = false;

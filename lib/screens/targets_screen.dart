@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../models/knowledge_file.dart';
 import '../models/monitored_target.dart';
@@ -17,6 +18,111 @@ class _TargetsScreenState extends State<TargetsScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
   String _filterMode = 'all'; // all | monitored | group | personal
+  final Set<String> _expandedTargetIds = {};
+
+  void _toggleTargetExpanded(String id) {
+    setState(() {
+      if (_expandedTargetIds.contains(id)) {
+        _expandedTargetIds.remove(id);
+      } else {
+        _expandedTargetIds.add(id);
+      }
+    });
+  }
+
+  Widget _buildFallbackAvatar(MonitoredTarget t) {
+    return Container(
+      width: 46,
+      height: 46,
+      decoration: BoxDecoration(
+        color: t.isMonitored ? AppTheme.primary : const Color(0xFFE2E8F0),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Icon(
+        t.isGroup ? Icons.groups_rounded : Icons.person_rounded,
+        color: t.isMonitored ? Colors.white : AppTheme.textSecondary,
+        size: 22,
+      ),
+    );
+  }
+
+  Widget _buildTargetAvatar(MonitoredTarget t) {
+    final url = t.avatarUrl.trim();
+    Widget imageWidget;
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      imageWidget = ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Image.network(
+          url,
+          width: 46,
+          height: 46,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _buildFallbackAvatar(t),
+        ),
+      );
+    } else if (url.startsWith('data:image/')) {
+      final commaIdx = url.indexOf(',');
+      if (commaIdx > 0) {
+        try {
+          final bytes = base64Decode(url.substring(commaIdx + 1));
+          imageWidget = ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Image.memory(
+              bytes,
+              width: 46,
+              height: 46,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _buildFallbackAvatar(t),
+            ),
+          );
+        } catch (_) {
+          imageWidget = _buildFallbackAvatar(t);
+        }
+      } else {
+        imageWidget = _buildFallbackAvatar(t);
+      }
+    } else {
+      imageWidget = _buildFallbackAvatar(t);
+    }
+
+    return Container(
+      width: 46,
+      height: 46,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: t.isMonitored
+              ? AppTheme.primary.withValues(alpha: 0.45)
+              : AppTheme.border,
+          width: t.isMonitored ? 1.4 : 1,
+        ),
+      ),
+      child: imageWidget,
+    );
+  }
+
+  String _buildCompactStatusLine(MonitoredTarget t) {
+    if (!t.isMonitored) {
+      if (t.lastMessagePreview.trim().isNotEmpty) {
+        return t.lastMessagePreview.trim();
+      }
+      return t.isGroup ? 'Nhóm chat • Chưa theo dõi' : 'Cá nhân • Chưa theo dõi';
+    }
+    final parts = <String>[t.alertLevel.shortLabel];
+    if (t.speakNotification) {
+      parts.add('Đọc ${(t.voiceVolume * 100).round()}%');
+    }
+    if (t.autoReplyEnabled) {
+      parts.add('Tự trả lời');
+    }
+    if (t.aiPersonaNotes.trim().isNotEmpty) {
+      parts.add('AI đã học');
+    }
+    if (t.knowledgeFiles.isNotEmpty) {
+      parts.add('${t.knowledgeFiles.length} file');
+    }
+    return parts.join(' • ');
+  }
 
   static const List<int> _contextCountOptions = [-1, 0, 5, 10, 15, 20, 30, 50];
 
@@ -585,156 +691,133 @@ class _TargetsScreenState extends State<TargetsScreen> {
                       ),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  Container(
-                                    width: 44,
-                                    height: 44,
-                                    decoration: BoxDecoration(
-                                      color: t.isMonitored
-                                          ? AppTheme.primary
-                                          : const Color(0xFFE2E8F0),
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    child: Icon(
-                                      t.isGroup
-                                          ? Icons.groups_rounded
-                                          : Icons.person_rounded,
-                                      color: t.isMonitored
-                                          ? Colors.white
-                                          : AppTheme.textSecondary,
-                                      size: 22,
-                                    ),
-                                  ),
-                                  if (t.unreadCount > 0)
-                                    Positioned(
-                                      right: -4,
-                                      top: -4,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppTheme.danger,
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          border: Border.all(
-                                              color: Colors.white, width: 1.5),
-                                        ),
-                                        child: Text(
-                                          '${t.unreadCount}',
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w700,
+                              Tooltip(
+                                message: 'Chạm vào ảnh đại diện để mở Zalo Web',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () => c.openTargetInWebView(t.name),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      _buildTargetAvatar(t),
+                                      if (t.unreadCount > 0)
+                                        Positioned(
+                                          right: -4,
+                                          top: -4,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppTheme.danger,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                  color: Colors.white,
+                                                  width: 1.5),
+                                            ),
+                                            child: Text(
+                                              '${t.unreadCount}',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ),
-                                ],
+                                    ],
+                                  ),
+                                ),
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      t.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 15,
-                                        color: AppTheme.textPrimary,
-                                      ),
-                                    ),
-                                    if (t.isMonitored) ...[
-                                      const SizedBox(height: 3),
-                                      Wrap(
-                                        spacing: 6,
-                                        runSpacing: 4,
-                                        children: [
-                                          AppTagPill(
-                                            label: t.alertLevel.shortLabel,
-                                            color: levelColor,
-                                            icon: _alertLevelIcon(t.alertLevel),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () => _toggleTargetExpanded(t.id),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 3, horizontal: 2),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                t.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 15,
+                                                  color: AppTheme.textPrimary,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Row(
+                                                children: [
+                                                  if (t.isMonitored) ...[
+                                                    Icon(
+                                                      _alertLevelIcon(
+                                                          t.alertLevel),
+                                                      size: 13,
+                                                      color: levelColor,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                  ],
+                                                  Expanded(
+                                                    child: Text(
+                                                      _buildCompactStatusLine(
+                                                          t),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight: t
+                                                                .isMonitored
+                                                            ? FontWeight.w600
+                                                            : FontWeight.w400,
+                                                        color: t.isMonitored
+                                                            ? levelColor
+                                                            : AppTheme
+                                                                .textSecondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
                                           ),
-                                          if (t.speakNotification)
-                                            AppTagPill(
-                                              label:
-                                                  'Đọc ${(t.voiceVolume * 100).round()}%',
-                                              color: const Color(0xFF7C3AED),
-                                              icon: Icons.volume_up_rounded,
-                                            ),
-                                          if (hasRole)
-                                            AppTagPill(
-                                              label: t.myRoleNote.trim(),
-                                              color: const Color(0xFF0F766E),
-                                              icon: Icons.badge_rounded,
-                                            ),
-                                          if (t.aiPersonaNotes.trim().isNotEmpty)
-                                            const AppTagPill(
-                                              label: 'AI đã học',
-                                              color: Color(0xFF0284C7),
-                                              icon: Icons.auto_awesome_rounded,
-                                            ),
-                                          if (t.knowledgeFiles.isNotEmpty)
-                                            AppTagPill(
-                                              label: '${t.knowledgeFiles.length} file bộ não',
-                                              color: const Color(0xFF059669),
-                                              icon: Icons.psychology_rounded,
-                                            ),
-                                        ],
-                                      ),
-                                    ] else if (t.lastMessagePreview.isNotEmpty) ...[
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        t.lastMessagePreview,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          color: AppTheme.textSecondary,
                                         ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton.tonalIcon(
-                                onPressed: () => c.openTargetInWebView(t.name),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.primarySoft,
-                                  foregroundColor: AppTheme.primary,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
+                                        const SizedBox(width: 6),
+                                        Icon(
+                                          _expandedTargetIds.contains(t.id)
+                                              ? Icons.keyboard_arrow_up_rounded
+                                              : Icons
+                                                  .keyboard_arrow_down_rounded,
+                                          color: AppTheme.textSecondary,
+                                          size: 20,
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                                icon: const Icon(Icons.open_in_new_rounded,
-                                    size: 15),
-                                label: const Text(
-                                  'Mở',
-                                  style: TextStyle(fontSize: 12),
                                 ),
                               ),
                             ],
                           ),
+                          if (_expandedTargetIds.contains(t.id)) ...[
                           const SizedBox(height: 10),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -1452,6 +1535,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                               ),
                             ),
+                          ],
                           ],
                         ],
                       ),

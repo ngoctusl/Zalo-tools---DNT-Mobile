@@ -721,6 +721,7 @@ class AppController extends ChangeNotifier {
       final preview = raw['lastMessagePreview'] as String? ?? '';
       final unread = (raw['unreadCount'] as num?)?.toInt() ?? 0;
       final isGroup = raw['isGroup'] as bool? ?? true;
+      final avatarUrl = (raw['avatarUrl'] as String? ?? '').trim();
 
       if (map.containsKey(key)) {
         final existing = map[key]!;
@@ -741,11 +742,15 @@ class AppController extends ChangeNotifier {
           _pendingAutoOpenKeys.add(key);
         }
 
+        final nextAvatar =
+            avatarUrl.isNotEmpty ? avatarUrl : existing.avatarUrl;
         if (existing.lastMessagePreview != preview ||
-            existing.unreadCount != unread) {
+            existing.unreadCount != unread ||
+            existing.avatarUrl != nextAvatar) {
           map[key] = existing.copyWith(
             lastMessagePreview: preview,
             unreadCount: unread,
+            avatarUrl: nextAvatar,
           );
           changed = true;
         }
@@ -753,6 +758,7 @@ class AppController extends ChangeNotifier {
         map[key] = MonitoredTarget(
           id: raw['id'] as String? ?? name,
           name: name,
+          avatarUrl: avatarUrl,
           isGroup: isGroup,
           lastMessagePreview: preview,
           unreadCount: unread,

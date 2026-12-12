@@ -69,6 +69,7 @@ extension AutoReplyModeMeta on AutoReplyMode {
 class MonitoredTarget {
   final String id;
   final String name;
+  final String avatarUrl;
   final bool isGroup;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
@@ -90,6 +91,7 @@ class MonitoredTarget {
   const MonitoredTarget({
     required this.id,
     required this.name,
+    this.avatarUrl = '',
     this.isGroup = true,
     this.isMonitored = false,
     this.alertLevel = MonitorAlertLevel.phoneNotification,
@@ -113,6 +115,7 @@ class MonitoredTarget {
   MonitoredTarget copyWith({
     String? id,
     String? name,
+    String? avatarUrl,
     bool? isGroup,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
@@ -135,6 +138,7 @@ class MonitoredTarget {
     return MonitoredTarget(
       id: id ?? this.id,
       name: name ?? this.name,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       isGroup: isGroup ?? this.isGroup,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
@@ -160,6 +164,7 @@ class MonitoredTarget {
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
+        'avatarUrl': avatarUrl,
         'isGroup': isGroup,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
@@ -201,6 +206,7 @@ class MonitoredTarget {
     return MonitoredTarget(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
+      avatarUrl: json['avatarUrl'] as String? ?? '',
       isGroup: json['isGroup'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,
