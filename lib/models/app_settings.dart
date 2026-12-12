@@ -266,7 +266,7 @@ class AppSettings {
     this.useDesktopUserAgent = true,
     this.autoScanEnabled = true,
     this.scanIntervalSeconds = 15,
-    this.autoReplyCooldownSeconds = 120,
+    this.autoReplyCooldownSeconds = 15,
     this.autoScheduleReminders = true,
     this.defaultReminderMode = ReminderAlertMode.alarmFullScreenVoice,
     this.defaultLeadMinutes = 15,
@@ -481,7 +481,7 @@ class AppSettings {
       autoScanEnabled: json['autoScanEnabled'] as bool? ?? true,
       scanIntervalSeconds: (json['scanIntervalSeconds'] as num?)?.toInt() ?? 15,
       autoReplyCooldownSeconds:
-          (json['autoReplyCooldownSeconds'] as num?)?.toInt() ?? 120,
+          (json['autoReplyCooldownSeconds'] as num?)?.toInt() ?? 15,
       autoScheduleReminders: json['autoScheduleReminders'] as bool? ?? true,
       defaultReminderMode: reminderMode,
       defaultLeadMinutes: (json['defaultLeadMinutes'] as num?)?.toInt() ?? 15,

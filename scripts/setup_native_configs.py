@@ -606,6 +606,7 @@ class MainActivity : FlutterActivity() {{
                     try {{
                         if (enabled) {{
                             ZaloKeepAliveService.start(this)
+                            ZaloNotificationListenerService.ensureBound(this)
                         }} else {{
                             ZaloKeepAliveService.stop(this)
                         }}
@@ -624,6 +625,9 @@ class MainActivity : FlutterActivity() {{
                 }}
                 "getActiveZaloConversations" -> {{
                     result.success(ZaloNotificationListenerService.getActiveZaloConversations())
+                }}
+                "drainNativeReplyLogs" -> {{
+                    result.success(ZaloNotificationListenerService.drainNativeReplyLogs(this))
                 }}
                 else -> result.notImplemented()
             }}
@@ -670,24 +674,64 @@ class MainActivity : FlutterActivity() {{
     target.write_text(kt_code, encoding="utf-8")
     print(f"[OK] Patched {target} with file_picker + permissions + zalo_notif MethodChannels")
 
-    # Generate ZaloNotificationListenerService.kt (reads full MessagingStyle/InboxStyle Zalo phone notifications without dismissing them & replies via RemoteInput even on lock screen)
+    # Generate ZaloNotificationListenerService.kt (Full Native Background / Lock-Screen AI Auto-Reply + TTS Engine)
     listener_kt = f"""package {pkg_name}
 
 import android.app.Notification
 import android.app.Person
 import android.app.RemoteInput
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.speech.tts.TextToSpeech
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 class ZaloNotificationListenerService : NotificationListenerService() {{
     data class CachedReply(
         val action: Notification.Action,
         val timestamp: Long
+    )
+
+    data class BufferedMsg(
+        val sender: String,
+        val text: String,
+        val timestamp: Long
+    )
+
+    data class NativeTarget(
+        val name: String,
+        val isMonitored: Boolean,
+        val autoReplyEnabled: Boolean,
+        val autoReplyMode: String,
+        val autoReplyPrompt: String,
+        val myRoleNote: String,
+        val speakNotification: Boolean,
+        val voiceVolume: Float
+    )
+
+    data class NativeApiProfile(
+        val name: String,
+        val provider: String,
+        val apiKey: String,
+        val model: String,
+        val baseUrl: String
     )
 
     companion object {{
@@ -697,7 +741,18 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         private val replyByKey = ConcurrentHashMap<String, CachedReply>()
         private val replyByTitle = ConcurrentHashMap<String, CachedReply>()
         private val recentDedup = ConcurrentHashMap<String, Long>()
+        private val selfEchoCache = ConcurrentHashMap<String, Long>()
+        private val lastNativeReplyAt = ConcurrentHashMap<String, Long>()
+        private val nativeHistory = ConcurrentHashMap<String, MutableList<String>>()
+        private val debounceBuffers = ConcurrentHashMap<String, MutableList<BufferedMsg>>()
+        private val debounceTasks = ConcurrentHashMap<String, ScheduledFuture<*>>()
+        private val latestKeyByTarget = ConcurrentHashMap<String, String>()
+        private val latestTitleByTarget = ConcurrentHashMap<String, String>()
+        private val worker = Executors.newScheduledThreadPool(2)
         private const val REPLY_TTL_MS = 30L * 60L * 1000L
+        private const val NATIVE_LOG_PREFS = "zalo_dnt_native_logs"
+        private const val NATIVE_LOG_KEY = "pending_logs_json"
+        private val logLock = Any()
 
         private fun stripCountSuffix(raw: String): String {{
             return raw.trim()
@@ -716,6 +771,33 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             if (Regex("^[0-9]+[ \\t]+tin nhắn mới").containsMatchIn(low)) return true
             if (Regex("^có[ \\t]+[0-9]+[ \\t]+tin nhắn").containsMatchIn(low)) return true
             return false
+        }}
+
+        fun ensureBound(context: Context) {{
+            if (activeInstance != null) return
+            try {{
+                val enabled = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                )?.contains(context.packageName) == true
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {{
+                    requestRebind(
+                        ComponentName(context, ZaloNotificationListenerService::class.java)
+                    )
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun acquireShortWakeLock(context: Context, durationMs: Long = 30000L) {{
+            try {{
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                val wl = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "ZaloToolsDNT:LockScreenReply"
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(durationMs)
+            }} catch (_: Exception) {{}}
         }}
 
         fun sendQuickReply(context: Context, key: String, title: String, replyText: String): Boolean {{
@@ -748,10 +830,73 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 }}
                 RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
                 targetCached.action.actionIntent.send(context, 0, intent)
+                if (title.isNotEmpty()) {{
+                    selfEchoCache["${{normalizeTitle(title)}}|${{cleanText.lowercase()}}"] = now
+                }}
                 true
             }} catch (_: Exception) {{
                 false
             }}
+        }}
+
+        private fun appendNativeLog(
+            context: Context,
+            isError: Boolean,
+            targetName: String,
+            title: String,
+            content: String,
+            triggerSummary: String,
+            usedApiName: String
+        ) {{
+            synchronized(logLock) {{
+                try {{
+                    val prefs = context.getSharedPreferences(NATIVE_LOG_PREFS, Context.MODE_PRIVATE)
+                    val existing = prefs.getString(NATIVE_LOG_KEY, "[]") ?: "[]"
+                    val arr = try {{ JSONArray(existing) }} catch (_: Exception) {{ JSONArray() }}
+                    val obj = JSONObject()
+                    obj.put("isError", isError)
+                    obj.put("targetName", targetName)
+                    obj.put("title", title)
+                    obj.put("content", content)
+                    obj.put("triggerSummary", triggerSummary)
+                    obj.put("usedApiName", usedApiName)
+                    obj.put("timestamp", System.currentTimeMillis())
+                    arr.put(obj)
+                    val trimmed = JSONArray()
+                    val start = maxOf(0, arr.length() - 50)
+                    for (i in start until arr.length()) {{
+                        trimmed.put(arr.get(i))
+                    }}
+                    prefs.edit().putString(NATIVE_LOG_KEY, trimmed.toString()).apply()
+                }} catch (_: Exception) {{}}
+            }}
+        }}
+
+        fun drainNativeReplyLogs(context: Context): List<Map<String, Any>> {{
+            val out = mutableListOf<Map<String, Any>>()
+            synchronized(logLock) {{
+                try {{
+                    val prefs = context.getSharedPreferences(NATIVE_LOG_PREFS, Context.MODE_PRIVATE)
+                    val raw = prefs.getString(NATIVE_LOG_KEY, "[]") ?: "[]"
+                    prefs.edit().remove(NATIVE_LOG_KEY).apply()
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {{
+                        val o = arr.optJSONObject(i) ?: continue
+                        out.add(
+                            mapOf(
+                                "isError" to o.optBoolean("isError", false),
+                                "targetName" to o.optString("targetName", ""),
+                                "title" to o.optString("title", ""),
+                                "content" to o.optString("content", ""),
+                                "triggerSummary" to o.optString("triggerSummary", ""),
+                                "usedApiName" to o.optString("usedApiName", ""),
+                                "timestamp" to o.optLong("timestamp", System.currentTimeMillis())
+                            )
+                        )
+                    }}
+                }} catch (_: Exception) {{}}
+            }}
+            return out
         }}
 
         fun getActiveZaloConversations(): List<Map<String, Any>> {{
@@ -790,20 +935,362 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }}
     }}
 
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+
     override fun onListenerConnected() {{
         super.onListenerConnected()
         activeInstance = this
+        initTtsIfNeeded()
     }}
 
     override fun onListenerDisconnected() {{
         super.onListenerDisconnected()
         if (activeInstance === this) activeInstance = null
+        try {{
+            tts?.stop()
+            tts?.shutdown()
+        }} catch (_: Exception) {{}}
+        tts = null
+        ttsReady = false
+    }}
+
+    private fun initTtsIfNeeded() {{
+        if (tts != null) return
+        try {{
+            tts = TextToSpeech(applicationContext) {{ status ->
+                if (status == TextToSpeech.SUCCESS) {{
+                    try {{
+                        tts?.language = Locale("vi", "VN")
+                        ttsReady = true
+                    }} catch (_: Exception) {{}}
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+    }}
+
+    private fun speakNative(text: String, volume: Float) {{
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        initTtsIfNeeded()
+        if (!ttsReady) return
+        try {{
+            val params = Bundle()
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.1f, 1.0f))
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "zalo_bg_${{System.currentTimeMillis()}}")
+        }} catch (_: Exception) {{}}
     }}
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {{
         if (sbn == null) return
         if (!zaloPackages.contains(sbn.packageName)) return
         replyByKey.remove(sbn.key)
+    }}
+
+    private fun loadFlutterPrefs(): Pair<JSONObject?, List<NativeTarget>> {{
+        val prefs = applicationContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val settingsRaw = prefs.getString("flutter.zalo_ai_settings_v1", null)
+        val targetsRaw = prefs.getString("flutter.zalo_ai_targets_v1", null)
+        val settingsJson = try {{
+            if (!settingsRaw.isNullOrEmpty()) JSONObject(settingsRaw) else null
+        }} catch (_: Exception) {{ null }}
+
+        val targetsList = mutableListOf<NativeTarget>()
+        try {{
+            if (!targetsRaw.isNullOrEmpty()) {{
+                val arr = JSONArray(targetsRaw)
+                for (i in 0 until arr.length()) {{
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name", "").trim()
+                    if (name.isEmpty()) continue
+                    val lvl = o.optString("alertLevel", "phoneNotification")
+                    val speakDefault = lvl == "soundAndVoice"
+                    targetsList.add(
+                        NativeTarget(
+                            name = name,
+                            isMonitored = o.optBoolean("isMonitored", false),
+                            autoReplyEnabled = o.optBoolean("autoReplyEnabled", false),
+                            autoReplyMode = o.optString("autoReplyMode", "whenNeeded"),
+                            autoReplyPrompt = o.optString("autoReplyPrompt", ""),
+                            myRoleNote = o.optString("myRoleNote", ""),
+                            speakNotification = if (o.has("speakNotification")) o.optBoolean("speakNotification", speakDefault) else speakDefault,
+                            voiceVolume = o.optDouble("voiceVolume", 0.8).toFloat().coerceIn(0.1f, 1.0f)
+                        )
+                    )
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+        return Pair(settingsJson, targetsList)
+    }}
+
+    private fun matchTarget(title: String, targets: List<NativeTarget>): NativeTarget? {{
+        val wanted = normalizeTitle(title)
+        if (wanted.isEmpty()) return null
+        for (t in targets) {{
+            if (!t.isMonitored) continue
+            if (normalizeTitle(t.name) == wanted) return t
+        }}
+        for (t in targets) {{
+            if (!t.isMonitored) continue
+            val tn = normalizeTitle(t.name)
+            if (tn.length >= 2 && (wanted.startsWith("$tn:") || wanted.startsWith("$tn (") || wanted.startsWith("$tn -") || wanted.endsWith("@ $tn") || wanted.endsWith(": $tn"))) {{
+                return t
+            }}
+        }}
+        return null
+    }}
+
+    private fun loadActiveProfiles(settingsJson: JSONObject): List<NativeApiProfile> {{
+        val out = mutableListOf<NativeApiProfile>()
+        val arr = settingsJson.optJSONArray("apiProfiles") ?: return out
+        val primaryId = settingsJson.optString("primaryApiProfileId", "")
+        val all = mutableListOf<Pair<Boolean, NativeApiProfile>>()
+        for (i in 0 until arr.length()) {{
+            val o = arr.optJSONObject(i) ?: continue
+            if (!o.optBoolean("enabled", true)) continue
+            val key = o.optString("apiKey", "").trim()
+            if (key.isEmpty()) continue
+            val provider = o.optString("provider", "gemini")
+            var model = o.optString("model", "").trim()
+            if (provider == "gemini" && (model.isEmpty() || model.contains("2.5-flash") || model.contains("2.0-flash") || model.contains("1.5-"))) {{
+                model = "gemini-3.5-flash-lite"
+            }}
+            val profile = NativeApiProfile(
+                name = o.optString("name", provider),
+                provider = provider,
+                apiKey = key,
+                model = if (model.isNotEmpty()) model else "gemini-3.5-flash-lite",
+                baseUrl = o.optString("baseUrl", "").trim()
+            )
+            all.add(Pair(o.optString("id", "") == primaryId, profile))
+        }}
+        all.sortedByDescending {{ it.first }}.forEach {{ out.add(it.second) }}
+        return out
+    }}
+
+    private fun callAiForReply(
+        settingsJson: JSONObject,
+        target: NativeTarget,
+        batch: List<BufferedMsg>
+    ): Pair<String, String>? {{
+        val profiles = loadActiveProfiles(settingsJson)
+        if (profiles.isEmpty()) return null
+
+        val userFullName = settingsJson.optString("userFullName", "").trim()
+        val userAliases = settingsJson.optString("userAliases", "").trim()
+        val userRoles = settingsJson.optString("userRoles", "").trim()
+        val userOtherInfo = settingsJson.optString("userOtherInfo", "").trim()
+
+        val sb = StringBuilder()
+        sb.append("Bạn là trợ lý trả lời tin nhắn Zalo tự động cho người dùng (Tôi).\\n")
+        if (userFullName.isNotEmpty()) sb.append("- Tên của Tôi: ").append(userFullName).append("\\n")
+        if (userAliases.isNotEmpty()) sb.append("- Biệt danh: ").append(userAliases).append("\\n")
+        if (userRoles.isNotEmpty()) sb.append("- Chức vụ/Công việc: ").append(userRoles).append("\\n")
+        if (userOtherInfo.isNotEmpty()) sb.append("- Thông tin khác: ").append(userOtherInfo).append("\\n")
+        if (target.myRoleNote.isNotEmpty()) sb.append("- Vai trò của Tôi trong hội thoại \"").append(target.name).append("\": ").append(target.myRoleNote).append("\\n")
+
+        val tKey = normalizeTitle(target.name)
+        val hist = nativeHistory[tKey]
+        if (hist != null && hist.isNotEmpty()) {{
+            sb.append("\\nNgữ cảnh gần đây trong hội thoại:\\n")
+            val startIdx = maxOf(0, hist.size - 8)
+            for (i in startIdx until hist.size) {{
+                sb.append(hist[i]).append("\\n")
+            }}
+        }}
+
+        sb.append("\\nTin nhắn MỚI chưa được Tôi trả lời từ \"").append(target.name).append("\":\\n")
+        for (m in batch) {{
+            sb.append("- ").append(m.sender).append(": ").append(m.text).append("\\n")
+        }}
+
+        sb.append("\\nYêu cầu bắt buộc:\\n")
+        sb.append("1. Chỉ trả lời các tin nhắn MỚI chưa được trả lời. Nếu chỉ là câu kết thúc hội thoại không cần đáp lại (như Ừ, Ok, Cảm ơn, 👍) và chế độ không bắt buộc thì trả về đúng từ NO_REPLY.\\n")
+        sb.append("2. Nếu nhiều tin hỏi cùng một chủ đề, gộp gọn trả lời trong 1 câu ngắn gọn tự nhiên.\\n")
+        sb.append("3. Nếu có nhiều câu hỏi khác chủ đề, xuống dòng trích dẫn ngắn theo dạng: ↩ \"ý hỏi\": câu trả lời.\\n")
+        if (target.autoReplyMode == "always") {{
+            sb.append("4. Chế độ: Luôn trả lời tin nhắn mới.\\n")
+        }} else {{
+            sb.append("4. Chế độ: Chỉ trả lời khi có câu hỏi, lời nhắn hoặc yêu cầu cần phản hồi.\\n")
+        }}
+        if (target.autoReplyPrompt.isNotEmpty()) {{
+            sb.append("5. Kịch bản hướng dẫn: ").append(target.autoReplyPrompt).append("\\n")
+        }}
+        sb.append("CHỈ trả về đúng nội dung tin nhắn sẽ gửi bằng tiếng Việt (không giải thích, không bọc dấu ngoặc kép, không markdown). Nếu không cần trả lời thì trả về đúng: NO_REPLY")
+
+        val prompt = sb.toString()
+
+        for (p in profiles) {{
+            try {{
+                val ans = if (p.provider == "gemini") {{
+                    callGeminiNative(p.apiKey, p.model, prompt)
+                }} else {{
+                    val base = when {{
+                        p.baseUrl.isNotEmpty() -> p.baseUrl.trimEnd('/')
+                        p.provider == "groq" -> "https://api.groq.com/openai/v1"
+                        else -> "https://api.openai.com/v1"
+                    }}
+                    callOpenAiNative(base, p.apiKey, p.model, prompt)
+                }}
+                if (!ans.isNullOrBlank()) {{
+                    return Pair(ans.trim(), p.name)
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+        return null
+    }}
+
+    private fun callGeminiNative(apiKey: String, model: String, prompt: String): String? {{
+        val modelsToTry = linkedSetOf(model, "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+        for (m in modelsToTry) {{
+            try {{
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {{
+                    requestMethod = "POST"
+                    connectTimeout = 12000
+                    readTimeout = 18000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }}
+                val body = JSONObject().apply {{
+                    put("contents", JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(
+                            JSONObject().put("text", prompt)
+                        ))
+                    ))
+                    put("generationConfig", JSONObject().put("temperature", 0.35))
+                }}
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {{ it.write(body.toString()) }}
+                val code = conn.responseCode
+                if (code in 200..299) {{
+                    val respText = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use {{ it.readText() }}
+                    val rootJson = JSONObject(respText)
+                    val cands = rootJson.optJSONArray("candidates") ?: continue
+                    if (cands.length() == 0) continue
+                    val parts = cands.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: continue
+                    if (parts.length() == 0) continue
+                    val txt = parts.getJSONObject(0).optString("text", "").trim()
+                    if (txt.isNotEmpty()) return txt
+                }}
+                conn.disconnect()
+                if (code != 404) break
+            }} catch (_: Exception) {{}}
+        }}
+        return null
+    }}
+
+    private fun callOpenAiNative(baseUrl: String, apiKey: String, model: String, prompt: String): String? {{
+        val url = URL("$baseUrl/chat/completions")
+        val conn = (url.openConnection() as HttpURLConnection).apply {{
+            requestMethod = "POST"
+            connectTimeout = 12000
+            readTimeout = 18000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }}
+        val body = JSONObject().apply {{
+            put("model", model)
+            put("temperature", 0.35)
+            put("messages", JSONArray().put(
+                JSONObject().put("role", "user").put("content", prompt)
+            ))
+        }}
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {{ it.write(body.toString()) }}
+        val code = conn.responseCode
+        if (code in 200..299) {{
+            val respText = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use {{ it.readText() }}
+            val rootJson = JSONObject(respText)
+            val choices = rootJson.optJSONArray("choices") ?: return null
+            if (choices.length() == 0) return null
+            return choices.getJSONObject(0).optJSONObject("message")?.optString("content", "")?.trim()
+        }}
+        conn.disconnect()
+        return null
+    }}
+
+    private fun scheduleNativeFlush(target: NativeTarget, settingsJson: JSONObject) {{
+        val tKey = normalizeTitle(target.name)
+        debounceTasks.remove(tKey)?.cancel(false)
+        val future = worker.schedule({{
+            try {{
+                acquireShortWakeLock(applicationContext, 25000L)
+                val batch = synchronized(debounceBuffers) {{
+                    val list = debounceBuffers.remove(tKey) ?: mutableListOf()
+                    list.toList()
+                }}
+                if (batch.isEmpty()) return@schedule
+
+                val now = System.currentTimeMillis()
+                val prevReply = lastNativeReplyAt[tKey] ?: 0L
+                // Cooldown thông minh 8 giây cho tin mới khác nhau để không chặn câu hỏi tiếp theo
+                if (now - prevReply < 8000L) return@schedule
+
+                val hist = nativeHistory.computeIfAbsent(tKey) {{ mutableListOf() }}
+                synchronized(hist) {{
+                    for (m in batch) {{
+                        hist.add("${{m.sender}}: ${{m.text}}")
+                    }}
+                    while (hist.size > 16) hist.removeAt(0)
+                }}
+
+                if (target.speakNotification) {{
+                    val spoken = "Tin mới từ ${{target.name}}: ${{batch.last().text}}"
+                    speakNative(spoken, target.voiceVolume)
+                }}
+
+                val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
+                if (!lockAutoReply || !target.autoReplyEnabled) return@schedule
+
+                val aiResult = callAiForReply(settingsJson, target, batch) ?: return@schedule
+                val replyText = aiResult.first.trim()
+                val apiName = aiResult.second
+                if (replyText.isEmpty() || replyText.equals("NO_REPLY", ignoreCase = true)) return@schedule
+
+                val key = latestKeyByTarget[tKey] ?: ""
+                val rawTitle = latestTitleByTarget[tKey] ?: target.name
+                val sent = sendQuickReply(applicationContext, key, rawTitle, replyText)
+                val triggerSummary = batch.take(3).joinToString(" | ") {{ "${{it.sender}}: ${{it.text}}" }}
+                if (sent) {{
+                    lastNativeReplyAt[tKey] = System.currentTimeMillis()
+                    synchronized(hist) {{
+                        hist.add("Tôi: $replyText")
+                        while (hist.size > 16) hist.removeAt(0)
+                    }}
+                    appendNativeLog(
+                        applicationContext,
+                        false,
+                        target.name,
+                        "AI đã tự động trả lời",
+                        replyText,
+                        triggerSummary,
+                        "$apiName • Zalo ĐT Nền"
+                    )
+                }} else {{
+                    appendNativeLog(
+                        applicationContext,
+                        true,
+                        target.name,
+                        "Chưa gửi được trả lời nhanh (Nền)",
+                        "Thông báo Zalo từ \"${{target.name}}\" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: \"$replyText\"",
+                        triggerSummary,
+                        "$apiName • Zalo ĐT Nền"
+                    )
+                }}
+            }} catch (e: Exception) {{
+                appendNativeLog(
+                    applicationContext,
+                    true,
+                    target.name,
+                    "Lỗi tự trả lời nền",
+                    e.message ?: "Lỗi không xác định",
+                    "",
+                    "Zalo ĐT Nền"
+                )
+            }}
+        }}, 2500L, TimeUnit.MILLISECONDS)
+        debounceTasks[tKey] = future
     }}
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {{
@@ -824,7 +1311,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
         val extracted = mutableListOf<Map<String, Any>>()
 
-        // 1. Ưu tiên đọc đầy đủ mảng EXTRA_MESSAGES (MessagingStyle Android)
+        // 1. Đọc đầy đủ mảng EXTRA_MESSAGES (MessagingStyle Android)
         try {{
             val rawMsgs = if (Build.VERSION.SDK_INT >= 33) {{
                 extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
@@ -860,7 +1347,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }} catch (_: Exception) {{}}
 
-        // 2. Fallback: EXTRA_TEXT_LINES (InboxStyle khi có nhiều tin liên tiếp)
+        // 2. Fallback: EXTRA_TEXT_LINES
         if (extracted.isEmpty()) {{
             try {{
                 val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
@@ -940,19 +1427,54 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }}
 
         val now = System.currentTimeMillis()
+        selfEchoCache.entries.removeIf {{ now - it.value > 120000L }}
+        val normTitle = normalizeTitle(title)
         val freshItems = mutableListOf<Map<String, Any>>()
         for (item in extracted) {{
             val itemText = (item["text"] as? String) ?: continue
-            val dedupKey = "${{normalizeTitle(title)}}|${{itemText}}"
+            val lowItem = itemText.lowercase()
+            if (selfEchoCache.containsKey("$normTitle|$lowItem")) continue
+            val dedupKey = "$normTitle|$lowItem"
             val prevTs = recentDedup[dedupKey]
-            if (prevTs != null && now - prevTs < 15000L) continue
+            if (prevTs != null && now - prevTs < 20000L) continue
             recentDedup[dedupKey] = now
             freshItems.add(item)
         }}
-        if (recentDedup.size > 200) {{
-            recentDedup.entries.removeIf {{ now - it.value > 120000L }}
+        if (recentDedup.size > 250) {{
+            recentDedup.entries.removeIf {{ now - it.value > 180000L }}
         }}
         if (freshItems.isEmpty()) return
+
+        acquireShortWakeLock(applicationContext, 30000L)
+
+        // Xử lý tự trả lời & đọc giọng nói TRỰC TIẾP bằng Native Kotlin (chạy 100% ở màn hình khóa & màn hình chính)
+        var handledByNative = false
+        val (settingsJson, targetsList) = loadFlutterPrefs()
+        if (settingsJson != null && settingsJson.optBoolean("phoneNotifListenerEnabled", true)) {{
+            val matched = matchTarget(title, targetsList)
+            if (matched != null) {{
+                val tKey = normalizeTitle(matched.name)
+                latestKeyByTarget[tKey] = sbn.key
+                latestTitleByTarget[tKey] = title
+                synchronized(debounceBuffers) {{
+                    val buf = debounceBuffers.computeIfAbsent(tKey) {{ mutableListOf() }}
+                    for (it in freshItems) {{
+                        buf.add(
+                            BufferedMsg(
+                                sender = (it["sender"] as? String) ?: title,
+                                text = (it["text"] as? String) ?: "",
+                                timestamp = (it["timestamp"] as? Long) ?: sbn.postTime
+                            )
+                        )
+                    }}
+                }}
+                val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
+                if (lockAutoReply && matched.autoReplyEnabled) {{
+                    handledByNative = true
+                }}
+                scheduleNativeFlush(matched, settingsJson)
+            }}
+        }}
 
         val lastItem = freshItems.last()
         MainActivity.dispatchZaloNotification(
@@ -963,6 +1485,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 "text" to ((lastItem["text"] as? String) ?: ""),
                 "messages" to freshItems,
                 "hasReplyAction" to hasReplyAction,
+                "handledByNative" to handledByNative,
                 "timestamp" to sbn.postTime
             )
         )

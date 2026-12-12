@@ -44,6 +44,8 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _controller.refreshPermissions();
+      _controller.drainNativeReplyLogs();
+      _controller.syncTargetsFromPhoneNotifications();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {

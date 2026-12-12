@@ -122,6 +122,7 @@ class AppController extends ChangeNotifier {
         .setKeepAliveService(settings.phoneNotifListenerEnabled);
     if (settings.phoneNotifListenerEnabled) {
       unawaited(syncTargetsFromPhoneNotifications());
+      unawaited(drainNativeReplyLogs());
     }
 
     isInitialized = true;
@@ -351,6 +352,34 @@ class AppController extends ChangeNotifier {
     );
     statusLog = 'Đang chuyển tới "$cleanTarget" và định vị thông báo...';
     notifyListeners();
+  }
+
+  Future<void> drainNativeReplyLogs() async {
+    final logs = await PhoneZaloListenerService.instance.drainNativeReplyLogs();
+    if (logs.isEmpty) return;
+    for (final item in logs) {
+      final isError = item['isError'] == true;
+      final targetName = (item['targetName'] ?? '').toString().trim();
+      final title = (item['title'] ?? '').toString().trim();
+      final content = (item['content'] ?? '').toString().trim();
+      final triggerSummary = (item['triggerSummary'] ?? '').toString().trim();
+      final usedApi = (item['usedApiName'] ?? 'Zalo ĐT Nền').toString().trim();
+      if (content.isEmpty) continue;
+      if (isError) {
+        await logError(
+          title.isNotEmpty ? title : 'Lỗi tự trả lời nền',
+          content,
+          targetName: targetName,
+        );
+      } else {
+        await logAutoReply(
+          targetName: targetName.isNotEmpty ? targetName : 'Zalo ĐT',
+          replyText: content,
+          triggerSummary: triggerSummary,
+          usedApiName: usedApi,
+        );
+      }
+    }
   }
 
   Future<int> syncTargetsFromPhoneNotifications() async {
@@ -995,7 +1024,8 @@ class AppController extends ChangeNotifier {
     _phoneLatestEventByTarget[targetKey] = ev;
 
     _phoneDebounceTimers[targetKey]?.cancel();
-    _phoneDebounceTimers[targetKey] = Timer(const Duration(seconds: 5), () {
+    _phoneDebounceTimers[targetKey] =
+        Timer(const Duration(milliseconds: 2500), () {
       unawaited(_flushPhoneNotifBatch(targetKey));
     });
     statusLog = 'Đang gom ${buf.length} tin Zalo máy từ "${target.name}"...';
@@ -1030,7 +1060,10 @@ class AppController extends ChangeNotifier {
     }
 
     final now = DateTime.now();
-    final canAutoReply = settings.lockScreenAutoReplyEnabled &&
+    // Nếu Native Kotlin đã đảm nhận tự trả lời nền (màn hình khóa/màn hình chính),
+    // Dart chỉ phân tích lịch hẹn/công việc và đồng bộ nhật ký để tránh trả lời trùng 2 lần.
+    final canAutoReply = !latestEv.handledByNative &&
+        settings.lockScreenAutoReplyEnabled &&
         target.autoReplyEnabled &&
         (target.lastAutoReplyAt == null ||
             now.difference(target.lastAutoReplyAt!).inSeconds >=
@@ -1176,6 +1209,7 @@ class AppController extends ChangeNotifier {
     } finally {
       _analyzingTargetKeys.remove(targetKey);
       isAnalyzing = _analyzingTargetKeys.isNotEmpty;
+      unawaited(drainNativeReplyLogs());
       notifyListeners();
     }
   }

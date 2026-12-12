@@ -20,6 +20,7 @@ class PhoneZaloNotifEvent {
   final String text;
   final List<PhoneZaloMsgItem> messages;
   final bool hasReplyAction;
+  final bool handledByNative;
   final DateTime timestamp;
 
   const PhoneZaloNotifEvent({
@@ -29,6 +30,7 @@ class PhoneZaloNotifEvent {
     required this.text,
     this.messages = const [],
     required this.hasReplyAction,
+    this.handledByNative = false,
     required this.timestamp,
   });
 
@@ -79,6 +81,7 @@ class PhoneZaloNotifEvent {
       text: text,
       messages: parsedItems,
       hasReplyAction: map['hasReplyAction'] == true,
+      handledByNative: map['handledByNative'] == true,
       timestamp: baseTs,
     );
   }
@@ -161,6 +164,21 @@ class PhoneZaloListenerService {
           .toList();
     } catch (e) {
       debugPrint('PhoneZaloListenerService.getActiveConversations warning: $e');
+      return const [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> drainNativeReplyLogs() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('drainNativeReplyLogs');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+          .toList();
+    } catch (e) {
+      debugPrint('PhoneZaloListenerService.drainNativeReplyLogs warning: $e');
       return const [];
     }
   }
