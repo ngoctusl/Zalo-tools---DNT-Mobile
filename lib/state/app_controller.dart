@@ -718,19 +718,36 @@ class AppController extends ChangeNotifier {
             now.difference(target.lastAutoReplyAt!).inSeconds >=
                 settings.autoReplyCooldownSeconds);
 
-    final contextMessages = _collectContextMessagesForTarget(
-      target.name,
-      target.contextMessageCount,
-      {msg.id},
-    );
-    final contextFiles = _collectContextFilesForTarget(target.name);
+    final loadAllContext = target.contextMessageCount < 0;
+    final shouldLoadContext = loadAllContext || target.contextMessageCount > 0;
+    final priorUseful = shouldLoadContext
+        ? messages
+            .where((m) =>
+                m.targetName.toLowerCase() == target.name.toLowerCase() &&
+                m.id != msg.id)
+            .toList()
+        : <ZaloMessage>[];
+    final contextMessages = loadAllContext
+        ? priorUseful
+        : (priorUseful.length > target.contextMessageCount
+            ? priorUseful
+                .sublist(priorUseful.length - target.contextMessageCount)
+            : priorUseful);
+    final groupFiles = shouldLoadContext
+        ? fileAnalyses
+            .where((f) =>
+                f.sourceTarget.toLowerCase() == target.name.toLowerCase())
+            .toList()
+        : <FileAnalysis>[];
+    final contextFiles =
+        loadAllContext ? groupFiles : groupFiles.take(5).toList();
 
     isAnalyzing = true;
     statusLog = 'Đang phân tích tin Zalo máy từ "${target.name}"...';
     notifyListeners();
 
     try {
-      final result = await _aiService.analyzeMessages(
+      final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: target.name,
         messages: [msg],
@@ -778,17 +795,16 @@ class AppController extends ChangeNotifier {
           }
           await logAutoReply(
             targetName: target.name,
-            triggerPreview: '$senderName: $cleanText',
             replyText: replyText,
-            apiName: '${result.usedApiName} • Zalo ĐT',
+            triggerSummary: '$senderName: $cleanText',
+            usedApiName: '${result.usedApiName} • Zalo ĐT',
           );
           statusLog = 'Đã tự trả lời qua Zalo máy cho "${target.name}".';
         } else {
           await logError(
+            'Chưa gửi được trả lời nhanh qua Zalo máy',
+            'Thông báo Zalo từ "${target.name}" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: "$replyText"',
             targetName: target.name,
-            title: 'Chưa gửi được trả lời nhanh qua Zalo máy',
-            detail:
-                'Thông báo Zalo từ "${target.name}" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: "$replyText"',
           );
         }
       } else {
@@ -798,9 +814,9 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       statusLog = 'Lỗi phân tích tin Zalo máy: $e';
       await logError(
+        'Lỗi phân tích AI (Zalo máy)',
+        '$e',
         targetName: target.name,
-        title: 'Lỗi phân tích AI (Zalo máy)',
-        detail: e.toString(),
       );
     } finally {
       isAnalyzing = false;

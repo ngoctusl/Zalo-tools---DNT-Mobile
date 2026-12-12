@@ -693,7 +693,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         private val recentDedup = ConcurrentHashMap<String, Long>()
 
         private fun normalizeTitle(raw: String): String =
-            raw.trim().lowercase().replace(Regex("\\s+"), " ")
+            raw.trim().lowercase().replace(Regex("[ \\t\\n\\r]+"), " ")
 
         fun sendQuickReply(context: Context, key: String, title: String, replyText: String): Boolean {{
             val cleanText = replyText.trim()
@@ -757,7 +757,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
         val lowerText = text.lowercase()
         if (lowerText.startsWith("bạn:") || lowerText.startsWith("tôi:") || lowerText == "đang gọi...") return
-        if (Regex("^\\d+\\s+tin nhắn mới").containsMatchIn(lowerText)) return
+        if (Regex("^[0-9]+[ \\t]+tin nhắn mới").containsMatchIn(lowerText)) return
 
         var hasReplyAction = false
         val actions = notification.actions
