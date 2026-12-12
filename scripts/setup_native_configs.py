@@ -51,6 +51,7 @@ def configure_android():
             '<uses-permission android:name="android.permission.USE_EXACT_ALARM" />',
             '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
             '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+            '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
             '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
             '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
             '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
@@ -100,6 +101,24 @@ def configure_android():
             content,
             count=1,
         )
+        if "ZaloNotificationListenerService" not in content:
+            services_xml = (
+                '        <service\n'
+                '            android:name=".ZaloNotificationListenerService"\n'
+                '            android:label="Zalo tools - Đọc thông báo Zalo"\n'
+                '            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"\n'
+                '            android:exported="true">\n'
+                '            <intent-filter>\n'
+                '                <action android:name="android.service.notification.NotificationListenerService" />\n'
+                '            </intent-filter>\n'
+                '        </service>\n'
+                '        <service\n'
+                '            android:name=".ZaloKeepAliveService"\n'
+                '            android:exported="false"\n'
+                '            android:foregroundServiceType="dataSync" />\n'
+                '    </application>'
+            )
+            content = content.replace("    </application>", services_xml, 1)
         if "androidx.core.content.FileProvider" not in content:
             provider_xml = (
                 '        <provider\n'
@@ -281,13 +300,44 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import android.webkit.MimeTypeMap
 import java.io.File
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {{
+    companion object {{
+        private val mainHandler = Handler(Looper.getMainLooper())
+        @Volatile
+        private var zaloNotifChannel: MethodChannel? = null
+        private val pendingNotifs = ArrayDeque<Map<String, Any?>>()
+
+        fun dispatchZaloNotification(payload: Map<String, Any?>) {{
+            mainHandler.post {{
+                val ch = zaloNotifChannel
+                if (ch != null) {{
+                    try {{
+                        ch.invokeMethod("onZaloNotification", payload)
+                    }} catch (_: Exception) {{
+                        synchronized(pendingNotifs) {{
+                            if (pendingNotifs.size >= 25) pendingNotifs.removeFirst()
+                            pendingNotifs.addLast(payload)
+                        }}
+                    }}
+                }} else {{
+                    synchronized(pendingNotifs) {{
+                        if (pendingNotifs.size >= 25) pendingNotifs.removeFirst()
+                        pendingNotifs.addLast(payload)
+                    }}
+                }}
+            }}
+        }}
+    }}
+
     private val fileChannelName = "zalo_tools_dnt/file_picker"
     private val permChannelName = "zalo_tools_dnt/permissions"
+    private val zaloNotifChannelName = "zalo_tools_dnt/zalo_notif"
     private val reqPickFile = 5101
     private var pendingPickResult: MethodChannel.Result? = null
 
@@ -397,6 +447,12 @@ class MainActivity : FlutterActivity() {{
                                 "canScheduleExactAlarms" to canExactAlarm,
                                 "canUseFullScreenIntent" to canFullScreen,
                                 "storageGranted" to storageGranted,
+                                "notificationListenerGranted" to (
+                                    Settings.Secure.getString(
+                                        contentResolver,
+                                        "enabled_notification_listeners"
+                                    )?.contains(packageName) == true
+                                ),
                                 "manufacturer" to (Build.MANUFACTURER ?: "")
                             )
                         )
@@ -410,6 +466,14 @@ class MainActivity : FlutterActivity() {{
                                     5102
                                 )
                             }}
+                            result.success(true)
+                        }} catch (_: Exception) {{
+                            result.success(false)
+                        }}
+                    }}
+                    "requestNotificationListenerPermission" -> {{
+                        try {{
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                             result.success(true)
                         }} catch (_: Exception) {{
                             result.success(false)
@@ -525,6 +589,42 @@ class MainActivity : FlutterActivity() {{
                     else -> result.notImplemented()
                 }}
             }}
+
+        val notifCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, zaloNotifChannelName)
+        zaloNotifChannel = notifCh
+        notifCh.setMethodCallHandler {{ call, result ->
+            when (call.method) {{
+                "sendQuickReply" -> {{
+                    val key = call.argument<String>("key") ?: ""
+                    val title = call.argument<String>("title") ?: ""
+                    val text = call.argument<String>("text") ?: ""
+                    val ok = ZaloNotificationListenerService.sendQuickReply(this, key, title, text)
+                    result.success(ok)
+                }}
+                "setKeepAliveService" -> {{
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    try {{
+                        if (enabled) {{
+                            ZaloKeepAliveService.start(this)
+                        }} else {{
+                            ZaloKeepAliveService.stop(this)
+                        }}
+                        result.success(true)
+                    }} catch (_: Exception) {{
+                        result.success(false)
+                    }}
+                }}
+                "drainPendingNotifications" -> {{
+                    val list = synchronized(pendingNotifs) {{
+                        val copy = pendingNotifs.toList()
+                        pendingNotifs.clear()
+                        copy
+                    }}
+                    result.success(list)
+                }}
+                else -> result.notImplemented()
+            }}
+        }}
     }}
 
     @Suppress("DEPRECATION")
@@ -565,7 +665,228 @@ class MainActivity : FlutterActivity() {{
 }}
 """
     target.write_text(kt_code, encoding="utf-8")
-    print(f"[OK] Patched {target} with file_picker + permissions MethodChannels")
+    print(f"[OK] Patched {target} with file_picker + permissions + zalo_notif MethodChannels")
+
+    # Generate ZaloNotificationListenerService.kt (reads Zalo phone notifications without dismissing them & replies via RemoteInput even on lock screen)
+    listener_kt = f"""package {pkg_name}
+
+import android.app.Notification
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import java.util.concurrent.ConcurrentHashMap
+
+class ZaloNotificationListenerService : NotificationListenerService() {{
+    data class CachedReply(
+        val action: Notification.Action,
+        val timestamp: Long
+    )
+
+    companion object {{
+        private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
+        private val replyByKey = ConcurrentHashMap<String, CachedReply>()
+        private val replyByTitle = ConcurrentHashMap<String, CachedReply>()
+        private val recentDedup = ConcurrentHashMap<String, Long>()
+
+        private fun normalizeTitle(raw: String): String =
+            raw.trim().lowercase().replace(Regex("\\s+"), " ")
+
+        fun sendQuickReply(context: Context, key: String, title: String, replyText: String): Boolean {{
+            val cleanText = replyText.trim()
+            if (cleanText.isEmpty()) return false
+            val cached = replyByKey[key] ?: replyByTitle[normalizeTitle(title)] ?: return false
+            val remoteInputs = cached.action.remoteInputs ?: return false
+            if (remoteInputs.isEmpty()) return false
+
+            return try {{
+                val intent = Intent()
+                val bundle = Bundle()
+                for (ri in remoteInputs) {{
+                    bundle.putCharSequence(ri.resultKey, cleanText)
+                }}
+                RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
+                cached.action.actionIntent.send(context, 0, intent)
+                true
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+    }}
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {{
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        if (!zaloPackages.contains(pkg)) return
+
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+
+        val extras = notification.extras ?: return
+        val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE)
+            ?: "").toString().trim()
+        var text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+            ?: "").toString().trim()
+        var sender = title
+
+        try {{
+            val rawMsgs = if (Build.VERSION.SDK_INT >= 33) {{
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
+            }} else {{
+                @Suppress("DEPRECATION")
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            }}
+            if (rawMsgs != null && rawMsgs.isNotEmpty()) {{
+                val lastBundle = rawMsgs.last() as? Bundle
+                if (lastBundle != null) {{
+                    val msgText = lastBundle.getCharSequence("text")?.toString()?.trim() ?: ""
+                    val msgSender = lastBundle.getCharSequence("sender")?.toString()?.trim() ?: ""
+                    if (msgText.isNotEmpty()) text = msgText
+                    if (msgSender.isNotEmpty()) sender = msgSender
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        if (title.isEmpty() || text.isEmpty()) return
+
+        val lowerText = text.lowercase()
+        if (lowerText.startsWith("bạn:") || lowerText.startsWith("tôi:") || lowerText == "đang gọi...") return
+        if (Regex("^\\d+\\s+tin nhắn mới").containsMatchIn(lowerText)) return
+
+        var hasReplyAction = false
+        val actions = notification.actions
+        if (actions != null) {{
+            for (act in actions) {{
+                val ris = act.remoteInputs
+                if (ris != null && ris.isNotEmpty() && act.actionIntent != null) {{
+                    val cached = CachedReply(act, System.currentTimeMillis())
+                    replyByKey[sbn.key] = cached
+                    replyByTitle[normalizeTitle(title)] = cached
+                    hasReplyAction = true
+                    break
+                }}
+            }}
+        }}
+
+        val now = System.currentTimeMillis()
+        val dedupKey = "${{normalizeTitle(title)}}|${{text}}"
+        val prevTs = recentDedup[dedupKey]
+        if (prevTs != null && now - prevTs < 5000L) return
+        recentDedup[dedupKey] = now
+        if (recentDedup.size > 120) {{
+            recentDedup.entries.removeIf {{ now - it.value > 60000L }}
+        }}
+
+        MainActivity.dispatchZaloNotification(
+            mapOf(
+                "key" to sbn.key,
+                "title" to title,
+                "sender" to sender,
+                "text" to text,
+                "hasReplyAction" to hasReplyAction,
+                "timestamp" to sbn.postTime
+            )
+        )
+    }}
+}}
+"""
+    (target.parent / "ZaloNotificationListenerService.kt").write_text(listener_kt, encoding="utf-8")
+
+    # Generate ZaloKeepAliveService.kt (Foreground Service so lock-screen listening & auto-reply stays alive)
+    keepalive_kt = f"""package {pkg_name}
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+
+class ZaloKeepAliveService : Service() {{
+    companion object {{
+        private const val CHANNEL_ID = "zalo_tools_keep_alive"
+        private const val NOTIF_ID = 9901
+
+        fun start(context: Context) {{
+            val intent = Intent(context, ZaloKeepAliveService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                context.startForegroundService(intent)
+            }} else {{
+                context.startService(intent)
+            }}
+        }}
+
+        fun stop(context: Context) {{
+            val intent = Intent(context, ZaloKeepAliveService::class.java)
+            context.stopService(intent)
+        }}
+    }}
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
+        createChannelIfNeeded()
+        val openIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        }} else {{
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }}
+        val pi = if (openIntent != null) {{
+            PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
+        }} else {{
+            null
+        }}
+
+        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Zalo tools - DNT-Mobile")
+            .setContentText("Đang lắng nghe Zalo máy & trực tự trả lời (kể cả màn hình khóa)")
+            .setSmallIcon(applicationInfo.icon)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .apply {{ if (pi != null) setContentIntent(pi) }}
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 34) {{
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        }} else {{
+            startForeground(NOTIF_ID, notif)
+        }}
+        return START_STICKY
+    }}
+
+    private fun createChannelIfNeeded() {{
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {{
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "Chạy nền trực thông báo Zalo",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {{
+                    description = "Giữ Zalo tools hoạt động ở màn hình khóa để đọc thông báo và tự trả lời"
+                    setShowBadge(false)
+                }}
+                nm.createNotificationChannel(ch)
+            }}
+        }}
+    }}
+}}
+"""
+    (target.parent / "ZaloKeepAliveService.kt").write_text(keepalive_kt, encoding="utf-8")
+    print("[OK] Generated ZaloNotificationListenerService.kt and ZaloKeepAliveService.kt")
 
 
 

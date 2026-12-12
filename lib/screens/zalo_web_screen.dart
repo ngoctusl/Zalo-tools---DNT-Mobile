@@ -169,7 +169,154 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
               backgroundColor: AppTheme.primarySoft,
             ),
           Expanded(
-            child: InAppWebView(
+            child: c.settings.pauseZaloWebForPhoneNotif
+                ? ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.primarySoft,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(
+                                    Icons.notifications_active_rounded,
+                                    color: AppTheme.primary,
+                                    size: 24,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                const Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Đã ngắt Zalo Web (Không chiếm thông báo ĐT)',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 14.5,
+                                        ),
+                                      ),
+                                      SizedBox(height: 2),
+                                      Text(
+                                        'Zalo điện thoại nhận 100% thông báo như bình thường; app đọc & tự trả lời trực tiếp qua Zalo máy kể cả khi khóa màn hình.',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: AppTheme.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (!c.permissions.notificationListenerGranted) ...[
+                              const SizedBox(height: 12),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFF7ED),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                      color: const Color(0xFFFDBA74)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.warning_amber_rounded,
+                                        color: Color(0xFFEA580C), size: 20),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'Cần cấp quyền "Đọc thông báo" để nhận tin & tự trả lời ở màn hình khóa.',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF9A3412)),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    FilledButton(
+                                      onPressed: () => c.requestSinglePermission(
+                                          'notification_listener'),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xFFEA580C),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 6),
+                                        minimumSize: const Size(0, 32),
+                                      ),
+                                      child: const Text('Cấp quyền',
+                                          style: TextStyle(fontSize: 12)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            const Divider(height: 22),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: const Text(
+                                'Nhận thông báo Zalo máy (kể cả màn hình khóa)',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: const Text(
+                                'Đọc tin từ các nhóm đang theo dõi và tự đặt lịch hẹn',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              value: c.settings.phoneNotifListenerEnabled,
+                              onChanged: (v) =>
+                                  c.setPhoneNotifListenerEnabled(v),
+                            ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: const Text(
+                                'Tự động trả lời bằng AI (kể cả màn hình khóa)',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: const Text(
+                                'Trả lời trực tiếp qua Quick Reply của Zalo điện thoại',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              value: c.settings.lockScreenAutoReplyEnabled,
+                              onChanged: (v) =>
+                                  c.setLockScreenAutoReplyEnabled(v),
+                            ),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () =>
+                                    c.setPauseZaloWebForPhoneNotif(false),
+                                icon: const Icon(Icons.open_in_browser_rounded,
+                                    size: 18),
+                                label: const Text(
+                                    'Mở lại Zalo Web (khi cần chọn nhóm / tải file)'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : InAppWebView(
               initialUrlRequest: URLRequest(
                 url: WebUri('https://chat.zalo.me'),
               ),
@@ -252,6 +399,35 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () => c.setPauseZaloWebForPhoneNotif(
+                      !c.settings.pauseZaloWebForPhoneNotif),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.settings.pauseZaloWebForPhoneNotif
+                        ? AppTheme.success
+                        : AppTheme.danger,
+                    side: BorderSide(
+                      color: c.settings.pauseZaloWebForPhoneNotif
+                          ? AppTheme.success
+                          : AppTheme.danger.withValues(alpha: 0.45),
+                    ),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    c.settings.pauseZaloWebForPhoneNotif
+                        ? 'Bật Web'
+                        : 'Ngắt Web',
+                    style: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 6),
                 FilledButton.tonal(
                   onPressed: () => c.setTabIndex(1),
                   style: FilledButton.styleFrom(

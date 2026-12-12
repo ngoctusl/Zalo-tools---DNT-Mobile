@@ -512,8 +512,21 @@ class ZaloJsBridge {
 
   function clickZaloSendButton() {
     var sendEl = document.querySelector(
-      '[data-id="btn_Send_Msg"], [data-id="btn_Chat_Send"], [data-translate-title="STR_SEND"], .send-btn-chatbar, .chat-input-btn-send, [title="Gửi"], [title*="Gửi"], a.send-btn, .z-send-btn, i.fa-send, i.fa-send-o'
+      '[data-id="btn_Send_Msg"], [data-id="btn_Chat_Send"], [data-translate-title="STR_SEND"], .send-btn-chatbar, .chat-input-btn-send, [title="Gửi"], [title*="Gửi"], a.send-btn, .z-send-btn, i.fa-send, i.fa-send-o, i.fa-Sent-msg_24_Filled, .fa-Sent-msg_24_Filled'
     );
+    if (!sendEl) {
+      var bar = document.querySelector('#chat-input-content-id, .chat-input-container, .chat-input-v2');
+      if (bar) {
+        var btns = bar.querySelectorAll('div[role="button"], button, a');
+        for (var i = btns.length - 1; i >= 0; i--) {
+          var t = ((btns[i].getAttribute('title') || '') + ' ' + (btns[i].getAttribute('data-id') || '') + ' ' + (btns[i].className || '')).toLowerCase();
+          if (t.indexOf('send') !== -1 || t.indexOf('gửi') !== -1 || t.indexOf('sent') !== -1) {
+            sendEl = btns[i];
+            break;
+          }
+        }
+      }
+    }
     if (!sendEl) return false;
     var clickable = sendEl.closest('button, a, div[role="button"], .send-btn-chatbar, .chat-input-btn-send') || sendEl;
     clickable.click();
@@ -591,7 +604,7 @@ class ZaloJsBridge {
             clickZaloSendButton();
           }
           setTimeout(function() {
-            var finalRem = (input.innerText || input.textContent || '').trim();
+            var finalRem = (input.innerText || input.textContent || '').replace(/[\u200B\u00A0\s]+/g, '').trim();
             window.__zaloWatchAllowFocus = false;
             if (finalRem.length === 0) {
               postToFlutter({ type: 'reply_sent', ok: true, text: text });

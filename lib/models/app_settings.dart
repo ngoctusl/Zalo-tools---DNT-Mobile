@@ -250,6 +250,9 @@ class AppSettings {
   final String userRoles;
   final String userOtherInfo;
   final bool strictPersonalFilter;
+  final bool phoneNotifListenerEnabled;
+  final bool lockScreenAutoReplyEnabled;
+  final bool pauseZaloWebForPhoneNotif;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -279,6 +282,9 @@ class AppSettings {
     this.userRoles = '',
     this.userOtherInfo = '',
     this.strictPersonalFilter = true,
+    this.phoneNotifListenerEnabled = true,
+    this.lockScreenAutoReplyEnabled = true,
+    this.pauseZaloWebForPhoneNotif = true,
   });
 
   AiApiProfile? get activeProfile {
@@ -352,6 +358,9 @@ class AppSettings {
     String? userRoles,
     String? userOtherInfo,
     bool? strictPersonalFilter,
+    bool? phoneNotifListenerEnabled,
+    bool? lockScreenAutoReplyEnabled,
+    bool? pauseZaloWebForPhoneNotif,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -385,6 +394,12 @@ class AppSettings {
       userRoles: userRoles ?? this.userRoles,
       userOtherInfo: userOtherInfo ?? this.userOtherInfo,
       strictPersonalFilter: strictPersonalFilter ?? this.strictPersonalFilter,
+      phoneNotifListenerEnabled:
+          phoneNotifListenerEnabled ?? this.phoneNotifListenerEnabled,
+      lockScreenAutoReplyEnabled:
+          lockScreenAutoReplyEnabled ?? this.lockScreenAutoReplyEnabled,
+      pauseZaloWebForPhoneNotif:
+          pauseZaloWebForPhoneNotif ?? this.pauseZaloWebForPhoneNotif,
     );
   }
 
@@ -412,6 +427,9 @@ class AppSettings {
         'userRoles': userRoles,
         'userOtherInfo': userOtherInfo,
         'strictPersonalFilter': strictPersonalFilter,
+        'phoneNotifListenerEnabled': phoneNotifListenerEnabled,
+        'lockScreenAutoReplyEnabled': lockScreenAutoReplyEnabled,
+        'pauseZaloWebForPhoneNotif': pauseZaloWebForPhoneNotif,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -486,6 +504,12 @@ class AppSettings {
       userRoles: json['userRoles'] as String? ?? '',
       userOtherInfo: json['userOtherInfo'] as String? ?? '',
       strictPersonalFilter: json['strictPersonalFilter'] as bool? ?? true,
+      phoneNotifListenerEnabled:
+          json['phoneNotifListenerEnabled'] as bool? ?? true,
+      lockScreenAutoReplyEnabled:
+          json['lockScreenAutoReplyEnabled'] as bool? ?? true,
+      pauseZaloWebForPhoneNotif:
+          json['pauseZaloWebForPhoneNotif'] as bool? ?? true,
     );
   }
 }

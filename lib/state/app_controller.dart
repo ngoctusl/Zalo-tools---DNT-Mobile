@@ -16,6 +16,7 @@ import '../services/ai_service.dart';
 import '../services/file_parser_service.dart';
 import '../services/message_filter_service.dart';
 import '../services/permission_service.dart';
+import '../services/phone_zalo_listener_service.dart';
 import '../services/reminder_service.dart';
 import '../services/storage_service.dart';
 import '../services/zalo_js_bridge.dart';
@@ -55,6 +56,7 @@ class AppController extends ChangeNotifier {
   final Set<String> _messageSignatures = {};
   final Map<String, DateTime> _lastAutoOpenAt = {};
   final Map<String, String> _lastSeenPreviewByTarget = {};
+  final Map<String, DateTime> _recentPhoneNotifAt = {};
   final Set<String> _pendingAutoOpenKeys = {};
 
   Future<void> init() async {
@@ -89,12 +91,28 @@ class AppController extends ChangeNotifier {
     await _reminderService.rescheduleAll(reminders, settings);
     permissions = await _permissionService.checkPermissions();
 
+    if (settings.phoneNotifListenerEnabled &&
+        !settings.pauseZaloWebForPhoneNotif) {
+      settings = settings.copyWith(pauseZaloWebForPhoneNotif: true);
+      await _storage.saveSettings(settings);
+    }
+    await PhoneZaloListenerService.instance.initialize(
+      onNotification: _handlePhoneZaloNotification,
+    );
+    await PhoneZaloListenerService.instance
+        .setKeepAliveService(settings.phoneNotifListenerEnabled);
+
     isInitialized = true;
     _restartTimer();
     notifyListeners();
   }
 
   void setTabIndex(int index) {
+    if (index != 0 &&
+        settings.phoneNotifListenerEnabled &&
+        !settings.pauseZaloWebForPhoneNotif) {
+      unawaited(setPauseZaloWebForPhoneNotif(true));
+    }
     currentTabIndex = index;
     if (index == 4 && unreadNotificationCount > 0) {
       unawaited(markAllNotificationsRead());
@@ -224,6 +242,9 @@ class AppController extends ChangeNotifier {
         break;
       case 'storage':
         await _permissionService.requestStoragePermission();
+        break;
+      case 'notification_listener':
+        await _permissionService.requestNotificationListenerPermission();
         break;
     }
     await refreshPermissions();
@@ -622,6 +643,169 @@ class AppController extends ChangeNotifier {
       speakNow: allowVoice,
       speechRate: settings.ttsSpeechRate,
     );
+  }
+
+  MonitoredTarget? _matchMonitoredTargetByTitle(String rawTitle) {
+    final wanted = rawTitle.trim().toLowerCase();
+    if (wanted.isEmpty) return null;
+    for (final t in targets) {
+      if (!t.isMonitored) continue;
+      if (t.name.trim().toLowerCase() == wanted) return t;
+    }
+    for (final t in targets) {
+      if (!t.isMonitored) continue;
+      final tn = t.name.trim().toLowerCase();
+      if (tn.length >= 3 && (wanted.startsWith('$tn:') || wanted.startsWith('$tn ('))) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _handlePhoneZaloNotification(PhoneZaloNotifEvent ev) async {
+    if (!settings.phoneNotifListenerEnabled) return;
+    final cleanText = ev.text.trim();
+    if (cleanText.isEmpty) return;
+
+    final target = _matchMonitoredTargetByTitle(ev.title);
+    if (target == null) return;
+
+    final dedupKey = '${target.name.toLowerCase()}|${cleanText.toLowerCase()}';
+    final now = DateTime.now();
+    final prevAt = _recentPhoneNotifAt[dedupKey];
+    if (prevAt != null && now.difference(prevAt).inSeconds < 20) {
+      return;
+    }
+    _recentPhoneNotifAt[dedupKey] = now;
+    if (_recentPhoneNotifAt.length > 120) {
+      _recentPhoneNotifAt.removeWhere((_, v) => now.difference(v).inMinutes > 5);
+    }
+
+    final hh = ev.timestamp.hour.toString().padLeft(2, '0');
+    final mm = ev.timestamp.minute.toString().padLeft(2, '0');
+    final senderName = ev.sender.isNotEmpty ? ev.sender : target.name;
+    final msg = ZaloMessage(
+      id: 'pn_${ev.timestamp.millisecondsSinceEpoch}_${cleanText.hashCode.abs()}',
+      targetName: target.name,
+      sender: senderName,
+      text: cleanText,
+      timeLabel: '$hh:$mm',
+      isSelf: false,
+      capturedAt: ev.timestamp,
+      attachments: const [],
+    );
+
+    final sig = MessageFilterService.contentSignature(msg);
+    if (!_messageSignatures.add(sig)) {
+      return;
+    }
+
+    messages = [msg, ...messages];
+    if (messages.length > 1000) {
+      messages = messages.sublist(0, 1000);
+    }
+    await _storage.saveMessages(messages);
+
+    if (!settings.hasConfiguredApi) {
+      statusLog = 'Nhận tin Zalo máy (${target.name}) nhưng chưa cấu hình API.';
+      notifyListeners();
+      return;
+    }
+
+    final canAutoReply = settings.lockScreenAutoReplyEnabled &&
+        target.autoReplyEnabled &&
+        (target.lastAutoReplyAt == null ||
+            now.difference(target.lastAutoReplyAt!).inSeconds >=
+                settings.autoReplyCooldownSeconds);
+
+    final contextMessages = _collectContextMessagesForTarget(
+      target.name,
+      target.contextMessageCount,
+      {msg.id},
+    );
+    final contextFiles = _collectContextFilesForTarget(target.name);
+
+    isAnalyzing = true;
+    statusLog = 'Đang phân tích tin Zalo máy từ "${target.name}"...';
+    notifyListeners();
+
+    try {
+      final result = await _aiService.analyzeMessages(
+        settings: settings,
+        targetName: target.name,
+        messages: [msg],
+        generateAutoReply: canAutoReply,
+        autoReplyInstruction: target.autoReplyPrompt,
+        myRoleNote: target.myRoleNote,
+        autoReplyMode: target.autoReplyMode,
+        contextMessages: contextMessages,
+        contextFiles: contextFiles,
+      );
+
+      if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
+        tasks = [...result.tasks, ...tasks];
+        await _storage.saveTasks(tasks);
+      }
+      if (target.alertLevel.shouldAnalyzeAndSchedule &&
+          result.reminders.isNotEmpty) {
+        await _mergeExtractedReminders(result.reminders);
+      }
+
+      await _dispatchSmartAlerts(
+        targetName: target.name,
+        summary: result.summary,
+        voiceSummary: result.voiceSummary,
+        newTasks: result.tasks,
+        newReminders: result.reminders,
+        alertLevel: target.alertLevel,
+        isRelevantToUser: result.isRelevantToUser,
+      );
+
+      if (canAutoReply &&
+          result.suggestedReply != null &&
+          result.suggestedReply!.trim().isNotEmpty) {
+        final replyText = result.suggestedReply!.trim();
+        final sent = await PhoneZaloListenerService.instance.sendQuickReply(
+          key: ev.key,
+          title: ev.title,
+          text: replyText,
+        );
+        if (sent) {
+          final idx = targets.indexWhere((t) => t.id == target.id);
+          if (idx >= 0) {
+            targets[idx] = targets[idx].copyWith(lastAutoReplyAt: DateTime.now());
+            await _storage.saveTargets(targets);
+          }
+          await logAutoReply(
+            targetName: target.name,
+            triggerPreview: '$senderName: $cleanText',
+            replyText: replyText,
+            apiName: '${result.usedApiName} • Zalo ĐT',
+          );
+          statusLog = 'Đã tự trả lời qua Zalo máy cho "${target.name}".';
+        } else {
+          await logError(
+            targetName: target.name,
+            title: 'Chưa gửi được trả lời nhanh qua Zalo máy',
+            detail:
+                'Thông báo Zalo từ "${target.name}" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: "$replyText"',
+          );
+        }
+      } else {
+        statusLog =
+            'Đã xử lý tin Zalo máy "${target.name}" (${result.usedApiName}): +${result.tasks.length} việc, +${result.reminders.length} hẹn.';
+      }
+    } catch (e) {
+      statusLog = 'Lỗi phân tích tin Zalo máy: $e';
+      await logError(
+        targetName: target.name,
+        title: 'Lỗi phân tích AI (Zalo máy)',
+        detail: e.toString(),
+      );
+    } finally {
+      isAnalyzing = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _processActiveChat(
@@ -1385,6 +1569,35 @@ class AppController extends ChangeNotifier {
     await _storage.saveSettings(newSettings);
     _restartTimer();
     await _reminderService.rescheduleAll(reminders, settings);
+    await PhoneZaloListenerService.instance
+        .setKeepAliveService(settings.phoneNotifListenerEnabled);
+    notifyListeners();
+  }
+
+  Future<void> setPhoneNotifListenerEnabled(bool enabled) async {
+    await updateSettings(settings.copyWith(phoneNotifListenerEnabled: enabled));
+    statusLog = enabled
+        ? 'Đã BẬT nhận thông báo từ Zalo máy (kể cả màn hình khóa).'
+        : 'Đã TẮT nhận thông báo từ Zalo máy.';
+    notifyListeners();
+  }
+
+  Future<void> setLockScreenAutoReplyEnabled(bool enabled) async {
+    await updateSettings(settings.copyWith(lockScreenAutoReplyEnabled: enabled));
+    statusLog = enabled
+        ? 'Đã BẬT tự động trả lời AI (kể cả màn hình khóa).'
+        : 'Đã TẮT tự động trả lời AI.';
+    notifyListeners();
+  }
+
+  Future<void> setPauseZaloWebForPhoneNotif(bool paused) async {
+    if (paused) {
+      _webController = null;
+    }
+    await updateSettings(settings.copyWith(pauseZaloWebForPhoneNotif: paused));
+    statusLog = paused
+        ? 'Đã ngắt Zalo Web để không chiếm thông báo Zalo điện thoại.'
+        : 'Đã bật lại Zalo Web.';
     notifyListeners();
   }
 

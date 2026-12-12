@@ -44,6 +44,13 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _controller.refreshPermissions();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (_controller.settings.phoneNotifListenerEnabled &&
+          !_controller.settings.pauseZaloWebForPhoneNotif) {
+        _controller.setPauseZaloWebForPhoneNotif(true);
+      }
     }
   }
 

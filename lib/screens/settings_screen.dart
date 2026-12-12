@@ -35,6 +35,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late int _urgentRepeatInterval;
   late bool _keepPhoneZaloNotif;
   late bool _autoOpenUnread;
+  late bool _phoneNotifListener;
+  late bool _lockScreenAutoReply;
+  late bool _pauseZaloWeb;
 
   @override
   void initState() {
@@ -61,6 +64,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urgentRepeatInterval = s.urgentRepeatIntervalMinutes;
     _keepPhoneZaloNotif = s.keepPhoneZaloNotifications;
     _autoOpenUnread = s.autoOpenUnreadMonitored;
+    _phoneNotifListener = s.phoneNotifListenerEnabled;
+    _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
+    _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
   }
 
   @override
@@ -110,6 +116,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       userRoles: _userRolesCtrl.text.trim(),
       userOtherInfo: _userOtherInfoCtrl.text.trim(),
       strictPersonalFilter: _strictPersonalFilter,
+      phoneNotifListenerEnabled: _phoneNotifListener,
+      lockScreenAutoReplyEnabled: _lockScreenAutoReply,
+      pauseZaloWebForPhoneNotif: _pauseZaloWeb,
     );
     await widget.controller.updateSettings(updated);
     if (showToast && mounted) {
@@ -346,7 +355,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final activeId = activeProfile?.id ?? c.settings.activeApiId;
     final enabledApiCount =
         profiles.where((e) => e.enabled && e.apiKey.trim().isNotEmpty).length;
-    final grantedCount = 5 - p.missingCount;
+    final grantedCount = 6 - p.missingCount;
 
     const leadPresets = [0, 5, 10, 15, 30, 45, 60, 120, 180, 720, 1440];
     const urgentIntervals = [1, 2, 5, 10];
@@ -964,6 +973,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _buildSubSectionHeader(
+                        Icons.phonelink_lock_rounded,
+                        'Zalo điện thoại & Màn hình khóa (Không chiếm thông báo)'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tạm ngắt Zalo Web để không chiếm thông báo ĐT',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Ngắt kết nối Zalo Web hoàn toàn để app Zalo máy nhận 100% thông báo bình thường',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _pauseZaloWeb,
+                      onChanged: (v) => setState(() => _pauseZaloWeb = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Nhận thông báo từ Zalo máy (kể cả màn hình khóa)',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Đọc trực tiếp thông báo của app Zalo điện thoại mà không làm mất thông báo',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _phoneNotifListener,
+                      onChanged: (v) =>
+                          setState(() => _phoneNotifListener = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động trả lời AI (kể cả màn hình khóa)',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Bật/tắt nhanh tự trả lời qua Quick Reply của Zalo máy và Zalo Web',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _lockScreenAutoReply,
+                      onChanged: (v) =>
+                          setState(() => _lockScreenAutoReply = v),
+                    ),
+                    const SizedBox(height: 6),
+                    _buildSubSectionHeader(
+                        Icons.web_rounded, 'Tùy chọn khi mở Zalo Web'),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(
@@ -1098,7 +1157,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               subtitle: Text(
                 p.missingCount == 0
-                    ? 'Đã cấp đủ $grantedCount/5 quyền'
+                    ? 'Đã cấp đủ $grantedCount/6 quyền'
                     : 'Còn thiếu ${p.missingCount} quyền — chạm để cấp',
                 style: TextStyle(
                   fontSize: 12.5,
@@ -1114,6 +1173,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _buildPermissionRow(
+                      title: 'Đọc thông báo Zalo (Màn hình khóa)',
+                      subtitle:
+                          'Đọc & tự trả lời tin nhắn trực tiếp từ app Zalo máy mà không chiếm thông báo',
+                      granted: p.notificationListenerGranted,
+                      onTap: () =>
+                          c.requestSinglePermission('notification_listener'),
+                    ),
                     _buildPermissionRow(
                       title: 'Thông báo nhắc việc',
                       subtitle: 'Hiển thị nhắc nhở và chuông báo lịch hẹn',

@@ -7,6 +7,7 @@ class PermissionStatusSnapshot {
   final bool canScheduleExactAlarms;
   final bool canUseFullScreenIntent;
   final bool storageGranted;
+  final bool notificationListenerGranted;
   final String manufacturer;
 
   const PermissionStatusSnapshot({
@@ -15,13 +16,15 @@ class PermissionStatusSnapshot {
     this.canScheduleExactAlarms = false,
     this.canUseFullScreenIntent = false,
     this.storageGranted = true,
+    this.notificationListenerGranted = false,
     this.manufacturer = '',
   });
 
   bool get allCriticalGranted =>
       notificationsGranted &&
       canScheduleExactAlarms &&
-      ignoringBatteryOptimizations;
+      ignoringBatteryOptimizations &&
+      notificationListenerGranted;
 
   int get missingCount {
     var count = 0;
@@ -30,6 +33,7 @@ class PermissionStatusSnapshot {
     if (!ignoringBatteryOptimizations) count++;
     if (!canUseFullScreenIntent) count++;
     if (!storageGranted) count++;
+    if (!notificationListenerGranted) count++;
     return count;
   }
 
@@ -40,6 +44,7 @@ class PermissionStatusSnapshot {
       canScheduleExactAlarms: map['canScheduleExactAlarms'] == true,
       canUseFullScreenIntent: map['canUseFullScreenIntent'] == true,
       storageGranted: map['storageGranted'] != false,
+      notificationListenerGranted: map['notificationListenerGranted'] == true,
       manufacturer: (map['manufacturer'] ?? '').toString(),
     );
   }
@@ -71,6 +76,17 @@ class PermissionService {
       return ok == true;
     } catch (e) {
       debugPrint('requestNotificationPermission warning: $e');
+      return false;
+    }
+  }
+
+  Future<bool> requestNotificationListenerPermission() async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('requestNotificationListenerPermission');
+      return ok == true;
+    } catch (e) {
+      debugPrint('requestNotificationListenerPermission warning: $e');
       return false;
     }
   }
