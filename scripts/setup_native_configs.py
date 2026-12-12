@@ -1088,7 +1088,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if (userAliases.isNotEmpty()) sb.append("- Biệt danh: ").append(userAliases).append("\\n")
         if (userRoles.isNotEmpty()) sb.append("- Chức vụ/Công việc: ").append(userRoles).append("\\n")
         if (userOtherInfo.isNotEmpty()) sb.append("- Thông tin khác: ").append(userOtherInfo).append("\\n")
-        if (target.myRoleNote.isNotEmpty()) sb.append("- Vai trò của Tôi trong hội thoại \"").append(target.name).append("\": ").append(target.myRoleNote).append("\\n")
+        if (target.myRoleNote.isNotEmpty()) sb.append("- Vai trò của Tôi trong hội thoại '").append(target.name).append("': ").append(target.myRoleNote).append("\\n")
 
         val tKey = normalizeTitle(target.name)
         val hist = nativeHistory[tKey]
@@ -1100,7 +1100,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }}
 
-        sb.append("\\nTin nhắn MỚI chưa được Tôi trả lời từ \"").append(target.name).append("\":\\n")
+        sb.append("\\nTin nhắn MỚI chưa được Tôi trả lời từ '").append(target.name).append("':\\n")
         for (m in batch) {{
             sb.append("- ").append(m.sender).append(": ").append(m.text).append("\\n")
         }}
@@ -1108,7 +1108,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         sb.append("\\nYêu cầu bắt buộc:\\n")
         sb.append("1. Chỉ trả lời các tin nhắn MỚI chưa được trả lời. Nếu chỉ là câu kết thúc hội thoại không cần đáp lại (như Ừ, Ok, Cảm ơn, 👍) và chế độ không bắt buộc thì trả về đúng từ NO_REPLY.\\n")
         sb.append("2. Nếu nhiều tin hỏi cùng một chủ đề, gộp gọn trả lời trong 1 câu ngắn gọn tự nhiên.\\n")
-        sb.append("3. Nếu có nhiều câu hỏi khác chủ đề, xuống dòng trích dẫn ngắn theo dạng: ↩ \"ý hỏi\": câu trả lời.\\n")
+        sb.append("3. Nếu có nhiều câu hỏi khác chủ đề, xuống dòng trích dẫn ngắn theo dạng: ↩ 'ý hỏi': câu trả lời.\\n")
         if (target.autoReplyMode == "always") {{
             sb.append("4. Chế độ: Luôn trả lời tin nhắn mới.\\n")
         }} else {{
@@ -1273,7 +1273,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         true,
                         target.name,
                         "Chưa gửi được trả lời nhanh (Nền)",
-                        "Thông báo Zalo từ \"${{target.name}}\" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: \"$replyText\"",
+                        "Thông báo Zalo từ '${{target.name}}' không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: '$replyText'",
                         triggerSummary,
                         "$apiName • Zalo ĐT Nền"
                     )
