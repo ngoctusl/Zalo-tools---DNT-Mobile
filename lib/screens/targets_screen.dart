@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../models/knowledge_file.dart';
 import '../models/monitored_target.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -240,6 +241,193 @@ class _TargetsScreenState extends State<TargetsScreen> {
     if (saved == true) {
       await widget.controller
           .updateTargetPrompt(target.id, promptController.text.trim());
+    }
+  }
+
+  Future<void> _showEditPersonaDialog(MonitoredTarget target) async {
+    final notesCtrl = TextEditingController(text: target.aiPersonaNotes);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Hồ sơ giao tiếp: ${target.name}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'AI tự học từ tin nhắn của bạn và mọi người trong cuộc trò chuyện. Bạn chỉ cần chỉnh sửa khi muốn điều chỉnh lại cách xưng hô hoặc giọng điệu.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.textSecondary,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: notesCtrl,
+                maxLines: 8,
+                decoration: const InputDecoration(
+                  labelText: 'Ghi chú vai trò, xưng hô & kiểu nói chuyện',
+                  hintText:
+                      '- Vai trò nhóm/hội thoại: ...
+- Vai trò của tôi: ...
+- Cách xưng hô: ...
+- Kiểu nói chuyện: ...',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (target.aiPersonaNotes.trim().isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, '__CLEAR__'),
+              style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+              child: const Text('Xóa'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, notesCtrl.text.trim()),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (res == '__CLEAR__') {
+      await widget.controller.updateTargetPersonaNotes(target.id, '');
+    } else if (res != null) {
+      await widget.controller.updateTargetPersonaNotes(target.id, res);
+    }
+  }
+
+  Future<void> _showAddKnowledgeNoteDialog(MonitoredTarget target) async {
+    final titleCtrl = TextEditingController();
+    final contentCtrl = TextEditingController();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Thêm dữ liệu cho ${target.name}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên tài liệu / ghi chú',
+                  hintText: 'VD: Thời khóa biểu 7A, Kế hoạch tuần...',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 7,
+                decoration: const InputDecoration(
+                  labelText: 'Nội dung dữ liệu cho AI tra cứu',
+                  hintText: 'Dán lịch học, quy định, danh sách, thông tin cần AI biết khi trả lời nhóm này...',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (saved == true && contentCtrl.text.trim().isNotEmpty) {
+      await widget.controller.addManualKnowledgeNote(
+        title: titleCtrl.text.trim(),
+        content: contentCtrl.text.trim(),
+        targetId: target.id,
+      );
+    }
+  }
+
+  Future<void> _showEditKnowledgeFileDialog(
+    MonitoredTarget target,
+    KnowledgeFile file,
+  ) async {
+    final nameCtrl = TextEditingController(text: file.name);
+    final contentCtrl = TextEditingController(text: file.contentText);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xem / Sửa tài liệu bộ não'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên tài liệu',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 10,
+                decoration: const InputDecoration(
+                  labelText: 'Nội dung đã trích xuất cho AI',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'delete'),
+            style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+            child: const Text('Xóa'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (action == 'delete') {
+      await widget.controller.deleteKnowledgeFile(
+        fileId: file.id,
+        targetId: target.id,
+      );
+    } else if (action == 'save' && contentCtrl.text.trim().isNotEmpty) {
+      await widget.controller.updateKnowledgeFileContent(
+        fileId: file.id,
+        name: nameCtrl.text.trim(),
+        content: contentCtrl.text.trim(),
+        targetId: target.id,
+      );
+    }
+  }
+
+  Future<void> _pickKnowledgeForTarget(MonitoredTarget target) async {
+    final msg = await widget.controller.pickAndAddKnowledgeFile(
+      targetId: target.id,
+    );
+    if (msg.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
     }
   }
 
@@ -494,6 +682,18 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                               label: t.myRoleNote.trim(),
                                               color: const Color(0xFF0F766E),
                                               icon: Icons.badge_rounded,
+                                            ),
+                                          if (t.aiPersonaNotes.trim().isNotEmpty)
+                                            const AppTagPill(
+                                              label: 'AI đã học',
+                                              color: Color(0xFF0284C7),
+                                              icon: Icons.auto_awesome_rounded,
+                                            ),
+                                          if (t.knowledgeFiles.isNotEmpty)
+                                            AppTagPill(
+                                              label: '${t.knowledgeFiles.length} file bộ não',
+                                              color: const Color(0xFF059669),
+                                              icon: Icons.psychology_rounded,
                                             ),
                                         ],
                                       ),
@@ -950,6 +1150,307 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                       size: 15,
                                       color: AppTheme.primary,
                                     ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (t.isMonitored) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              decoration: BoxDecoration(
+                                color: t.aiPersonaNotes.trim().isNotEmpty
+                                    ? const Color(0xFFF0F9FF)
+                                    : const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: t.aiPersonaNotes.trim().isNotEmpty
+                                      ? const Color(0xFFBAE6FD)
+                                      : AppTheme.border,
+                                ),
+                              ),
+                              child: Theme(
+                                data: Theme.of(context)
+                                    .copyWith(dividerColor: Colors.transparent),
+                                child: ExpansionTile(
+                                  tilePadding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 0),
+                                  childrenPadding:
+                                      const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                                  dense: true,
+                                  visualDensity: VisualDensity.compact,
+                                  leading: c.isLearningPersona(t.id)
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2),
+                                        )
+                                      : Icon(
+                                          Icons.record_voice_over_outlined,
+                                          size: 18,
+                                          color: t.aiPersonaNotes
+                                                  .trim()
+                                                  .isNotEmpty
+                                              ? const Color(0xFF0284C7)
+                                              : AppTheme.textSecondary,
+                                        ),
+                                  title: const Text(
+                                    'Hồ sơ giao tiếp & phong cách (AI tự học)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    c.isLearningPersona(t.id)
+                                        ? 'Đang tải tin nhắn & phân tích cách xưng hô...'
+                                        : (t.aiPersonaNotes.trim().isNotEmpty
+                                            ? 'Đã ghi chú tự động • Chạm để xem/sửa'
+                                            : 'Tự học vai trò, xưng hô & giọng điệu khi bật Tự trả lời'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  children: [
+                                    if (t.aiPersonaNotes.trim().isNotEmpty)
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(10),
+                                        margin:
+                                            const EdgeInsets.only(bottom: 8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                              color: const Color(0xFFBAE6FD)),
+                                        ),
+                                        child: Text(
+                                          t.aiPersonaNotes.trim(),
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            height: 1.4,
+                                            color: AppTheme.textPrimary,
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      const Padding(
+                                        padding: EdgeInsets.only(bottom: 8),
+                                        child: Text(
+                                          'Chưa có ghi chú tự học. Bấm "Tự học từ tin nhắn" để AI đọc lại tin nhắn của bạn và mọi người trong nhóm này.',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: AppTheme.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: OutlinedButton.icon(
+                                            onPressed: c.isLearningPersona(t.id)
+                                                ? null
+                                                : () => c
+                                                    .learnTargetPersonaFromMessages(
+                                                        t.id),
+                                            style: OutlinedButton.styleFrom(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 6),
+                                              minimumSize: const Size(0, 32),
+                                            ),
+                                            icon: const Icon(
+                                                Icons.auto_fix_high_rounded,
+                                                size: 15),
+                                            label: Text(
+                                              t.aiPersonaNotes.trim().isNotEmpty
+                                                  ? 'Học lại'
+                                                  : 'Tự học từ tin nhắn',
+                                              style: const TextStyle(
+                                                  fontSize: 11.5),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FilledButton.tonalIcon(
+                                          onPressed: () =>
+                                              _showEditPersonaDialog(t),
+                                          style: FilledButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 6),
+                                            minimumSize: const Size(0, 32),
+                                          ),
+                                          icon: const Icon(Icons.edit_rounded,
+                                              size: 15),
+                                          label: const Text('Sửa',
+                                              style: TextStyle(fontSize: 11.5)),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              decoration: BoxDecoration(
+                                color: t.knowledgeFiles.isNotEmpty
+                                    ? const Color(0xFFECFDF5)
+                                    : const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: t.knowledgeFiles.isNotEmpty
+                                      ? const Color(0xFFA7F3D0)
+                                      : AppTheme.border,
+                                ),
+                              ),
+                              child: Theme(
+                                data: Theme.of(context)
+                                    .copyWith(dividerColor: Colors.transparent),
+                                child: ExpansionTile(
+                                  tilePadding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 0),
+                                  childrenPadding:
+                                      const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                                  dense: true,
+                                  visualDensity: VisualDensity.compact,
+                                  leading: Icon(
+                                    Icons.psychology_rounded,
+                                    size: 18,
+                                    color: t.knowledgeFiles.isNotEmpty
+                                        ? const Color(0xFF059669)
+                                        : AppTheme.textSecondary,
+                                  ),
+                                  title: const Text(
+                                    'Bộ não riêng của nhóm (Tài liệu AI)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    t.knowledgeFiles.isEmpty
+                                        ? 'Tải file riêng (PDF, Word, Excel, TXT) để AI trả lời nhóm này'
+                                        : '${t.knowledgeFiles.length} tài liệu riêng đang kích hoạt',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: FilledButton.tonalIcon(
+                                            onPressed: c.isImportingKnowledge
+                                                ? null
+                                                : () =>
+                                                    _pickKnowledgeForTarget(t),
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFD1FAE5),
+                                              foregroundColor:
+                                                  const Color(0xFF065F46),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 6),
+                                              minimumSize: const Size(0, 32),
+                                            ),
+                                            icon: c.isImportingKnowledge
+                                                ? const SizedBox(
+                                                    width: 14,
+                                                    height: 14,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                            strokeWidth: 2),
+                                                  )
+                                                : const Icon(
+                                                    Icons.upload_file_rounded,
+                                                    size: 15),
+                                            label: const Text('Tải file lên',
+                                                style:
+                                                    TextStyle(fontSize: 11.5)),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        OutlinedButton.icon(
+                                          onPressed: () =>
+                                              _showAddKnowledgeNoteDialog(t),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8, vertical: 6),
+                                            minimumSize: const Size(0, 32),
+                                          ),
+                                          icon: const Icon(
+                                              Icons.note_add_outlined,
+                                              size: 15),
+                                          label: const Text('Ghi chú',
+                                              style: TextStyle(fontSize: 11.5)),
+                                        ),
+                                      ],
+                                    ),
+                                    if (t.knowledgeFiles.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      ...t.knowledgeFiles.map((kf) => Container(
+                                            margin: const EdgeInsets.only(
+                                                bottom: 6),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                  color:
+                                                      const Color(0xFFA7F3D0)),
+                                            ),
+                                            child: ListTile(
+                                              dense: true,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              contentPadding:
+                                                  const EdgeInsets.fromLTRB(
+                                                      10, 0, 4, 0),
+                                              leading: const Icon(
+                                                Icons.description_outlined,
+                                                size: 18,
+                                                color: Color(0xFF059669),
+                                              ),
+                                              title: Text(
+                                                kf.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                              subtitle: Text(
+                                                '${kf.sizeLabel} • ${kf.contentText.length} ký tự',
+                                                style: const TextStyle(
+                                                    fontSize: 10.5),
+                                              ),
+                                              onTap: () =>
+                                                  _showEditKnowledgeFileDialog(
+                                                      t, kf),
+                                              trailing: IconButton(
+                                                icon: const Icon(
+                                                  Icons.delete_outline_rounded,
+                                                  size: 17,
+                                                  color: AppTheme.danger,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: () =>
+                                                    c.deleteKnowledgeFile(
+                                                  fileId: kf.id,
+                                                  targetId: t.id,
+                                                ),
+                                              ),
+                                            ),
+                                          )),
+                                    ],
                                   ],
                                 ),
                               ),

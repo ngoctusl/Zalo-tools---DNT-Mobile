@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
+import '../models/ai_chat_message.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
+import '../models/knowledge_file.dart';
 import '../models/monitored_target.dart';
 import '../models/reminder_item.dart';
 import '../models/work_task.dart';
@@ -51,6 +53,7 @@ class AiFileAnalysisResult {
   final List<ReminderItem> reminders;
   final String usedApiName;
   final bool isRelevantToUser;
+  final bool isOfficialDocument;
 
   const AiFileAnalysisResult({
     required this.summary,
@@ -60,6 +63,20 @@ class AiFileAnalysisResult {
     this.reminders = const [],
     this.usedApiName = '',
     this.isRelevantToUser = true,
+    this.isOfficialDocument = false,
+  });
+}
+
+
+class AiDirectAnswerResult {
+  final String answer;
+  final String usedApiName;
+  final List<String> usedSources;
+
+  const AiDirectAnswerResult({
+    required this.answer,
+    this.usedApiName = '',
+    this.usedSources = const [],
   });
 }
 
@@ -194,11 +211,15 @@ class AiService {
   String _buildPersonalContextSection(
     AppSettings settings,
     String targetName,
-    String myRoleNote,
-  ) {
+    String myRoleNote, {
+    String aiPersonaNotes = '',
+  }) {
     final profileText = settings.formattedUserProfile;
     final cleanRole = myRoleNote.trim();
-    if (profileText.isEmpty && cleanRole.isEmpty) return '';
+    final cleanPersona = aiPersonaNotes.trim();
+    if (profileText.isEmpty && cleanRole.isEmpty && cleanPersona.isEmpty) {
+      return '';
+    }
 
     final buf = StringBuffer();
     buf.writeln('\nHồ sơ cá nhân của người dùng (Tôi):');
@@ -207,6 +228,10 @@ class AiService {
     }
     if (cleanRole.isNotEmpty) {
       buf.writeln('- Vai trò riêng trong nhóm/hội thoại "$targetName": $cleanRole');
+    }
+    if (cleanPersona.isNotEmpty) {
+      buf.writeln('Hồ sơ giao tiếp & phong cách nói chuyện của Tôi trong "$targetName":');
+      buf.writeln(cleanPersona);
     }
     buf.writeln('Quy tắc xử lý theo Hồ sơ cá nhân:');
     buf.writeln(
@@ -223,6 +248,208 @@ class AiService {
     return buf.toString();
   }
 
+  static String _foldVietnamese(String input) {
+    var s = input.toLowerCase();
+    const groups = <String, String>{
+      'a': 'àáạảãâầấậẩẫăằắặẳẵ',
+      'e': 'èéẹẻẽêềếệểễ',
+      'i': 'ìíịỉĩ',
+      'o': 'òóọỏõôồốộổỗơờớợởỡ',
+      'u': 'ùúụủũưừứựửữ',
+      'y': 'ỳýỵỷỹ',
+      'd': 'đ',
+    };
+    groups.forEach((base, chars) {
+      for (var i = 0; i < chars.length; i++) {
+        s = s.replaceAll(chars[i], base);
+      }
+    });
+    return s;
+  }
+
+  static String _selectRelevantExcerpt(
+    String content,
+    String queryText,
+    int maxChars,
+  ) {
+    final trimmed = content.trim();
+    if (trimmed.length <= maxChars) return trimmed;
+
+    final lines = trimmed.split(RegExp(r'\r?\n'));
+    if (lines.length <= 15) {
+      return '${trimmed.substring(0, maxChars)}...';
+    }
+
+    final foldedQuery = _foldVietnamese(queryText);
+    final tokens = foldedQuery
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((w) => w.length >= 2)
+        .toSet()
+        .toList();
+
+    final picked = <int>{};
+    // Luôn giữ các dòng tiêu đề / tên cột đầu file (quan trọng cho bảng Excel/CSV/văn bản)
+    final headerCount = lines.length < 10 ? lines.length : 10;
+    for (var i = 0; i < headerCount; i++) {
+      picked.add(i);
+    }
+
+    if (tokens.isNotEmpty) {
+      final scored = <MapEntry<int, int>>[];
+      for (var i = headerCount; i < lines.length; i++) {
+        final line = lines[i].trim();
+        if (line.isEmpty) continue;
+        final foldedLine = _foldVietnamese(line);
+        var score = 0;
+        for (final tok in tokens) {
+          if (foldedLine.contains(tok)) {
+            score += tok.length >= 4 ? 3 : 1;
+          }
+        }
+        if (score > 0) {
+          scored.add(MapEntry(i, score));
+        }
+      }
+      scored.sort((a, b) => b.value.compareTo(a.value));
+      for (final entry in scored.take(60)) {
+        final idx = entry.key;
+        if (idx > 0) picked.add(idx - 1);
+        picked.add(idx);
+        if (idx + 1 < lines.length) picked.add(idx + 1);
+      }
+    }
+
+    final orderedIdx = picked.toList()..sort();
+    final buf = StringBuffer();
+    var prev = -1;
+    for (final idx in orderedIdx) {
+      final line = lines[idx];
+      if (buf.length + line.length + 8 > maxChars) break;
+      if (prev >= 0 && idx > prev + 1) {
+        buf.writeln('...');
+      }
+      buf.writeln(line);
+      prev = idx;
+    }
+    return buf.toString().trim();
+  }
+
+  String _buildKnowledgeSection({
+    required String targetName,
+    required List<KnowledgeFile> targetFiles,
+    required List<KnowledgeFile> globalFiles,
+    String queryText = '',
+  }) {
+    final validTarget =
+        targetFiles.where((f) => f.contentText.trim().isNotEmpty).toList();
+    final validGlobal =
+        globalFiles.where((f) => f.contentText.trim().isNotEmpty).toList();
+    if (validTarget.isEmpty && validGlobal.isEmpty) return '';
+
+    const totalBudget = 16000;
+    var used = 0;
+    final buf = StringBuffer();
+    buf.writeln(
+        '\nKHO TRI THỨC / BỘ NÃO DỮ LIỆU CỦA TÔI (BẮT BUỘC ưu tiên tra cứu số liệu, danh sách Excel, bảng biểu, văn bản từ đây để trả lời chính xác nếu có thông tin liên quan):');
+
+    final totalCount = validTarget.length + validGlobal.length;
+    final perFileFair = totalCount > 1 ? (totalBudget ~/ totalCount).clamp(2500, 9000) : totalBudget;
+
+    void appendGroup(String header, List<KnowledgeFile> files) {
+      if (files.isEmpty || used >= totalBudget) return;
+      buf.writeln(header);
+      for (final f in files) {
+        if (used >= totalBudget) break;
+        final remaining = totalBudget - used;
+        if (remaining < 160) break;
+        final fileCap = remaining < perFileFair ? remaining : perFileFair;
+        final slice = _selectRelevantExcerpt(f.contentText, queryText, fileCap);
+        buf.writeln('--- [${f.name}] ---');
+        buf.writeln(slice);
+        used += slice.length + f.name.length + 16;
+      }
+    }
+
+    appendGroup('1) Tài liệu riêng của "$targetName":', validTarget);
+    appendGroup('2) Tài liệu chung (Bộ não toàn hệ thống):', validGlobal);
+    return buf.toString();
+  }
+
+  Future<String> learnConversationPersona({
+    required AppSettings settings,
+    required String targetName,
+    required bool isGroup,
+    required List<ZaloMessage> messages,
+  }) async {
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
+    }
+    if (messages.isEmpty) {
+      throw Exception('Chưa có tin nhắn nào để AI phân tích phong cách.');
+    }
+
+    final recent = messages.length > 55
+        ? messages.sublist(messages.length - 55)
+        : messages;
+    final transcript = recent
+        .map((m) =>
+            '[${m.timeLabel}] ${m.isSelf ? "Tôi (Chủ tài khoản)" : m.sender}: ${m.text}')
+        .join('\n');
+
+    final profileHint = settings.formattedUserProfile.isNotEmpty
+        ? '\nHồ sơ gốc của Tôi:\n${settings.formattedUserProfile}\n'
+        : '';
+
+    final prompt = '''
+Hãy đọc đoạn lịch sử tin nhắn Zalo gần đây của ${isGroup ? 'nhóm chat' : 'cuộc trò chuyện cá nhân'} "$targetName".$profileHint
+Lịch sử tin nhắn (lưu ý các dòng "Tôi (Chủ tài khoản)" là tin nhắn do chính Tôi viết):
+$transcript
+
+Dựa vào các tin nhắn trên (đặc biệt cách Tôi và mọi người trò chuyện với nhau), hãy viết bản ghi chú NGẮN GỌN, THỰC TẾ bằng tiếng Việt theo đúng 4 dòng sau (không thêm mở bài/kết bài, không markdown ** đậm):
+- Vai trò nhóm/hội thoại: [mục đích nhóm hoặc mối quan hệ trong 1 câu ngắn]
+- Vai trò của tôi: [vai trò thực tế của Tôi trong cuộc trò chuyện này]
+- Cách xưng hô: [Tôi xưng gì, gọi đối phương/mọi người là gì, VD: xưng em - gọi anh/chị, xưng thầy - gọi phụ huynh/em...]
+- Kiểu nói chuyện: [giọng điệu, độ dài câu, thói quen dùng từ như ạ/nhé/nha/ok, mức độ trang trọng hay thân mật]
+''';
+
+    final res = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+    );
+    return res.text
+        .replaceAll('```', '')
+        .replaceAll('**', '')
+        .trim();
+  }
+
+  Future<String> extractKnowledgeTextFromPayload({
+    required AppSettings settings,
+    required ParsedFilePayload payload,
+  }) async {
+    if (payload.extractedText != null &&
+        payload.extractedText!.trim().isNotEmpty &&
+        !payload.isMultimodalSupported) {
+      final txt = payload.extractedText!.trim();
+      return txt.length > 80000 ? txt.substring(0, 80000) : txt;
+    }
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      return payload.extractedText?.trim() ?? '';
+    }
+    final prompt = '''
+Hãy trích xuất đầy đủ, chính xác toàn bộ nội dung văn bản, số liệu, bảng biểu, lịch trình, quy định, danh sách và thông tin quan trọng từ tài liệu "${payload.fileName}" để lưu vào kho tri thức tra cứu cho trợ lý AI.
+Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, có cấu trúc gạch đầu dòng gọn gàng (tối đa 14.000 ký tự), không thêm lời mở đầu hay giải thích.
+''';
+    final res = await _callFileWithFallback(
+      settings: settings,
+      payload: payload,
+      prompt: prompt,
+    );
+    final clean = res.text.trim();
+    return clean.length > 80000 ? clean.substring(0, 80000) : clean;
+  }
+
   Future<AiBatchAnalysisResult> analyzeMessages({
     required AppSettings settings,
     required String targetName,
@@ -230,6 +457,8 @@ class AiService {
     required bool generateAutoReply,
     required String autoReplyInstruction,
     String myRoleNote = '',
+    String aiPersonaNotes = '',
+    List<KnowledgeFile> targetKnowledgeFiles = const [],
     AutoReplyMode autoReplyMode = AutoReplyMode.whenNeeded,
     List<ZaloMessage> unansweredMessages = const [],
     List<ZaloMessage> contextMessages = const [],
@@ -247,8 +476,18 @@ class AiService {
         .join('\n');
 
     final nowCtx = _currentTimeContext();
-    final roleSection =
-        _buildPersonalContextSection(settings, targetName, myRoleNote);
+    final roleSection = _buildPersonalContextSection(
+      settings,
+      targetName,
+      myRoleNote,
+      aiPersonaNotes: aiPersonaNotes,
+    );
+    final knowledgeSection = _buildKnowledgeSection(
+      targetName: targetName,
+      targetFiles: targetKnowledgeFiles,
+      globalFiles: settings.globalKnowledgeFiles,
+      queryText: transcript,
+    );
     final contextBuf = StringBuffer();
     if (contextMessages.isNotEmpty) {
       const maxHistoryChars = 24000;
@@ -291,7 +530,7 @@ class AiService {
 
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$contextSection$unansweredSection
+Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$knowledgeSection$contextSection$unansweredSection
 Nội dung tin nhắn mới cần xử lý:
 $transcript
 
@@ -496,7 +735,8 @@ Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/h�
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "isRelevantToUser": true,
-  "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu)",
+  "isOfficialDocument": true,
+  "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu). Đặt isOfficialDocument = true nếu đây là công văn, văn bản hành chính, quyết định, thông báo, kế hoạch, báo cáo, quy định, thời khóa biểu, danh sách hoặc bảng dữ liệu; đặt false nếu chỉ là ảnh thường/trò chuyện không phải tài liệu",
   "voiceSummary": "Tóm tắt ngắn gọn tự nhiên bằng tiếng Việt (1-3 câu, không markdown hay emoji) để đọc thành tiếng cho người dùng nghe điểm quan trọng nhất của file này",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
@@ -531,6 +771,17 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
     final isRelevant = decoded['isRelevantToUser'] is bool
         ? decoded['isRelevantToUser'] as bool
         : true;
+    final lowerFile = payload.fileName.toLowerCase();
+    final docExtHeuristic = lowerFile.endsWith('.pdf') ||
+        lowerFile.endsWith('.docx') ||
+        lowerFile.endsWith('.doc') ||
+        lowerFile.endsWith('.xlsx') ||
+        lowerFile.endsWith('.xls') ||
+        lowerFile.endsWith('.pptx') ||
+        lowerFile.endsWith('.csv');
+    final isOfficialDoc = decoded['isOfficialDocument'] is bool
+        ? decoded['isOfficialDocument'] as bool
+        : docExtHeuristic;
     final rawExtractedTasks =
         (decoded['extractedTasks'] as List<dynamic>? ?? [])
             .map((e) => e.toString())
@@ -550,6 +801,7 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
       reminders: suppressNonPersonal ? const [] : reminders,
       usedApiName: callResult.apiName,
       isRelevantToUser: isRelevant,
+      isOfficialDocument: isOfficialDoc,
     );
   }
 
@@ -625,6 +877,281 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       );
     }
     return items;
+  }
+
+
+  Future<AiDirectAnswerResult> askDirectQuestion({
+    required AppSettings settings,
+    required String question,
+    required List<AiChatMessage> history,
+    required List<MonitoredTarget> targets,
+    required List<ZaloMessage> messages,
+    required List<WorkTask> tasks,
+    required List<ReminderItem> reminders,
+    required List<FileAnalysis> fileAnalyses,
+    String? scopeTargetName,
+  }) async {
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
+    }
+
+    final cleanScope = (scopeTargetName ?? '').trim();
+    final scopeLower = cleanScope.toLowerCase();
+    final usedSources = <String>[];
+    final contextBuf = StringBuffer();
+
+    final foldedQ = _foldVietnamese(question);
+    final qTokens = foldedQ
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((w) => w.length >= 2)
+        .toSet()
+        .toList();
+
+    int scoreText(String raw) {
+      if (qTokens.isEmpty || raw.trim().isEmpty) return 0;
+      final folded = _foldVietnamese(raw);
+      var sc = 0;
+      for (final tok in qTokens) {
+        if (folded.contains(tok)) {
+          sc += tok.length >= 4 ? 3 : 1;
+        }
+      }
+      return sc;
+    }
+
+    // 1. Bộ não riêng của nhóm & Bộ não chung
+    final targetKnowledgeEntries = <MapEntry<String, KnowledgeFile>>[];
+    for (final t in targets) {
+      if (cleanScope.isNotEmpty && t.name.trim().toLowerCase() != scopeLower) {
+        continue;
+      }
+      for (final kf in t.knowledgeFiles) {
+        if (kf.contentText.trim().isNotEmpty) {
+          targetKnowledgeEntries.add(MapEntry(t.name, kf));
+        }
+      }
+    }
+
+    final globalKnowledge = settings.globalKnowledgeFiles
+        .where((f) => f.contentText.trim().isNotEmpty)
+        .toList();
+
+    const knowledgeBudget = 16000;
+    var kUsed = 0;
+    final kBuf = StringBuffer();
+
+    if (targetKnowledgeEntries.isNotEmpty) {
+      targetKnowledgeEntries.sort((a, b) =>
+          scoreText('${b.key} ${b.value.name} ${b.value.contentText}')
+              .compareTo(scoreText('${a.key} ${a.value.name} ${a.value.contentText}')));
+      kBuf.writeln('--- BỘ NÃO RIÊNG CÁC NHÓM ---');
+      for (final entry in targetKnowledgeEntries) {
+        if (kUsed >= knowledgeBudget) break;
+        final cap = (knowledgeBudget - kUsed).clamp(0, 4500);
+        if (cap < 200) break;
+        final slice = _selectRelevantExcerpt(entry.value.contentText, question, cap);
+        kBuf.writeln('[Nhóm: ${entry.key} | File: ${entry.value.name}]');
+        kBuf.writeln(slice);
+        kUsed += slice.length + entry.value.name.length + 24;
+        usedSources.add('Bộ não (${entry.key}): ${entry.value.name}');
+      }
+    }
+
+    if (globalKnowledge.isNotEmpty && kUsed < knowledgeBudget) {
+      final sortedGlobal = List<KnowledgeFile>.from(globalKnowledge)
+        ..sort((a, b) => scoreText('${b.name} ${b.contentText}')
+            .compareTo(scoreText('${a.name} ${a.contentText}')));
+      kBuf.writeln('--- BỘ NÃO CHUNG TOÀN HỆ THỐNG ---');
+      for (final f in sortedGlobal) {
+        if (kUsed >= knowledgeBudget) break;
+        final cap = (knowledgeBudget - kUsed).clamp(0, 5000);
+        if (cap < 200) break;
+        final slice = _selectRelevantExcerpt(f.contentText, question, cap);
+        kBuf.writeln('[Bộ não chung | File: ${f.name}]');
+        kBuf.writeln(slice);
+        kUsed += slice.length + f.name.length + 24;
+        usedSources.add('Bộ não chung: ${f.name}');
+      }
+    }
+
+    if (kBuf.isNotEmpty) {
+      contextBuf.writeln(kBuf.toString());
+    }
+
+    // 2. Tài liệu Zalo đã phân tích
+    final scopedFiles = fileAnalyses.where((f) {
+      if (cleanScope.isEmpty) return true;
+      return f.sourceTarget.trim().toLowerCase() == scopeLower;
+    }).toList();
+    if (scopedFiles.isNotEmpty) {
+      final rankedFiles = List<FileAnalysis>.from(scopedFiles)
+        ..sort((a, b) {
+          final sb = scoreText('${b.fileName} ${b.summary} ${b.keyPoints.join(" ")} ${b.extractedText}');
+          final sa = scoreText('${a.fileName} ${a.summary} ${a.keyPoints.join(" ")} ${a.extractedText}');
+          if (sb != sa) return sb.compareTo(sa);
+          return b.analyzedAt.compareTo(a.analyzedAt);
+        });
+      contextBuf.writeln('
+--- TÀI LIỆU / CÔNG VĂN ZALO ĐÃ PHÂN TÍCH ---');
+      var fBudget = 5500;
+      for (final f in rankedFiles.take(8)) {
+        if (fBudget < 200) break;
+        final bufF = StringBuffer();
+        bufF.writeln(
+            '• [${f.fileName}] (Nhóm: ${f.sourceTarget}, lúc ${DateFormat('dd/MM HH:mm').format(f.analyzedAt)})');
+        if (f.summary.trim().isNotEmpty) {
+          bufF.writeln('  Tóm tắt: ${f.summary.trim()}');
+        }
+        if (f.keyPoints.isNotEmpty) {
+          bufF.writeln('  Ý chính: ${f.keyPoints.take(5).join(" | ")}');
+        }
+        if (f.extractedText.trim().isNotEmpty) {
+          final ex = _selectRelevantExcerpt(f.extractedText, question, 1200);
+          bufF.writeln('  Trích đoạn: $ex');
+        }
+        final block = bufF.toString();
+        contextBuf.write(block);
+        fBudget -= block.length;
+        usedSources.add('Tài liệu: ${f.fileName}');
+      }
+    }
+
+    // 3. Công việc & Lịch hẹn
+    final scopedTasks = tasks.where((t) {
+      if (cleanScope.isEmpty) return true;
+      return t.sourceTarget.trim().toLowerCase() == scopeLower;
+    }).toList();
+    if (scopedTasks.isNotEmpty) {
+      final activeTasks = scopedTasks.where((t) => !t.isClosed).toList();
+      final closedMatched = scopedTasks
+          .where((t) => t.isClosed && scoreText('${t.title} ${t.description} ${t.notes}') > 0)
+          .take(5)
+          .toList();
+      final pickedTasks = [...activeTasks.take(20), ...closedMatched];
+      if (pickedTasks.isNotEmpty) {
+        contextBuf.writeln('
+--- CÔNG VIỆC HIỆN CÓ ---');
+        for (final t in pickedTasks) {
+          contextBuf.writeln(
+              '- [${t.status.label} | ${t.priority.name}] ${t.title} (Nhóm: ${t.sourceTarget}'
+              '${t.deadline.isNotEmpty ? ", Hạn: ${t.deadline}" : ""}'
+              '${t.location.isNotEmpty ? ", Địa điểm: ${t.location}" : ""}'
+              '${t.requiredDocs.isNotEmpty ? ", Hồ sơ: ${t.requiredDocs}" : ""})');
+        }
+        usedSources.add('Công việc (${pickedTasks.length})');
+      }
+    }
+
+    final scopedReminders = reminders.where((r) {
+      if (cleanScope.isEmpty) return true;
+      return r.sourceTarget.trim().toLowerCase() == scopeLower;
+    }).toList();
+    if (scopedReminders.isNotEmpty) {
+      final activeRems = scopedReminders
+          .where((r) => r.status == ReminderStatus.active)
+          .toList();
+      if (activeRems.isNotEmpty) {
+        contextBuf.writeln('
+--- LỊCH HẸN & BÁO THỨC ĐANG CHỜ ---');
+        for (final r in activeRems.take(15)) {
+          contextBuf.writeln(
+              '- ${DateFormat('HH:mm dd/MM/yyyy').format(r.scheduledAt)}: ${r.title}'
+              ' (Nhóm: ${r.sourceTarget}${r.isUrgent ? ", GẤP" : ""})');
+        }
+        usedSources.add('Lịch hẹn (${activeRems.length})');
+      }
+    }
+
+    // 4. Tin nhắn Zalo đã lưu
+    final scopedMessages = messages.where((m) {
+      if (cleanScope.isEmpty) return true;
+      return m.targetName.trim().toLowerCase() == scopeLower;
+    }).toList();
+    if (scopedMessages.isNotEmpty) {
+      final matchedMsgs = scopedMessages
+          .where((m) => scoreText('${m.targetName} ${m.sender} ${m.text}') > 0)
+          .toList();
+      final recentMsgs = scopedMessages.length > 25
+          ? scopedMessages.sublist(scopedMessages.length - 25)
+          : scopedMessages;
+      final combined = <ZaloMessage>[];
+      final seenIds = <String>{};
+      for (final m in [...matchedMsgs.take(25), ...recentMsgs]) {
+        if (seenIds.add(m.id)) combined.add(m);
+      }
+      if (combined.isNotEmpty) {
+        contextBuf.writeln('
+--- TIN NHẮN ZALO GẦN ĐÂY / LIÊN QUAN ---');
+        var mBudget = 5000;
+        for (final m in combined) {
+          final line =
+              '[${m.targetName} | ${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}';
+          if (mBudget - line.length < 0) break;
+          contextBuf.writeln(line);
+          mBudget -= line.length;
+        }
+        usedSources.add('Tin nhắn Zalo (${combined.length})');
+      }
+    }
+
+    // 5. Hồ sơ giao tiếp nếu đang lọc theo 1 nhóm
+    if (cleanScope.isNotEmpty) {
+      final targetMatch = targets.where((t) => t.name.trim().toLowerCase() == scopeLower).toList();
+      if (targetMatch.isNotEmpty && targetMatch.first.aiPersonaNotes.trim().isNotEmpty) {
+        contextBuf.writeln('
+--- GHI CHÚ VAI TRÒ & PHONG CÁCH NHÓM "$cleanScope" ---');
+        contextBuf.writeln(targetMatch.first.aiPersonaNotes.trim());
+      }
+    }
+
+    // Lịch sử hỏi đáp gần đây (tối đa 6 lượt)
+    final recentHistory = history.length > 6 ? history.sublist(history.length - 6) : history;
+    final histBuf = StringBuffer();
+    if (recentHistory.isNotEmpty) {
+      histBuf.writeln('
+--- LỊCH SỬ HỎI ĐÁP TRƯỚC ĐÓ ---');
+      for (final h in recentHistory) {
+        if (h.isError) continue;
+        histBuf.writeln('${h.isUser ? "Người dùng" : "Trợ lý AI"}: ${h.text}');
+      }
+    }
+
+    final userProfile = settings.formattedUserProfile.isNotEmpty
+        ? '
+Hồ sơ người dùng (Tôi):
+${settings.formattedUserProfile}
+'
+        : '';
+
+    final prompt = '''
+Thời gian hiện tại: ${_currentTimeContext()}
+Phạm vi tra cứu: ${cleanScope.isEmpty ? "Toàn bộ dữ liệu (Bộ não chung, Bộ não các nhóm, Tài liệu, Việc & Hẹn, Tin nhắn)" : "Nhóm/Hội thoại "$cleanScope" và Bộ não chung"}
+$userProfile
+DỮ LIỆU ĐÃ TRA CỨU TỪ ỨNG DỤNG:
+${contextBuf.isEmpty ? "(Hiện chưa có tài liệu, công việc hay tin nhắn nào được lưu trong phạm vi này.)" : contextBuf.toString()}
+$histBuf
+CÂU HỎI CỦA NGƯỜI DÙNG:
+$question
+
+YÊU CẦU TRẢ LỜI:
+- Trả lời trực tiếp, rõ ràng, tự nhiên bằng tiếng Việt, đi thẳng vào trọng tâm câu hỏi.
+- Ưu tiên trích dẫn chính xác số liệu, tên file, danh sách Excel/Word, ngày giờ, tên người hoặc nhóm từ phần DỮ LIỆU ĐÃ TRA CỨU ở trên.
+- Nếu câu hỏi yêu cầu tra cứu một thông tin cụ thể nhưng không có trong dữ liệu đã lưu, hãy nói rõ là chưa thấy trong Bộ não/tin nhắn hiện tại (không bịa số liệu), đồng thời vẫn hỗ trợ giải đáp kiến thức chung nếu phù hợp.
+- Trình bày gọn gàng bằng gạch đầu dòng ngắn gọn khi liệt kê nhiều mục.
+''';
+
+    final out = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+    );
+
+    final uniqueSources = usedSources.toSet().take(6).toList();
+    return AiDirectAnswerResult(
+      answer: out.text.trim(),
+      usedApiName: out.apiName,
+      usedSources: uniqueSources,
+    );
   }
 
   Future<_ApiCallOutput> _callTextWithFallback({

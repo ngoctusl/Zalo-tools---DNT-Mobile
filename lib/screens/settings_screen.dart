@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../app_version.dart';
 import '../models/app_settings.dart';
+import '../models/knowledge_file.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -38,6 +39,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _phoneNotifListener;
   late bool _lockScreenAutoReply;
   late bool _pauseZaloWeb;
+  late AutoSaveZaloFileMode _autoSaveZaloFileMode;
+  bool _isBackingUp = false;
 
   @override
   void initState() {
@@ -67,6 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _phoneNotifListener = s.phoneNotifListenerEnabled;
     _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
     _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
+    _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
   }
 
   @override
@@ -119,6 +123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       phoneNotifListenerEnabled: _phoneNotifListener,
       lockScreenAutoReplyEnabled: _lockScreenAutoReply,
       pauseZaloWebForPhoneNotif: _pauseZaloWeb,
+      autoSaveZaloFileMode: _autoSaveZaloFileMode,
     );
     await widget.controller.updateSettings(updated);
     if (showToast && mounted) {
@@ -266,6 +271,235 @@ class _SettingsScreenState extends State<SettingsScreen> {
         enabled: enabled,
       );
       await widget.controller.addOrUpdateApiProfile(profile);
+    }
+  }
+
+  Future<void> _pickGlobalKnowledgeFile() async {
+    final msg = await widget.controller.pickAndAddKnowledgeFile();
+    if (msg.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    }
+  }
+
+  Future<void> _showAddGlobalKnowledgeNoteDialog() async {
+    final titleCtrl = TextEditingController();
+    final contentCtrl = TextEditingController();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Thêm dữ liệu vào Bộ não chung'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên tài liệu / ghi chú',
+                  hintText: 'VD: Lịch công tác, Quy định chung, SĐT liên hệ...',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 7,
+                decoration: const InputDecoration(
+                  labelText: 'Nội dung dữ liệu chung cho AI',
+                  hintText: 'Nhập hoặc dán dữ liệu dùng chung cho mọi nhóm chat...',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (saved == true && contentCtrl.text.trim().isNotEmpty) {
+      await widget.controller.addManualKnowledgeNote(
+        title: titleCtrl.text.trim(),
+        content: contentCtrl.text.trim(),
+      );
+    }
+  }
+
+  Future<void> _showEditGlobalKnowledgeDialog(KnowledgeFile file) async {
+    final nameCtrl = TextEditingController(text: file.name);
+    final contentCtrl = TextEditingController(text: file.contentText);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xem / Sửa tài liệu Bộ não chung'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên tài liệu',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 10,
+                decoration: const InputDecoration(
+                  labelText: 'Nội dung đã trích xuất cho AI',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'delete'),
+            style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+            child: const Text('Xóa'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (action == 'delete') {
+      await widget.controller.deleteKnowledgeFile(fileId: file.id);
+    } else if (action == 'save' && contentCtrl.text.trim().isNotEmpty) {
+      await widget.controller.updateKnowledgeFileContent(
+        fileId: file.id,
+        name: nameCtrl.text.trim(),
+        content: contentCtrl.text.trim(),
+      );
+    }
+  }
+
+  void _syncFieldsFromSettings() {
+    final s = widget.controller.settings;
+    setState(() {
+      _promptCtrl.text = s.systemPrompt;
+      _userFullNameCtrl.text = s.userFullName;
+      _userAliasesCtrl.text = s.userAliases;
+      _userRolesCtrl.text = s.userRoles;
+      _userOtherInfoCtrl.text = s.userOtherInfo;
+      _strictPersonalFilter = s.strictPersonalFilter;
+      _autoFallback = s.autoFallbackApi;
+      _desktopUa = s.useDesktopUserAgent;
+      _autoScan = s.autoScanEnabled;
+      _scanInterval = s.scanIntervalSeconds;
+      _cooldown = s.autoReplyCooldownSeconds;
+      _autoScheduleReminders = s.autoScheduleReminders;
+      _defaultReminderMode = s.defaultReminderMode;
+      _defaultLeadMinutes = s.defaultLeadMinutes;
+      _ttsSpeechRate = s.ttsSpeechRate;
+      _instantVoiceNotify = s.instantVoiceNotifyEnabled;
+      _smartVoiceSummary = s.smartVoiceSummaryEnabled;
+      _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
+      _urgentRepeatInterval = s.urgentRepeatIntervalMinutes;
+      _keepPhoneZaloNotif = s.keepPhoneZaloNotifications;
+      _autoOpenUnread = s.autoOpenUnreadMonitored;
+      _phoneNotifListener = s.phoneNotifListenerEnabled;
+      _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
+      _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
+      _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
+    });
+  }
+
+  Future<void> _handleExportBackup() async {
+    await _saveGeneralSettings(showToast: false);
+    setState(() => _isBackingUp = true);
+    try {
+      final msg = await widget.controller.exportBackupToFile();
+      if (msg.isNotEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg), duration: const Duration(seconds: 4)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBackingUp = false);
+    }
+  }
+
+  Future<void> _handleRestoreBackup() async {
+    setState(() => _isBackingUp = true);
+    try {
+      final info = await widget.controller.pickAndInspectBackupFile();
+      if (info == null || !mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Xác nhận khôi phục dữ liệu'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Tệp: ${info['fileName']}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if ((info['appVersion'] as String).isNotEmpty)
+                Text('Phiên bản tạo: v${info['appVersion']}'),
+              const SizedBox(height: 8),
+              Text('• ${info['apiCount']} cấu hình AI API'),
+              Text('• ${info['targetCount']} nhóm/người theo dõi (kèm phong cách AI tự học)'),
+              Text('• ${info['globalKbCount']} tài liệu Bộ não chung'),
+              Text('• ${info['groupKbCount']} tài liệu Bộ não riêng từng nhóm'),
+              Text('• ${info['taskCount']} đầu việc & ${info['reminderCount']} lịch hẹn'),
+              const SizedBox(height: 10),
+              const Text(
+                'Dữ liệu hiện tại trên máy sẽ được thay thế bằng bản sao lưu này.',
+                style: TextStyle(fontSize: 12, color: AppTheme.danger),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Khôi phục ngay'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) {
+        final msg = await widget.controller.restoreFromBackupData(
+          info['data'] as Map<String, dynamic>,
+        );
+        _syncFieldsFromSettings();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(msg), duration: const Duration(seconds: 4)),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không khôi phục được: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBackingUp = false);
     }
   }
 
@@ -721,6 +955,259 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: _strictPersonalFilter,
                       onChanged: (v) =>
                           setState(() => _strictPersonalFilter = v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // 2B. BỘ NÃO CHUNG (TÀI LIỆU THAM KHẢO AI CHO MỌI NHÓM)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: Icon(
+                Icons.psychology_rounded,
+                color: c.settings.globalKnowledgeFiles.isNotEmpty
+                    ? const Color(0xFF059669)
+                    : AppTheme.primary,
+              ),
+              title: const Text(
+                'Bộ não chung (Dữ liệu AI toàn hệ thống)',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                c.settings.globalKnowledgeFiles.isEmpty
+                    ? 'Tải file PDF, Word, Excel, TXT hoặc ghi chú để AI trả lời câu hỏi chung'
+                    : '${c.settings.globalKnowledgeFiles.length} tài liệu chung đang hoạt động cho mọi nhóm',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Các tài liệu tải tại đây đóng vai trò "Bộ não chung" để AI tra cứu và trả lời câu hỏi ở tất cả các nhóm (kể cả khi khóa màn hình). Bạn cũng có thể tải thêm tài liệu riêng cho từng nhóm ở tab Theo dõi.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<AutoSaveZaloFileMode>(
+                      initialValue: _autoSaveZaloFileMode,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Tự động lưu file nhận từ Zalo vào Bộ não nhóm',
+                        isDense: true,
+                      ),
+                      items: AutoSaveZaloFileMode.values
+                          .map((m) => DropdownMenuItem(
+                                value: m,
+                                child: Text(
+                                  m.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _autoSaveZaloFileMode = v);
+                          widget.controller.updateSettings(
+                            widget.controller.settings
+                                .copyWith(autoSaveZaloFileMode: v),
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: c.isImportingKnowledge
+                                ? null
+                                : _pickGlobalKnowledgeFile,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFD1FAE5),
+                              foregroundColor: const Color(0xFF065F46),
+                            ),
+                            icon: c.isImportingKnowledge
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.upload_file_rounded,
+                                    size: 18),
+                            label: const Text('Tải file lên',
+                                style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _showAddGlobalKnowledgeNoteDialog,
+                          icon: const Icon(Icons.note_add_outlined, size: 17),
+                          label: const Text('Ghi chú nhanh',
+                              style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (c.settings.globalKnowledgeFiles.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: const Text(
+                          'Chưa có tài liệu chung nào. Hỗ trợ tốt nhất: PDF, Word (.docx), Excel (.xlsx), TXT, CSV, ảnh chụp văn bản.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      )
+                    else
+                      ...c.settings.globalKnowledgeFiles.map((kf) => Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFECFDF5),
+                              borderRadius: BorderRadius.circular(12),
+                              border:
+                                  Border.all(color: const Color(0xFFA7F3D0)),
+                            ),
+                            child: ListTile(
+                              dense: true,
+                              contentPadding:
+                                  const EdgeInsets.fromLTRB(12, 2, 6, 2),
+                              leading: const Icon(
+                                Icons.description_rounded,
+                                color: Color(0xFF059669),
+                                size: 20,
+                              ),
+                              title: Text(
+                                kf.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${kf.sizeLabel} • ${kf.contentText.length} ký tự • Chạm để xem/sửa',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              onTap: () => _showEditGlobalKnowledgeDialog(kf),
+                              trailing: IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  color: AppTheme.danger,
+                                  size: 19,
+                                ),
+                                onPressed: () =>
+                                    c.deleteKnowledgeFile(fileId: kf.id),
+                              ),
+                            ),
+                          )),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // 2C. SAO LƯU & KHÔI PHỤC DỮ LIỆU
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(
+                Icons.backup_rounded,
+                color: Color(0xFF0284C7),
+              ),
+              title: const Text(
+                'Sao lưu & Khôi phục dữ liệu',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: const Text(
+                'Xuất/nhập file .json gồm API, Hồ sơ, Bộ não AI & Nhóm theo dõi',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Lưu toàn bộ API Key, Hồ sơ cá nhân, Bộ não chung/riêng từng nhóm, ghi chú phong cách AI tự học, công việc và lịch hẹn ra 1 file .json để chuyển máy hoặc khôi phục bất cứ lúc nào.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed:
+                                _isBackingUp ? null : _handleExportBackup,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.primarySoft,
+                              foregroundColor: AppTheme.primary,
+                            ),
+                            icon: _isBackingUp
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.save_alt_rounded, size: 18),
+                            label: const Text('Sao lưu (.json)',
+                                style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed:
+                                _isBackingUp ? null : _handleRestoreBackup,
+                            icon: const Icon(Icons.restore_rounded, size: 18),
+                            label: const Text('Khôi phục',
+                                style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

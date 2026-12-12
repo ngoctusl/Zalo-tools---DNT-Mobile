@@ -306,14 +306,7 @@ class ZaloJsBridge {
     }
   };
 
-  window.__zaloWatchScanActiveChat = function() {
-    try {
-      var targetName = getActiveChatFullName();
-      if (!targetName) {
-        postToFlutter({ type: 'active_chat', targetName: '', messages: [] });
-        return 0;
-      }
-
+  function collectActiveChatMessages(targetName) {
       var rawNodes = Array.from(document.querySelectorAll(
         '[id^="bb_msg_"], [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"], .chat-item'
       ));
@@ -433,6 +426,17 @@ class ZaloJsBridge {
         }
       }
 
+      return messages;
+  }
+
+  window.__zaloWatchScanActiveChat = function() {
+    try {
+      var targetName = getActiveChatFullName();
+      if (!targetName) {
+        postToFlutter({ type: 'active_chat', targetName: '', messages: [] });
+        return 0;
+      }
+      var messages = collectActiveChatMessages(targetName);
       postToFlutter({
         type: 'active_chat',
         targetName: targetName,
@@ -442,6 +446,47 @@ class ZaloJsBridge {
     } catch (e) {
       postToFlutter({ type: 'error', message: 'scanActiveChat: ' + e.message });
       return 0;
+    }
+  };
+
+  window.__zaloWatchCollectChatHistoryForLearn = async function(targetName) {
+    try {
+      var wanted = normalizeTitle(targetName);
+      if (!wanted) {
+        postToFlutter({ type: 'learn_chat_history', ok: false, targetName: '', messages: [] });
+        return false;
+      }
+      var current = getActiveChatFullName();
+      if (!current || current.toLowerCase() !== wanted.toLowerCase()) {
+        var opened = await window.__zaloWatchOpenConversation(wanted);
+        if (!opened) {
+          postToFlutter({ type: 'learn_chat_history', ok: false, targetName: wanted, messages: [] });
+          return false;
+        }
+        await new Promise(function(r) { setTimeout(r, 1200); });
+      }
+      try {
+        var scrollBox = document.querySelector('#messageViewScroll, #messageViewContainer [class*="scroll"], .message-view__scroll, #messageViewContainer');
+        if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight) {
+          scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop - 1200);
+          await new Promise(function(r) { setTimeout(r, 900); });
+          scrollBox.scrollTop = scrollBox.scrollHeight;
+          await new Promise(function(r) { setTimeout(r, 400); });
+        }
+      } catch (e) {}
+      var finalTitle = getActiveChatFullName() || wanted;
+      var msgs = collectActiveChatMessages(finalTitle);
+      postToFlutter({
+        type: 'learn_chat_history',
+        ok: true,
+        targetName: wanted,
+        resolvedTitle: finalTitle,
+        messages: msgs
+      });
+      return true;
+    } catch (e) {
+      postToFlutter({ type: 'learn_chat_history', ok: false, targetName: targetName || '', messages: [], error: e.message });
+      return false;
     }
   };
 
@@ -1110,5 +1155,9 @@ class ZaloJsBridge {
 
   static String buildHighlightMessageCall(List<String> snippets) {
     return 'window.__zaloWatchHighlightMessage(${jsonEncode(snippets)});';
+  }
+
+  static String buildCollectHistoryForLearnCall(String targetName) {
+    return 'window.__zaloWatchCollectChatHistoryForLearn(${jsonEncode(targetName)});';
   }
 }

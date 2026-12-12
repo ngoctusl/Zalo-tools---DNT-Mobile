@@ -1,3 +1,5 @@
+import 'knowledge_file.dart';
+
 enum AiProvider {
   gemini,
   groq,
@@ -119,6 +121,41 @@ extension ReminderRepeatMeta on ReminderRepeat {
         return 'Hằng ngày';
       case ReminderRepeat.weekly:
         return 'Hằng tuần';
+    }
+  }
+}
+
+enum AutoSaveZaloFileMode {
+  off,
+  relevantOnly,
+  relevantAndOfficialDocs,
+  allFiles,
+}
+
+extension AutoSaveZaloFileModeMeta on AutoSaveZaloFileMode {
+  String get label {
+    switch (this) {
+      case AutoSaveZaloFileMode.off:
+        return 'Tắt tự động (chỉ lưu thủ công 1 chạm)';
+      case AutoSaveZaloFileMode.relevantOnly:
+        return 'Chỉ tự lưu file liên quan đến bạn';
+      case AutoSaveZaloFileMode.relevantAndOfficialDocs:
+        return 'File liên quan đến bạn + Công văn, văn bản, danh sách';
+      case AutoSaveZaloFileMode.allFiles:
+        return 'Tự lưu tất cả file nhận được từ nhóm theo dõi';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case AutoSaveZaloFileMode.off:
+        return 'Lưu thủ công';
+      case AutoSaveZaloFileMode.relevantOnly:
+        return 'Chỉ file liên quan';
+      case AutoSaveZaloFileMode.relevantAndOfficialDocs:
+        return 'Liên quan + Công văn/Văn bản';
+      case AutoSaveZaloFileMode.allFiles:
+        return 'Tất cả file';
     }
   }
 }
@@ -253,6 +290,8 @@ class AppSettings {
   final bool phoneNotifListenerEnabled;
   final bool lockScreenAutoReplyEnabled;
   final bool pauseZaloWebForPhoneNotif;
+  final List<KnowledgeFile> globalKnowledgeFiles;
+  final AutoSaveZaloFileMode autoSaveZaloFileMode;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -285,6 +324,8 @@ class AppSettings {
     this.phoneNotifListenerEnabled = true,
     this.lockScreenAutoReplyEnabled = true,
     this.pauseZaloWebForPhoneNotif = true,
+    this.globalKnowledgeFiles = const [],
+    this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
   });
 
   AiApiProfile? get activeProfile {
@@ -361,6 +402,8 @@ class AppSettings {
     bool? phoneNotifListenerEnabled,
     bool? lockScreenAutoReplyEnabled,
     bool? pauseZaloWebForPhoneNotif,
+    List<KnowledgeFile>? globalKnowledgeFiles,
+    AutoSaveZaloFileMode? autoSaveZaloFileMode,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -400,6 +443,8 @@ class AppSettings {
           lockScreenAutoReplyEnabled ?? this.lockScreenAutoReplyEnabled,
       pauseZaloWebForPhoneNotif:
           pauseZaloWebForPhoneNotif ?? this.pauseZaloWebForPhoneNotif,
+      globalKnowledgeFiles: globalKnowledgeFiles ?? this.globalKnowledgeFiles,
+      autoSaveZaloFileMode: autoSaveZaloFileMode ?? this.autoSaveZaloFileMode,
     );
   }
 
@@ -430,6 +475,9 @@ class AppSettings {
         'phoneNotifListenerEnabled': phoneNotifListenerEnabled,
         'lockScreenAutoReplyEnabled': lockScreenAutoReplyEnabled,
         'pauseZaloWebForPhoneNotif': pauseZaloWebForPhoneNotif,
+        'globalKnowledgeFiles':
+            globalKnowledgeFiles.map((e) => e.toJson()).toList(),
+        'autoSaveZaloFileMode': autoSaveZaloFileMode.name,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -510,6 +558,16 @@ class AppSettings {
           json['lockScreenAutoReplyEnabled'] as bool? ?? true,
       pauseZaloWebForPhoneNotif:
           json['pauseZaloWebForPhoneNotif'] as bool? ?? true,
+      autoSaveZaloFileMode: AutoSaveZaloFileMode.values.firstWhere(
+        (e) => e.name == (json['autoSaveZaloFileMode'] as String? ?? ''),
+        orElse: () => AutoSaveZaloFileMode.relevantAndOfficialDocs,
+      ),
+      globalKnowledgeFiles: (json['globalKnowledgeFiles'] is List)
+          ? (json['globalKnowledgeFiles'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(KnowledgeFile.fromJson)
+              .toList()
+          : const [],
     );
   }
 }

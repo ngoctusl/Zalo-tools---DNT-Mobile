@@ -1,5 +1,20 @@
 import 'app_settings.dart';
 
+enum ReminderStatus { active, completed, cancelled }
+
+extension ReminderStatusMeta on ReminderStatus {
+  String get label {
+    switch (this) {
+      case ReminderStatus.active:
+        return 'Đang chờ';
+      case ReminderStatus.completed:
+        return 'Đã hoàn thành';
+      case ReminderStatus.cancelled:
+        return 'Đã hủy';
+    }
+  }
+}
+
 class ReminderItem {
   final String id;
   final int notificationId;
@@ -14,6 +29,7 @@ class ReminderItem {
   final String spokenMessage;
   final bool isUrgent;
   final bool enabled;
+  final ReminderStatus status;
   final bool isAutoExtracted;
   final DateTime createdAt;
 
@@ -31,9 +47,12 @@ class ReminderItem {
     this.spokenMessage = '',
     this.isUrgent = false,
     this.enabled = true,
+    this.status = ReminderStatus.active,
     this.isAutoExtracted = false,
     required this.createdAt,
   });
+
+  bool get isClosed => status != ReminderStatus.active;
 
   DateTime get triggerAt =>
       scheduledAt.subtract(Duration(minutes: leadMinutes.clamp(0, 10080)));
@@ -63,7 +82,11 @@ class ReminderItem {
     String? spokenMessage,
     bool? isUrgent,
     bool? enabled,
+    ReminderStatus? status,
   }) {
+    final resolvedStatus = status ?? this.status;
+    final resolvedEnabled =
+        enabled ?? (resolvedStatus == ReminderStatus.active ? this.enabled : false);
     return ReminderItem(
       id: id,
       notificationId: notificationId,
@@ -77,7 +100,8 @@ class ReminderItem {
       repeat: repeat ?? this.repeat,
       spokenMessage: spokenMessage ?? this.spokenMessage,
       isUrgent: isUrgent ?? this.isUrgent,
-      enabled: enabled ?? this.enabled,
+      enabled: resolvedEnabled,
+      status: resolvedStatus,
       isAutoExtracted: isAutoExtracted,
       createdAt: createdAt,
     );
@@ -97,6 +121,7 @@ class ReminderItem {
         'spokenMessage': spokenMessage,
         'isUrgent': isUrgent,
         'enabled': enabled,
+        'status': status.name,
         'isAutoExtracted': isAutoExtracted,
         'createdAt': createdAt.toIso8601String(),
       };
@@ -111,6 +136,11 @@ class ReminderItem {
     final repeat = ReminderRepeat.values.firstWhere(
       (e) => e.name == repStr,
       orElse: () => ReminderRepeat.once,
+    );
+    final stStr = (json['status'] as String? ?? 'active').toLowerCase();
+    final status = ReminderStatus.values.firstWhere(
+      (e) => e.name.toLowerCase() == stStr,
+      orElse: () => ReminderStatus.active,
     );
     final id =
         json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}';
@@ -130,7 +160,9 @@ class ReminderItem {
       repeat: repeat,
       spokenMessage: json['spokenMessage'] as String? ?? '',
       isUrgent: json['isUrgent'] as bool? ?? false,
-      enabled: json['enabled'] as bool? ?? true,
+      enabled: (json['enabled'] as bool? ?? true) &&
+          status == ReminderStatus.active,
+      status: status,
       isAutoExtracted: json['isAutoExtracted'] as bool? ?? false,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),

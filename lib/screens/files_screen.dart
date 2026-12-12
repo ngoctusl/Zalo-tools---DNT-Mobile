@@ -6,6 +6,7 @@ import '../models/zalo_message.dart';
 import '../services/message_filter_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import 'ai_chat_screen.dart';
 
 class FilesScreen extends StatefulWidget {
   final AppController controller;
@@ -157,11 +158,13 @@ class _FilesScreenState extends State<FilesScreen> {
     final c = widget.controller;
     final activeGroupNames = _segment == 0
         ? c.fileAnalyses.map((f) => f.sourceTarget.isEmpty ? 'Khác' : f.sourceTarget).toSet()
-        : c.messages.map((m) => m.targetName.isEmpty ? 'Khác' : m.targetName).toSet();
+        : (_segment == 1
+            ? c.messages.map((m) => m.targetName.isEmpty ? 'Khác' : m.targetName).toSet()
+            : <String>{});
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Phân tích File & Tin nhắn'),
+        title: const Text('Phân tích & Hỏi đáp AI'),
         actions: [
           if (activeGroupNames.isNotEmpty)
             IconButton(
@@ -198,11 +201,41 @@ class _FilesScreenState extends State<FilesScreen> {
               onPressed: _confirmClearMessages,
             ),
           ],
-          IconButton(
-            tooltip: 'Chọn file từ điện thoại để AI phân tích',
-            icon: const Icon(Icons.upload_file_rounded),
-            onPressed: c.isAnalyzing ? null : _pickAndAnalyzeLocalFile,
-          ),
+          if (_segment == 2 && c.aiChatMessages.isNotEmpty)
+            IconButton(
+              tooltip: 'Xóa lịch sử hỏi đáp AI',
+              icon: const Icon(Icons.delete_sweep_rounded),
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Xóa lịch sử hỏi đáp?'),
+                    content: const Text(
+                      'Toàn bộ đoạn hội thoại hỏi đáp AI sẽ được làm mới (không ảnh hưởng đến Bộ não, tài liệu hay công việc).',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Hủy'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Xóa lịch sử'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await c.clearAiChatHistory();
+                }
+              },
+            ),
+          if (_segment != 2)
+            IconButton(
+              tooltip: 'Chọn file từ điện thoại để AI phân tích',
+              icon: const Icon(Icons.upload_file_rounded),
+              onPressed: c.isAnalyzing ? null : _pickAndAnalyzeLocalFile,
+            ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
@@ -230,14 +263,19 @@ class _FilesScreenState extends State<FilesScreen> {
                   _buildSegmentTab(
                     index: 1,
                     icon: Icons.forum_rounded,
-                    label: 'Tin hữu ích (${c.messages.length})',
+                    label: 'Tin (${c.messages.length})',
+                  ),
+                  _buildSegmentTab(
+                    index: 2,
+                    icon: Icons.auto_awesome_rounded,
+                    label: 'Hỏi đáp AI',
                   ),
                 ],
               ),
             ),
           ),
           Expanded(
-            child: _segment == 0 ? _buildFilesList(c) : _buildMessagesList(c),
+            child: _segment == 0 ? _buildFilesList(c) : (_segment == 1 ? _buildMessagesList(c) : AiChatView(controller: c)),
           ),
         ],
       ),
@@ -496,6 +534,82 @@ class _FilesScreenState extends State<FilesScreen> {
                                 ),
                               )),
                         ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (f.isOfficialDocument)
+                              const AppTagPill(
+                                label: 'Công văn / Văn bản',
+                                color: Color(0xFF0284C7),
+                                icon: Icons.article_rounded,
+                              ),
+                            Builder(builder: (context) {
+                              final saved = c.isFileInKnowledgeBase(f);
+                              return FilledButton.tonalIcon(
+                                onPressed: () async {
+                                  final msg = await c
+                                      .saveFileAnalysisToKnowledgeBase(f);
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(msg)),
+                                    );
+                                  }
+                                },
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: saved
+                                      ? const Color(0xFFD1FAE5)
+                                      : const Color(0xFFECFDF5),
+                                  foregroundColor: const Color(0xFF065F46),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  minimumSize: const Size(0, 30),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  saved
+                                      ? Icons.check_circle_rounded
+                                      : Icons.psychology_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  saved
+                                      ? 'Đã lưu Bộ não nhóm'
+                                      : 'Lưu vào Bộ não nhóm',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              );
+                            }),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final msg =
+                                    await c.saveFileAnalysisToKnowledgeBase(
+                                  f,
+                                  toGlobal: true,
+                                );
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(msg)),
+                                  );
+                                }
+                              },
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 6),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.public_rounded, size: 14),
+                              label: const Text(
+                                'Bộ não chung',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   );

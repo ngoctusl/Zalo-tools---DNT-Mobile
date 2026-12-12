@@ -339,7 +339,10 @@ class MainActivity : FlutterActivity() {{
     private val permChannelName = "zalo_tools_dnt/permissions"
     private val zaloNotifChannelName = "zalo_tools_dnt/zalo_notif"
     private val reqPickFile = 5101
+    private val reqSaveBackup = 5103
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingBackupResult: MethodChannel.Result? = null
+    private var pendingBackupBytes: ByteArray? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
@@ -352,17 +355,6 @@ class MainActivity : FlutterActivity() {{
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {{
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
-                        putExtra(
-                            Intent.EXTRA_MIME_TYPES,
-                            arrayOf(
-                                "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "text/plain",
-                                "text/csv",
-                                "image/*"
-                            )
-                        )
                     }}
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, reqPickFile)
@@ -404,6 +396,23 @@ class MainActivity : FlutterActivity() {{
                     }} catch (e: Exception) {{
                         result.success(false)
                     }}
+                }} else if (call.method == "saveBackupFile") {{
+                    val fileName = (call.argument<String>("fileName") ?: "ZaloTools_DNT_Backup.json").trim()
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes == null || bytes.isEmpty()) {{
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }}
+                    pendingBackupResult?.success(null)
+                    pendingBackupResult = result
+                    pendingBackupBytes = bytes
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {{
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, fileName)
+                    }}
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, reqSaveBackup)
                 }} else {{
                     result.notImplemented()
                 }}
@@ -657,6 +666,28 @@ class MainActivity : FlutterActivity() {{
             }}
             return
         }}
+        if (requestCode == reqSaveBackup) {{
+            val pending = pendingBackupResult
+            val bytes = pendingBackupBytes
+            pendingBackupResult = null
+            pendingBackupBytes = null
+            val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null || bytes == null) {{
+                pending?.success(null)
+                return
+            }}
+            try {{
+                contentResolver.openOutputStream(uri)?.use {{ out ->
+                    out.write(bytes)
+                    out.flush()
+                }}
+                val savedName = resolveDisplayName(uri) ?: "backup.json"
+                pending?.success(savedName)
+            }} catch (e: Exception) {{
+                pending?.error("WRITE_ERR", e.message, null)
+            }}
+            return
+        }}
         super.onActivityResult(requestCode, resultCode, data)
     }}
 
@@ -722,6 +753,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         val autoReplyMode: String,
         val autoReplyPrompt: String,
         val myRoleNote: String,
+        val aiPersonaNotes: String,
+        val knowledgeFiles: List<Pair<String, String>>,
         val speakNotification: Boolean,
         val voiceVolume: Float
     )
@@ -1006,6 +1039,18 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     if (name.isEmpty()) continue
                     val lvl = o.optString("alertLevel", "phoneNotification")
                     val speakDefault = lvl == "soundAndVoice"
+                    val kbList = mutableListOf<Pair<String, String>>()
+                    val kbArr = o.optJSONArray("knowledgeFiles")
+                    if (kbArr != null) {{
+                        for (j in 0 until kbArr.length()) {{
+                            val kf = kbArr.optJSONObject(j) ?: continue
+                            val kName = kf.optString("name", "").trim()
+                            val kText = kf.optString("contentText", "").trim()
+                            if (kName.isNotEmpty() && kText.isNotEmpty()) {{
+                                kbList.add(Pair(kName, kText))
+                            }}
+                        }}
+                    }}
                     targetsList.add(
                         NativeTarget(
                             name = name,
@@ -1014,6 +1059,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                             autoReplyMode = o.optString("autoReplyMode", "whenNeeded"),
                             autoReplyPrompt = o.optString("autoReplyPrompt", ""),
                             myRoleNote = o.optString("myRoleNote", ""),
+                            aiPersonaNotes = o.optString("aiPersonaNotes", "").trim(),
+                            knowledgeFiles = kbList,
                             speakNotification = if (o.has("speakNotification")) o.optBoolean("speakNotification", speakDefault) else speakDefault,
                             voiceVolume = o.optDouble("voiceVolume", 0.8).toFloat().coerceIn(0.1f, 1.0f)
                         )
@@ -1044,7 +1091,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     private fun loadActiveProfiles(settingsJson: JSONObject): List<NativeApiProfile> {{
         val out = mutableListOf<NativeApiProfile>()
         val arr = settingsJson.optJSONArray("apiProfiles") ?: return out
-        val primaryId = settingsJson.optString("primaryApiProfileId", "")
+        val primaryId = settingsJson.optString("activeApiId", settingsJson.optString("primaryApiProfileId", ""))
         val all = mutableListOf<Pair<Boolean, NativeApiProfile>>()
         for (i in 0 until arr.length()) {{
             val o = arr.optJSONObject(i) ?: continue
@@ -1069,6 +1116,62 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         return out
     }}
 
+    private fun foldVietnamese(raw: String): String {{
+        val nfd = java.text.Normalizer.normalize(raw.lowercase(), java.text.Normalizer.Form.NFD)
+        val out = StringBuilder(nfd.length)
+        for (ch in nfd) {{
+            if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {{
+                out.append(if (ch == 'đ') 'd' else ch)
+            }}
+        }}
+        return out.toString()
+    }}
+
+    private fun selectRelevantKnowledge(content: String, queryText: String, maxChars: Int): String {{
+        val trimmed = content.trim()
+        if (trimmed.length <= maxChars) return trimmed
+        val lines = trimmed.lines()
+        if (lines.size <= 15) return trimmed.substring(0, maxChars) + "..."
+        val tokens = foldVietnamese(queryText)
+            .split(Regex("[^a-z0-9]+"))
+            .filter {{ it.length >= 2 }}
+            .distinct()
+        val picked = LinkedHashSet<Int>()
+        val headerCount = minOf(10, lines.size)
+        for (i in 0 until headerCount) picked.add(i)
+        if (tokens.isNotEmpty()) {{
+            val scored = mutableListOf<Pair<Int, Int>>()
+            for (i in headerCount until lines.size) {{
+                val ln = lines[i].trim()
+                if (ln.isEmpty()) continue
+                val folded = foldVietnamese(ln)
+                var score = 0
+                for (tok in tokens) {{
+                    if (folded.contains(tok)) score += if (tok.length >= 4) 3 else 1
+                }}
+                if (score > 0) scored.add(Pair(i, score))
+            }}
+            scored.sortByDescending {{ it.second }}
+            for (entry in scored.take(55)) {{
+                val idx = entry.first
+                if (idx > 0) picked.add(idx - 1)
+                picked.add(idx)
+                if (idx + 1 < lines.size) picked.add(idx + 1)
+            }}
+        }}
+        val ordered = picked.sorted()
+        val out = StringBuilder()
+        var prev = -1
+        for (idx in ordered) {{
+            val ln = lines[idx]
+            if (out.length + ln.length + 8 > maxChars) break
+            if (prev >= 0 && idx > prev + 1) out.append("...\\n")
+            out.append(ln).append("\\n")
+            prev = idx
+        }}
+        return out.toString().trim()
+    }}
+
     private fun callAiForReply(
         settingsJson: JSONObject,
         target: NativeTarget,
@@ -1089,6 +1192,44 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if (userRoles.isNotEmpty()) sb.append("- Chức vụ/Công việc: ").append(userRoles).append("\\n")
         if (userOtherInfo.isNotEmpty()) sb.append("- Thông tin khác: ").append(userOtherInfo).append("\\n")
         if (target.myRoleNote.isNotEmpty()) sb.append("- Vai trò của Tôi trong hội thoại '").append(target.name).append("': ").append(target.myRoleNote).append("\\n")
+        if (target.aiPersonaNotes.isNotEmpty()) {{
+            sb.append("\\nHồ sơ giao tiếp & phong cách nói chuyện đã học của Tôi trong '").append(target.name).append("' (BẮT BUỘC mô phỏng sát vai trò, cách xưng hô và giọng điệu này):\\n")
+            sb.append(target.aiPersonaNotes).append("\\n")
+        }}
+
+        val globalKb = mutableListOf<Pair<String, String>>()
+        val gArr = settingsJson.optJSONArray("globalKnowledgeFiles")
+        if (gArr != null) {{
+            for (gi in 0 until gArr.length()) {{
+                val gf = gArr.optJSONObject(gi) ?: continue
+                val gn = gf.optString("name", "").trim()
+                val gt = gf.optString("contentText", "").trim()
+                if (gn.isNotEmpty() && gt.isNotEmpty()) {{
+                    globalKb.add(Pair(gn, gt))
+                }}
+            }}
+        }}
+        if (target.knowledgeFiles.isNotEmpty() || globalKb.isNotEmpty()) {{
+            val queryHint = batch.joinToString(" ") {{ it.text }}
+            val totalFiles = target.knowledgeFiles.size + globalKb.size
+            var kbBudget = 14000
+            val perFileFair = if (totalFiles > 1) (kbBudget / totalFiles).coerceIn(2500, 8000) else kbBudget
+            sb.append("\\nKHO TRI THỨC / BỘ NÃO DỮ LIỆU CỦA TÔI (ưu tiên tra cứu số liệu, danh sách Excel, bảng biểu, văn bản từ đây nếu câu hỏi liên quan):\\n")
+            for (pair in target.knowledgeFiles) {{
+                if (kbBudget < 160) break
+                val cap = minOf(kbBudget, perFileFair)
+                val slice = selectRelevantKnowledge(pair.second, queryHint, cap)
+                sb.append("[Tài liệu nhóm: ").append(pair.first).append("]\\n").append(slice).append("\\n")
+                kbBudget -= slice.length
+            }}
+            for (pair in globalKb) {{
+                if (kbBudget < 160) break
+                val cap = minOf(kbBudget, perFileFair)
+                val slice = selectRelevantKnowledge(pair.second, queryHint, cap)
+                sb.append("[Tài liệu chung: ").append(pair.first).append("]\\n").append(slice).append("\\n")
+                kbBudget -= slice.length
+            }}
+        }}
 
         val tKey = normalizeTitle(target.name)
         val hist = nativeHistory[tKey]
@@ -1547,7 +1688,7 @@ class ZaloKeepAliveService : Service() {{
 
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Zalo tools - DNT-Mobile")
-            .setContentText("Đang lắng nghe Zalo máy & trực tự trả lời (kể cả màn hình khóa)")
+            .setContentText("Đang lắng nghe....")
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
             .setSilent(true)

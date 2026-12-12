@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'app_version.dart';
+import 'models/reminder_item.dart';
 import 'screens/files_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/settings_screen.dart';
@@ -151,8 +152,10 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
           final monitoredCount =
               _controller.targets.where((t) => t.isMonitored).length;
           final pendingTasksCount =
-              _controller.tasks.where((t) => !t.isCompleted).length +
-                  _controller.reminders.where((r) => r.enabled).length;
+              _controller.tasks.where((t) => !t.isClosed).length +
+                  _controller.reminders
+                      .where((r) => r.status == ReminderStatus.active && r.enabled)
+                      .length;
           final unreadNotifs = _controller.unreadNotificationCount;
           final missingPerms = _controller.permissions.missingCount;
 

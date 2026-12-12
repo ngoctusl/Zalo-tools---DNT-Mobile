@@ -1,6 +1,6 @@
 enum TaskPriority { high, medium, low }
 
-enum TaskStatus { todo, inProgress, done }
+enum TaskStatus { todo, inProgress, done, cancelled }
 
 enum TaskCategory {
   meeting,
@@ -21,6 +21,8 @@ extension TaskStatusMeta on TaskStatus {
         return 'Đang làm';
       case TaskStatus.done:
         return 'Đã xong';
+      case TaskStatus.cancelled:
+        return 'Đã hủy';
     }
   }
 }
@@ -92,6 +94,11 @@ class WorkTask {
     required this.createdAt,
   });
 
+  bool get isCancelled => status == TaskStatus.cancelled;
+
+  bool get isClosed =>
+      status == TaskStatus.done || status == TaskStatus.cancelled;
+
   String buildSpokenDescription() {
     final buf = StringBuffer();
     if (priority == TaskPriority.high) {
@@ -135,7 +142,7 @@ class WorkTask {
             ? (isCompleted ? TaskStatus.done : TaskStatus.todo)
             : this.status);
     final resolvedCompleted =
-        isCompleted ?? (resolvedStatus == TaskStatus.done);
+        status != null ? (status == TaskStatus.done) : (isCompleted ?? (resolvedStatus == TaskStatus.done));
     return WorkTask(
       id: id,
       title: title ?? this.title,
@@ -185,7 +192,7 @@ class WorkTask {
     final completed = json['isCompleted'] as bool? ?? false;
     final sStr = (json['status'] as String? ?? '').toLowerCase();
     final status = TaskStatus.values.firstWhere(
-      (e) => e.name == sStr,
+      (e) => e.name.toLowerCase() == sStr,
       orElse: () => completed ? TaskStatus.done : TaskStatus.todo,
     );
     return WorkTask(
@@ -201,7 +208,8 @@ class WorkTask {
       priority: priority,
       category: category,
       status: status,
-      isCompleted: completed || status == TaskStatus.done,
+      isCompleted: status == TaskStatus.done ||
+          (completed && status != TaskStatus.cancelled),
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
     );

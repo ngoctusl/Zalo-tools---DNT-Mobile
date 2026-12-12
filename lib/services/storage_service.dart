@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/ai_chat_message.dart';
 import '../models/app_notification_log.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
@@ -17,6 +18,7 @@ class StorageService {
   static const _kDailySummary = 'zalo_ai_daily_summary_v1';
   static const _kReminders = 'zalo_ai_reminders_v1';
   static const _kNotifications = 'zalo_ai_notifications_v1';
+  static const _kAiChat = 'zalo_ai_chat_v1';
 
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -184,6 +186,31 @@ class StorageService {
     final capped = logs.length > 200 ? logs.sublist(0, 200) : logs;
     await prefs.setString(
       _kNotifications,
+      jsonEncode(capped.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<AiChatMessage>> loadAiChatMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kAiChat);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(AiChatMessage.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveAiChatMessages(List<AiChatMessage> messages) async {
+    final prefs = await SharedPreferences.getInstance();
+    final capped =
+        messages.length > 80 ? messages.sublist(messages.length - 80) : messages;
+    await prefs.setString(
+      _kAiChat,
       jsonEncode(capped.map((e) => e.toJson()).toList()),
     );
   }

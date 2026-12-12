@@ -1,3 +1,5 @@
+import 'knowledge_file.dart';
+
 enum MonitorAlertLevel {
   soundAndVoice,
   phoneNotification,
@@ -73,6 +75,9 @@ class MonitoredTarget {
   final bool speakNotification;
   final double voiceVolume;
   final String myRoleNote;
+  final String aiPersonaNotes;
+  final DateTime? personaLearnedAt;
+  final List<KnowledgeFile> knowledgeFiles;
   final int contextMessageCount;
   final bool autoReplyEnabled;
   final AutoReplyMode autoReplyMode;
@@ -91,6 +96,9 @@ class MonitoredTarget {
     this.speakNotification = false,
     this.voiceVolume = 0.8,
     this.myRoleNote = '',
+    this.aiPersonaNotes = '',
+    this.personaLearnedAt,
+    this.knowledgeFiles = const [],
     this.contextMessageCount = 10,
     this.autoReplyEnabled = false,
     this.autoReplyMode = AutoReplyMode.whenNeeded,
@@ -111,6 +119,10 @@ class MonitoredTarget {
     bool? speakNotification,
     double? voiceVolume,
     String? myRoleNote,
+    String? aiPersonaNotes,
+    DateTime? personaLearnedAt,
+    bool clearPersonaLearnedAt = false,
+    List<KnowledgeFile>? knowledgeFiles,
     int? contextMessageCount,
     bool? autoReplyEnabled,
     AutoReplyMode? autoReplyMode,
@@ -129,6 +141,11 @@ class MonitoredTarget {
       speakNotification: speakNotification ?? this.speakNotification,
       voiceVolume: voiceVolume ?? this.voiceVolume,
       myRoleNote: myRoleNote ?? this.myRoleNote,
+      aiPersonaNotes: aiPersonaNotes ?? this.aiPersonaNotes,
+      personaLearnedAt: clearPersonaLearnedAt
+          ? null
+          : (personaLearnedAt ?? this.personaLearnedAt),
+      knowledgeFiles: knowledgeFiles ?? this.knowledgeFiles,
       contextMessageCount: contextMessageCount ?? this.contextMessageCount,
       autoReplyEnabled: autoReplyEnabled ?? this.autoReplyEnabled,
       autoReplyMode: autoReplyMode ?? this.autoReplyMode,
@@ -149,6 +166,9 @@ class MonitoredTarget {
         'speakNotification': speakNotification,
         'voiceVolume': voiceVolume,
         'myRoleNote': myRoleNote,
+        'aiPersonaNotes': aiPersonaNotes,
+        'personaLearnedAt': personaLearnedAt?.toIso8601String(),
+        'knowledgeFiles': knowledgeFiles.map((e) => e.toJson()).toList(),
         'contextMessageCount': contextMessageCount,
         'autoReplyEnabled': autoReplyEnabled,
         'autoReplyMode': autoReplyMode.name,
@@ -170,6 +190,14 @@ class MonitoredTarget {
       (e) => e.name == modeStr,
       orElse: () => AutoReplyMode.whenNeeded,
     );
+    var kFiles = <KnowledgeFile>[];
+    final rawKf = json['knowledgeFiles'];
+    if (rawKf is List) {
+      kFiles = rawKf
+          .whereType<Map<String, dynamic>>()
+          .map(KnowledgeFile.fromJson)
+          .toList();
+    }
     return MonitoredTarget(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
@@ -182,6 +210,11 @@ class MonitoredTarget {
       voiceVolume: ((json['voiceVolume'] as num?)?.toDouble() ?? 0.8)
           .clamp(0.1, 1.0),
       myRoleNote: json['myRoleNote'] as String? ?? '',
+      aiPersonaNotes: json['aiPersonaNotes'] as String? ?? '',
+      personaLearnedAt: json['personaLearnedAt'] != null
+          ? DateTime.tryParse(json['personaLearnedAt'] as String)
+          : null,
+      knowledgeFiles: kFiles,
       contextMessageCount: (json['contextMessageCount'] as num?)?.toInt() ?? 10,
       autoReplyEnabled: json['autoReplyEnabled'] as bool? ?? false,
       autoReplyMode: mode,

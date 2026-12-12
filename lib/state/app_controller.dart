@@ -5,9 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
+import '../app_version.dart';
+import '../models/ai_chat_message.dart';
 import '../models/app_notification_log.dart';
 import '../models/app_settings.dart';
 import '../models/file_analysis.dart';
+import '../models/knowledge_file.dart';
 import '../models/monitored_target.dart';
 import '../models/reminder_item.dart';
 import '../models/work_task.dart';
@@ -36,6 +39,8 @@ class AppController extends ChangeNotifier {
   List<ReminderItem> reminders = [];
   List<FileAnalysis> fileAnalyses = [];
   List<AppNotificationLog> notificationLogs = [];
+  List<AiChatMessage> aiChatMessages = [];
+  bool isAskingAi = false;
 
   int get unreadNotificationCount =>
       notificationLogs.where((n) => !n.isRead).length;
@@ -69,6 +74,15 @@ class AppController extends ChangeNotifier {
   String _pendingWebReplyApi = '';
   String _pendingJumpTarget = '';
   List<String> _pendingJumpSnippets = const [];
+  final Set<String> learningPersonaTargetIds = {};
+  bool isImportingKnowledge = false;
+  String _pendingLearnTargetId = '';
+  String _pendingLearnTargetName = '';
+  bool _restoreWebPausedAfterLearn = false;
+  Timer? _pendingLearnTimeout;
+
+  bool isLearningPersona(String targetId) =>
+      learningPersonaTargetIds.contains(targetId);
 
   Future<void> init() async {
     settings = await _storage.loadSettings();
@@ -88,6 +102,7 @@ class AppController extends ChangeNotifier {
     reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
     notificationLogs = await _storage.loadNotificationLogs();
+    aiChatMessages = await _storage.loadAiChatMessages();
     dailySummary = await _storage.loadDailySummary();
 
     for (final m in messages) {
@@ -133,7 +148,8 @@ class AppController extends ChangeNotifier {
   void setTabIndex(int index) {
     if (index != 0 &&
         settings.phoneNotifListenerEnabled &&
-        !settings.pauseZaloWebForPhoneNotif) {
+        !settings.pauseZaloWebForPhoneNotif &&
+        _pendingLearnTargetId.isEmpty) {
       unawaited(setPauseZaloWebForPhoneNotif(true));
     }
     currentTabIndex = index;
@@ -446,6 +462,20 @@ class AppController extends ChangeNotifier {
         }
       });
     }
+    if (_pendingLearnTargetId.isNotEmpty && _pendingLearnTargetName.isNotEmpty) {
+      final learnId = _pendingLearnTargetId;
+      final learnName = _pendingLearnTargetName;
+      Future.delayed(const Duration(milliseconds: 1800), () async {
+        final wc = _webController;
+        if (wc == null || _pendingLearnTargetId != learnId) return;
+        try {
+          await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+          await wc.evaluateJavascript(
+            source: ZaloJsBridge.buildCollectHistoryForLearnCall(learnName),
+          );
+        } catch (_) {}
+      });
+    }
     if (_pendingJumpTarget.isEmpty) return;
     final target = _pendingJumpTarget;
     Future.delayed(const Duration(milliseconds: 1400), () async {
@@ -653,6 +683,9 @@ class AppController extends ChangeNotifier {
           statusLog = 'Đã định vị và làm nổi bật khu vực tin nhắn thông báo.';
           notifyListeners();
         }
+      } else if (type == 'learn_chat_history') {
+        final rawMsgs = data['messages'] as List<dynamic>? ?? [];
+        await _finishLearnTargetPersona(rawWebMsgs: rawMsgs);
       } else if (type == 'error') {
         final errMsg = '${data['message']}';
         if (errMsg.contains('chưa bấm Gửi được') ||
@@ -1106,6 +1139,8 @@ class AppController extends ChangeNotifier {
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
+        aiPersonaNotes: target.aiPersonaNotes,
+        targetKnowledgeFiles: target.knowledgeFiles,
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
         contextFiles: contextFiles,
@@ -1406,6 +1441,8 @@ class AppController extends ChangeNotifier {
         generateAutoReply: canAutoReply,
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
+        aiPersonaNotes: target.aiPersonaNotes,
+        targetKnowledgeFiles: target.knowledgeFiles,
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
         contextFiles: contextFiles,
@@ -1562,6 +1599,31 @@ class AppController extends ChangeNotifier {
         myRoleNote: _roleNoteForTarget(targetName),
       );
 
+      final kbTextBuf = StringBuffer();
+      if (payload.extractedText != null &&
+          payload.extractedText!.trim().isNotEmpty &&
+          !payload.isMultimodalSupported) {
+        kbTextBuf.writeln(payload.extractedText!.trim());
+      } else {
+        kbTextBuf.writeln('Tóm tắt: ${res.summary}');
+        if (res.keyPoints.isNotEmpty) {
+          kbTextBuf.writeln('Nội dung chính:');
+          for (final kp in res.keyPoints) {
+            kbTextBuf.writeln('- $kp');
+          }
+        }
+        if (res.extractedTasks.isNotEmpty) {
+          kbTextBuf.writeln('Đầu việc / yêu cầu:');
+          for (final tk in res.extractedTasks) {
+            kbTextBuf.writeln('- $tk');
+          }
+        }
+      }
+      final rawKbText = kbTextBuf.toString().trim();
+      final cappedKbText = rawKbText.length > 80000
+          ? rawKbText.substring(0, 80000)
+          : rawKbText;
+
       final analysis = FileAnalysis(
         id: '${DateTime.now().microsecondsSinceEpoch}',
         fileName: fileName,
@@ -1571,6 +1633,9 @@ class AppController extends ChangeNotifier {
         summary: res.summary,
         keyPoints: res.keyPoints,
         extractedTasks: res.extractedTasks,
+        extractedText: cappedKbText,
+        isRelevantToUser: res.isRelevantToUser,
+        isOfficialDocument: res.isOfficialDocument,
         localPath: savedPath,
         analyzedAt: DateTime.now(),
       );
@@ -1582,6 +1647,19 @@ class AppController extends ChangeNotifier {
                 f.sourceTarget.toLowerCase() == targetName.toLowerCase())),
       ];
       await _storage.saveFileAnalyses(fileAnalyses);
+
+      // Tự động lưu file nhận từ Zalo vào Bộ não nhóm theo cấu hình
+      if (targetName != 'Phân tích thủ công' && cappedKbText.isNotEmpty) {
+        final mode = settings.autoSaveZaloFileMode;
+        final shouldAutoSave = mode == AutoSaveZaloFileMode.allFiles ||
+            (mode == AutoSaveZaloFileMode.relevantOnly &&
+                res.isRelevantToUser) ||
+            (mode == AutoSaveZaloFileMode.relevantAndOfficialDocs &&
+                (res.isRelevantToUser || res.isOfficialDocument));
+        if (shouldAutoSave) {
+          await saveFileAnalysisToKnowledgeBase(analysis, silent: true);
+        }
+      }
 
       if (savedPath.isNotEmpty) {
         var msgChanged = false;
@@ -1734,6 +1812,27 @@ class AppController extends ChangeNotifier {
   Future<void> toggleReminderEnabled(String id, bool enabled) async {
     reminders = reminders
         .map((r) => r.id == id ? r.copyWith(enabled: enabled) : r)
+        .toList();
+    await _storage.saveReminders(reminders);
+    await _reminderService.rescheduleAll(reminders, settings);
+    notifyListeners();
+  }
+
+
+  Future<void> updateReminderStatus(String id, ReminderStatus newStatus) async {
+    final target = reminders.where((r) => r.id == id).toList();
+    if (newStatus != ReminderStatus.active) {
+      for (final r in target) {
+        await _reminderService.cancelReminder(r.notificationId);
+      }
+    }
+    reminders = reminders
+        .map((r) => r.id == id
+            ? r.copyWith(
+                status: newStatus,
+                enabled: newStatus == ReminderStatus.active,
+              )
+            : r)
         .toList();
     await _storage.saveReminders(reminders);
     await _reminderService.rescheduleAll(reminders, settings);
@@ -1960,11 +2059,544 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleAutoReply(String targetId, bool value) async {
+    MonitoredTarget? updatedTarget;
+    targets = targets.map((t) {
+      if (t.id == targetId) {
+        updatedTarget = t.copyWith(autoReplyEnabled: value);
+        return updatedTarget!;
+      }
+      return t;
+    }).toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+
+    if (value &&
+        updatedTarget != null &&
+        updatedTarget!.aiPersonaNotes.trim().isEmpty &&
+        settings.hasConfiguredApi &&
+        !learningPersonaTargetIds.contains(targetId)) {
+      unawaited(learnTargetPersonaFromMessages(targetId));
+    }
+  }
+
+  Future<void> updateTargetPersonaNotes(String targetId, String notes) async {
+    final clean = notes.trim();
     targets = targets
-        .map((t) => t.id == targetId ? t.copyWith(autoReplyEnabled: value) : t)
+        .map((t) => t.id == targetId
+            ? t.copyWith(
+                aiPersonaNotes: clean,
+                personaLearnedAt: clean.isNotEmpty ? DateTime.now() : null,
+                clearPersonaLearnedAt: clean.isEmpty,
+              )
+            : t)
         .toList();
     await _storage.saveTargets(targets);
     notifyListeners();
+  }
+
+  Future<void> learnTargetPersonaFromMessages(
+    String targetId, {
+    bool forceReloadWeb = true,
+  }) async {
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0) return;
+    final target = targets[idx];
+    if (!settings.hasConfiguredApi) {
+      statusLog = 'Cần bật ít nhất 1 AI API ở tab Cài đặt để AI tự học phong cách.';
+      notifyListeners();
+      return;
+    }
+
+    learningPersonaTargetIds.add(targetId);
+    statusLog = 'Đang tải lại tin nhắn của "${target.name}" để AI học vai trò & cách xưng hô...';
+    notifyListeners();
+
+    if (forceReloadWeb) {
+      _pendingLearnTimeout?.cancel();
+      _pendingLearnTargetId = target.id;
+      _pendingLearnTargetName = target.name;
+
+      _pendingLearnTimeout = Timer(const Duration(seconds: 22), () {
+        if (_pendingLearnTargetId == target.id) {
+          unawaited(_finishLearnTargetPersona(rawWebMsgs: const [], timedOut: true));
+        }
+      });
+
+      if (settings.pauseZaloWebForPhoneNotif) {
+        _restoreWebPausedAfterLearn = true;
+        await setPauseZaloWebForPhoneNotif(false);
+        return;
+      }
+
+      final wc = _webController;
+      if (wc != null) {
+        try {
+          await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+          await wc.evaluateJavascript(
+            source: ZaloJsBridge.buildCollectHistoryForLearnCall(target.name),
+          );
+          return;
+        } catch (_) {}
+      }
+      return;
+    }
+
+    await _finishLearnTargetPersona(rawWebMsgs: const []);
+  }
+
+  Future<void> _finishLearnTargetPersona({
+    required List<dynamic> rawWebMsgs,
+    bool timedOut = false,
+  }) async {
+    _pendingLearnTimeout?.cancel();
+    _pendingLearnTimeout = null;
+
+    final targetId = _pendingLearnTargetId;
+    final targetName = _pendingLearnTargetName;
+    final shouldRestorePause = _restoreWebPausedAfterLearn;
+    _pendingLearnTargetId = '';
+    _pendingLearnTargetName = '';
+    _restoreWebPausedAfterLearn = false;
+
+    if (shouldRestorePause && currentTabIndex != 0 && settings.phoneNotifListenerEnabled) {
+      unawaited(setPauseZaloWebForPhoneNotif(true));
+    }
+
+    if (targetId.isEmpty) return;
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0) {
+      learningPersonaTargetIds.remove(targetId);
+      notifyListeners();
+      return;
+    }
+    final target = targets[idx];
+
+    final collected = <ZaloMessage>[];
+    for (final raw in rawWebMsgs) {
+      if (raw is! Map<String, dynamic>) continue;
+      final parsed = ZaloMessage.fromJson({
+        ...raw,
+        'targetName': target.name,
+        'capturedAt': DateTime.now().toIso8601String(),
+      });
+      if (parsed.text.trim().isNotEmpty) {
+        collected.add(parsed);
+      }
+    }
+
+    if (collected.length < 3) {
+      final cached = messages
+          .where((m) =>
+              m.targetName.toLowerCase() == target.name.toLowerCase() &&
+              m.text.trim().isNotEmpty)
+          .toList();
+      if (cached.length > collected.length) {
+        collected
+          ..clear()
+          ..addAll(cached);
+      }
+    }
+
+    if (collected.isEmpty) {
+      learningPersonaTargetIds.remove(targetId);
+      statusLog = timedOut
+          ? 'Chưa tải được tin nhắn cũ của "$targetName" từ Zalo Web. Hãy mở tab Zalo Web đăng nhập trước rồi bấm Tự học lại.'
+          : 'Chưa có tin nhắn trong "$targetName" để AI học phong cách.';
+      notifyListeners();
+      return;
+    }
+
+    try {
+      statusLog = 'AI đang phân tích ${collected.length} tin nhắn của "${target.name}"...';
+      notifyListeners();
+      final notes = await _ai.learnConversationPersona(
+        settings: settings,
+        targetName: target.name,
+        isGroup: target.isGroup,
+        messages: collected,
+      );
+      final curIdx = targets.indexWhere((t) => t.id == targetId);
+      if (curIdx >= 0 && notes.trim().isNotEmpty) {
+        targets[curIdx] = targets[curIdx].copyWith(
+          aiPersonaNotes: notes.trim(),
+          personaLearnedAt: DateTime.now(),
+        );
+        await _storage.saveTargets(targets);
+        statusLog = 'AI đã tự học xong vai trò & phong cách cho "${target.name}".';
+      }
+    } catch (e) {
+      statusLog = 'Lỗi AI học phong cách "${target.name}": $e';
+      unawaited(logError('Lỗi AI tự học phong cách', '$e', targetName: target.name));
+    } finally {
+      learningPersonaTargetIds.remove(targetId);
+      notifyListeners();
+    }
+  }
+
+  Future<String> pickAndAddKnowledgeFile({String? targetId}) async {
+    try {
+      final res = await _fileChannel.invokeMapMethod<String, dynamic>('pickFile');
+      if (res == null) return '';
+      final name = (res['name'] as String?)?.trim() ?? '';
+      final bytes = res['bytes'] as Uint8List?;
+      if (name.isEmpty || bytes == null || bytes.isEmpty) {
+        return 'Không đọc được dữ liệu file đã chọn.';
+      }
+
+      isImportingKnowledge = true;
+      statusLog = 'Đang nạp tài liệu "$name" vào bộ não AI...';
+      notifyListeners();
+
+      final payload = FileParserService.parseBytes(name, bytes);
+      final extracted = await _ai.extractKnowledgeTextFromPayload(
+        settings: settings,
+        payload: payload,
+      );
+      if (extracted.trim().isEmpty) {
+        return 'Không trích xuất được chữ từ "$name". Hãy kiểm tra API Key (đối với file PDF/ảnh) hoặc dùng file DOCX/XLSX/TXT.';
+      }
+
+      final item = KnowledgeFile(
+        id: 'kb_${DateTime.now().microsecondsSinceEpoch}',
+        name: name,
+        mimeType: payload.mimeType,
+        sizeBytes: bytes.length,
+        contentText: extracted.trim(),
+        addedAt: DateTime.now(),
+      );
+
+      if (targetId == null) {
+        final next = [
+          item,
+          ...settings.globalKnowledgeFiles
+              .where((f) => f.name.toLowerCase() != name.toLowerCase()),
+        ];
+        await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
+        statusLog = 'Đã nạp "$name" vào Bộ não chung.';
+      } else {
+        targets = targets.map((t) {
+          if (t.id != targetId) return t;
+          final next = [
+            item,
+            ...t.knowledgeFiles
+                .where((f) => f.name.toLowerCase() != name.toLowerCase()),
+          ];
+          return t.copyWith(knowledgeFiles: next);
+        }).toList();
+        await _storage.saveTargets(targets);
+        statusLog = 'Đã nạp "$name" vào Bộ não riêng của nhóm.';
+      }
+      notifyListeners();
+      return 'Đã nạp "$name" (${extracted.trim().length} ký tự) vào bộ não AI.';
+    } catch (e) {
+      statusLog = 'Lỗi nạp tài liệu bộ não: $e';
+      return 'Lỗi nạp tài liệu: $e';
+    } finally {
+      isImportingKnowledge = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> addManualKnowledgeNote({
+    required String title,
+    required String content,
+    String? targetId,
+  }) async {
+    final cleanTitle = title.trim().isEmpty ? 'Ghi chú dữ liệu' : title.trim();
+    final cleanContent = content.trim();
+    if (cleanContent.isEmpty) return;
+    final trimmed = cleanContent.length > 80000
+        ? cleanContent.substring(0, 80000)
+        : cleanContent;
+    final item = KnowledgeFile(
+      id: 'kb_note_${DateTime.now().microsecondsSinceEpoch}',
+      name: cleanTitle,
+      mimeType: 'text/plain',
+      sizeBytes: utf8.encode(trimmed).length,
+      contentText: trimmed,
+      addedAt: DateTime.now(),
+    );
+    if (targetId == null) {
+      await updateSettings(
+        settings.copyWith(
+          globalKnowledgeFiles: [item, ...settings.globalKnowledgeFiles],
+        ),
+      );
+    } else {
+      targets = targets.map((t) {
+        if (t.id != targetId) return t;
+        return t.copyWith(knowledgeFiles: [item, ...t.knowledgeFiles]);
+      }).toList();
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateKnowledgeFileContent({
+    required String fileId,
+    required String name,
+    required String content,
+    String? targetId,
+  }) async {
+    final cleanName = name.trim().isEmpty ? 'Tài liệu' : name.trim();
+    final cleanContent = content.trim();
+    if (cleanContent.isEmpty) return;
+    final trimmed = cleanContent.length > 80000
+        ? cleanContent.substring(0, 80000)
+        : cleanContent;
+    if (targetId == null) {
+      final next = settings.globalKnowledgeFiles
+          .map((f) => f.id == fileId
+              ? f.copyWith(
+                  name: cleanName,
+                  contentText: trimmed,
+                  sizeBytes: utf8.encode(trimmed).length,
+                )
+              : f)
+          .toList();
+      await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
+    } else {
+      targets = targets.map((t) {
+        if (t.id != targetId) return t;
+        final next = t.knowledgeFiles
+            .map((f) => f.id == fileId
+                ? f.copyWith(
+                    name: cleanName,
+                    contentText: trimmed,
+                    sizeBytes: utf8.encode(trimmed).length,
+                  )
+                : f)
+            .toList();
+        return t.copyWith(knowledgeFiles: next);
+      }).toList();
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteKnowledgeFile({
+    required String fileId,
+    String? targetId,
+  }) async {
+    if (targetId == null) {
+      final next = settings.globalKnowledgeFiles
+          .where((f) => f.id != fileId)
+          .toList();
+      await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
+    } else {
+      targets = targets.map((t) {
+        if (t.id != targetId) return t;
+        final next = t.knowledgeFiles.where((f) => f.id != fileId).toList();
+        return t.copyWith(knowledgeFiles: next);
+      }).toList();
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
+  }
+
+  bool isFileInKnowledgeBase(FileAnalysis analysis) {
+    final lowerName = analysis.fileName.trim().toLowerCase();
+    if (lowerName.isEmpty) return false;
+    final idx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == analysis.sourceTarget.trim().toLowerCase(),
+    );
+    if (idx >= 0) {
+      if (targets[idx]
+          .knowledgeFiles
+          .any((f) => f.name.trim().toLowerCase() == lowerName)) {
+        return true;
+      }
+    }
+    return settings.globalKnowledgeFiles
+        .any((f) => f.name.trim().toLowerCase() == lowerName);
+  }
+
+  Future<String> saveFileAnalysisToKnowledgeBase(
+    FileAnalysis analysis, {
+    bool toGlobal = false,
+    bool silent = false,
+  }) async {
+    final content = analysis.extractedText.trim().isNotEmpty
+        ? analysis.extractedText.trim()
+        : [
+            'Tóm tắt: ${analysis.summary}',
+            if (analysis.keyPoints.isNotEmpty)
+              'Ý chính:
+${analysis.keyPoints.map((e) => '- $e').join('
+')}',
+            if (analysis.extractedTasks.isNotEmpty)
+              'Đầu việc:
+${analysis.extractedTasks.map((e) => '- $e').join('
+')}',
+          ].join('
+');
+    if (content.trim().isEmpty) {
+      return 'Tài liệu "${analysis.fileName}" chưa có nội dung văn bản để lưu.';
+    }
+    final trimmed =
+        content.length > 80000 ? content.substring(0, 80000) : content;
+    final item = KnowledgeFile(
+      id: 'kb_zalo_${DateTime.now().microsecondsSinceEpoch}',
+      name: analysis.fileName,
+      mimeType: analysis.mimeType,
+      sizeBytes: utf8.encode(trimmed).length,
+      contentText: trimmed,
+      addedAt: DateTime.now(),
+    );
+
+    final targetIdx = toGlobal
+        ? -1
+        : targets.indexWhere(
+            (t) =>
+                t.name.toLowerCase() ==
+                analysis.sourceTarget.trim().toLowerCase(),
+          );
+
+    if (targetIdx >= 0) {
+      final t = targets[targetIdx];
+      final next = [
+        item,
+        ...t.knowledgeFiles.where(
+          (f) => f.name.trim().toLowerCase() != item.name.trim().toLowerCase(),
+        ),
+      ];
+      targets[targetIdx] = t.copyWith(knowledgeFiles: next);
+      await _storage.saveTargets(targets);
+      if (!silent) {
+        statusLog = 'Đã lưu "${item.name}" vào Bộ não nhóm "${t.name}".';
+      }
+      notifyListeners();
+      return 'Đã lưu "${item.name}" vào Bộ não nhóm "${t.name}".';
+    } else {
+      final next = [
+        item,
+        ...settings.globalKnowledgeFiles.where(
+          (f) => f.name.trim().toLowerCase() != item.name.trim().toLowerCase(),
+        ),
+      ];
+      await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
+      if (!silent) {
+        statusLog = 'Đã lưu "${item.name}" vào Bộ não chung.';
+      }
+      notifyListeners();
+      return 'Đã lưu "${item.name}" vào Bộ não chung.';
+    }
+  }
+
+  // --- Sao lưu & Khôi phục toàn bộ cấu hình + Bộ não ---
+  Future<String> exportBackupToFile() async {
+    try {
+      final now = DateTime.now();
+      final stamp =
+          '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
+      final fileName = 'ZaloTools_DNT_Backup_$stamp.json';
+      final payload = {
+        'backupVersion': 1,
+        'appVersion': kAppVersion,
+        'exportedAt': now.toIso8601String(),
+        'settings': settings.toJson(),
+        'targets': targets.map((t) => t.toJson()).toList(),
+        'tasks': tasks.map((t) => t.toJson()).toList(),
+        'reminders': reminders.map((r) => r.toJson()).toList(),
+        'fileAnalyses': fileAnalyses.map((f) => f.toJson()).toList(),
+      };
+      final jsonStr = const JsonEncoder.withIndent('  ').convert(payload);
+      final bytes = Uint8List.fromList(utf8.encode(jsonStr));
+      final savedName = await _fileChannel.invokeMethod<String>(
+        'saveBackupFile',
+        {'fileName': fileName, 'bytes': bytes},
+      );
+      if (savedName == null || savedName.trim().isEmpty) {
+        return '';
+      }
+      statusLog = 'Đã sao lưu toàn bộ dữ liệu ra file "$savedName".';
+      notifyListeners();
+      return 'Đã sao lưu thành công ra "$savedName" (${targets.length} nhóm, ${settings.globalKnowledgeFiles.length} file bộ não chung).';
+    } catch (e) {
+      return 'Lỗi sao lưu dữ liệu: $e';
+    }
+  }
+
+  Future<Map<String, dynamic>?> pickAndInspectBackupFile() async {
+    final res = await _fileChannel.invokeMapMethod<String, dynamic>('pickFile');
+    if (res == null) return null;
+    final name = (res['name'] as String?)?.trim() ?? 'backup.json';
+    final bytes = res['bytes'] as Uint8List?;
+    if (bytes == null || bytes.isEmpty) {
+      throw Exception('File sao lưu trống.');
+    }
+    final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+    if (decoded is! Map<String, dynamic> ||
+        (!decoded.containsKey('settings') && !decoded.containsKey('targets'))) {
+      throw Exception('File không đúng định dạng sao lưu của Zalo tools - DNT-Mobile.');
+    }
+    final rawSettings = decoded['settings'] as Map<String, dynamic>? ?? {};
+    final rawTargets = decoded['targets'] as List<dynamic>? ?? [];
+    final rawTasks = decoded['tasks'] as List<dynamic>? ?? [];
+    final rawReminders = decoded['reminders'] as List<dynamic>? ?? [];
+    final apiList = rawSettings['apiProfiles'] as List<dynamic>? ?? [];
+    final globalKb = rawSettings['globalKnowledgeFiles'] as List<dynamic>? ?? [];
+    var groupKbCount = 0;
+    for (final t in rawTargets.whereType<Map<String, dynamic>>()) {
+      final kfs = t['knowledgeFiles'];
+      if (kfs is List) groupKbCount += kfs.length;
+    }
+    return {
+      'fileName': name,
+      'appVersion': (decoded['appVersion'] ?? '').toString(),
+      'exportedAt': (decoded['exportedAt'] ?? '').toString(),
+      'apiCount': apiList.length,
+      'targetCount': rawTargets.length,
+      'globalKbCount': globalKb.length,
+      'groupKbCount': groupKbCount,
+      'taskCount': rawTasks.length,
+      'reminderCount': rawReminders.length,
+      'data': decoded,
+    };
+  }
+
+  Future<String> restoreFromBackupData(Map<String, dynamic> decoded) async {
+    if (decoded['settings'] is Map<String, dynamic>) {
+      settings =
+          AppSettings.fromJson(decoded['settings'] as Map<String, dynamic>);
+      await _storage.saveSettings(settings);
+    }
+    if (decoded['targets'] is List) {
+      targets = (decoded['targets'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(MonitoredTarget.fromJson)
+          .toList();
+      await _storage.saveTargets(targets);
+    }
+    if (decoded['tasks'] is List) {
+      tasks = (decoded['tasks'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(WorkTask.fromJson)
+          .toList();
+      await _storage.saveTasks(tasks);
+    }
+    if (decoded['reminders'] is List) {
+      reminders = (decoded['reminders'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ReminderItem.fromJson)
+          .toList();
+      await _storage.saveReminders(reminders);
+    }
+    if (decoded['fileAnalyses'] is List) {
+      fileAnalyses = (decoded['fileAnalyses'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(FileAnalysis.fromJson)
+          .toList();
+      await _storage.saveFileAnalyses(fileAnalyses);
+    }
+    _restartTimer();
+    await _reminderService.rescheduleAll(reminders, settings);
+    await PhoneZaloListenerService.instance
+        .setKeepAliveService(settings.phoneNotifListenerEnabled);
+    statusLog =
+        'Đã khôi phục xong dữ liệu (${targets.length} nhóm, ${settings.apiProfiles.length} API, ${settings.globalKnowledgeFiles.length} file bộ não chung).';
+    notifyListeners();
+    return statusLog;
   }
 
   Future<void> updateTargetAutoReplyMode(
@@ -1991,6 +2623,79 @@ class AppController extends ChangeNotifier {
         .map((t) => t.id == targetId ? t.copyWith(autoReplyPrompt: prompt) : t)
         .toList();
     await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+
+  // --- Hỏi đáp AI trực tiếp với Bộ não & dữ liệu đã lưu ---
+  Future<void> askAiDirect({
+    required String question,
+    String? scopeTargetName,
+  }) async {
+    final cleanQ = question.trim();
+    if (cleanQ.isEmpty || isAskingAi) return;
+
+    final scopeLabel = (scopeTargetName == null || scopeTargetName.trim().isEmpty)
+        ? 'Tất cả dữ liệu'
+        : scopeTargetName.trim();
+    final now = DateTime.now();
+    final userMsg = AiChatMessage(
+      id: 'q_${now.microsecondsSinceEpoch}',
+      isUser: true,
+      text: cleanQ,
+      timestamp: now,
+      scopeLabel: scopeLabel,
+    );
+
+    final historySnapshot = List<AiChatMessage>.from(aiChatMessages);
+    aiChatMessages = [...aiChatMessages, userMsg];
+    isAskingAi = true;
+    notifyListeners();
+    await _storage.saveAiChatMessages(aiChatMessages);
+
+    try {
+      final res = await _ai.askDirectQuestion(
+        settings: settings,
+        question: cleanQ,
+        history: historySnapshot,
+        targets: targets,
+        messages: messages,
+        tasks: tasks,
+        reminders: reminders,
+        fileAnalyses: fileAnalyses,
+        scopeTargetName: scopeTargetName,
+      );
+      final botMsg = AiChatMessage(
+        id: 'a_${DateTime.now().microsecondsSinceEpoch}',
+        isUser: false,
+        text: res.answer.isEmpty ? 'AI không trả về nội dung.' : res.answer,
+        timestamp: DateTime.now(),
+        scopeLabel: scopeLabel,
+        sources: res.usedSources,
+        usedApiName: res.usedApiName,
+      );
+      aiChatMessages = [...aiChatMessages, botMsg];
+      await _storage.saveAiChatMessages(aiChatMessages);
+    } catch (e) {
+      final errMsg = AiChatMessage(
+        id: 'err_${DateTime.now().microsecondsSinceEpoch}',
+        isUser: false,
+        text: 'Không thể trả lời lúc này: $e',
+        timestamp: DateTime.now(),
+        scopeLabel: scopeLabel,
+        isError: true,
+      );
+      aiChatMessages = [...aiChatMessages, errMsg];
+      await _storage.saveAiChatMessages(aiChatMessages);
+    } finally {
+      isAskingAi = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearAiChatHistory() async {
+    aiChatMessages = [];
+    await _storage.saveAiChatMessages(aiChatMessages);
     notifyListeners();
   }
 
@@ -2092,6 +2797,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _scanTimer?.cancel();
+    _pendingLearnTimeout?.cancel();
     for (final t in _phoneDebounceTimers.values) {
       t.cancel();
     }
