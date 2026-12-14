@@ -1569,59 +1569,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ],
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            DropdownButtonFormField<int>(
-                              initialValue: _contextCountOptions
-                                      .contains(t.contextMessageCount)
-                                  ? t.contextMessageCount
-                                  : 10,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Tải lại ngữ cảnh quan trọng cho AI',
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                              ),
-                              items: _contextCountOptions
-                                  .map((cnt) => DropdownMenuItem(
-                                        value: cnt,
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              cnt < 0
-                                                  ? Icons.all_inclusive_rounded
-                                                  : (cnt == 0
-                                                      ? Icons.bolt_rounded
-                                                      : Icons.history_rounded),
-                                              size: 16,
-                                              color: cnt < 0
-                                                  ? const Color(0xFF0F766E)
-                                                  : (cnt == 0
-                                                      ? AppTheme.textSecondary
-                                                      : AppTheme.primary),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Text(
-                                                _contextCountLabel(cnt),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                    fontSize: 12.5),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ))
-                                  .toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  c.updateTargetContextCount(t.id, val);
-                                }
-                              },
-                            ),
+
                             InkWell(
                               borderRadius: BorderRadius.circular(10),
                               onTap: () => _showEditRoleDialog(t),

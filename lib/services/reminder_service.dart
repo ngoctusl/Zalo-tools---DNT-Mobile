@@ -29,6 +29,8 @@ class ReminderService {
       MethodChannel('zalo_tools_dnt/zalo_notif');
   double _speechRate = 0.48;
   TtsAudioStream _audioStream = TtsAudioStream.alarm;
+  int _boostDb = 10;
+  bool _maxStreamVolume = true;
   bool _urgentRepeatEnabled = true;
   int _urgentRepeatIntervalMinutes = 2;
 
@@ -186,6 +188,8 @@ class ReminderService {
           'volume': safeVol,
           'speechRate': _speechRate,
           'stream': stream.name,
+          'boostDb': _boostDb,
+          'maxStreamVolume': _maxStreamVolume,
         });
         if (ok == true) return;
       } catch (e) {
@@ -566,6 +570,8 @@ class ReminderService {
     _trackedReminders = List<ReminderItem>.from(items);
     _speechRate = settings.ttsSpeechRate;
     _audioStream = settings.ttsAudioStream;
+    _boostDb = settings.ttsBoostDb;
+    _maxStreamVolume = settings.ttsMaxStreamVolume;
     _urgentRepeatEnabled = settings.urgentRepeatThreeTimes;
     _urgentRepeatIntervalMinutes = settings.urgentRepeatIntervalMinutes;
     try {

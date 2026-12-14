@@ -31,6 +31,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late int _defaultLeadMinutes;
   late double _ttsSpeechRate;
   late TtsAudioStream _ttsAudioStream;
+  late int _ttsBoostDb;
+  late bool _ttsMaxStreamVolume;
   late bool _instantVoiceNotify;
   late bool _smartVoiceSummary;
   late bool _urgentRepeatThreeTimes;
@@ -65,6 +67,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _defaultLeadMinutes = s.defaultLeadMinutes;
     _ttsSpeechRate = s.ttsSpeechRate;
     _ttsAudioStream = s.ttsAudioStream;
+    _ttsBoostDb = s.ttsBoostDb;
+    _ttsMaxStreamVolume = s.ttsMaxStreamVolume;
     _instantVoiceNotify = s.instantVoiceNotifyEnabled;
     _smartVoiceSummary = s.smartVoiceSummaryEnabled;
     _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
@@ -115,6 +119,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       defaultLeadMinutes: _defaultLeadMinutes,
       ttsSpeechRate: _ttsSpeechRate,
       ttsAudioStream: _ttsAudioStream,
+      ttsBoostDb: _ttsBoostDb,
+      ttsMaxStreamVolume: _ttsMaxStreamVolume,
       instantVoiceNotifyEnabled: _instantVoiceNotify,
       smartVoiceSummaryEnabled: _smartVoiceSummary,
       urgentRepeatThreeTimes: _urgentRepeatThreeTimes,
@@ -534,6 +540,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _defaultLeadMinutes = s.defaultLeadMinutes;
       _ttsSpeechRate = s.ttsSpeechRate;
       _ttsAudioStream = s.ttsAudioStream;
+      _ttsBoostDb = s.ttsBoostDb;
+      _ttsMaxStreamVolume = s.ttsMaxStreamVolume;
       _instantVoiceNotify = s.instantVoiceNotifyEnabled;
       _smartVoiceSummary = s.smartVoiceSummaryEnabled;
       _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
@@ -1827,6 +1835,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       },
                     ),
                     const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      initialValue: const [0, 6, 10, 15].contains(_ttsBoostDb)
+                          ? _ttsBoostDb
+                          : 10,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Khuếch đại âm lượng đọc (Boost)',
+                        helperText:
+                            'Khuếch đại phần cứng Android (LoudnessEnhancer) giúp tiếng đọc to vượt mức 100% mà vẫn rõ',
+                        helperMaxLines: 2,
+                        isDense: true,
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 0,
+                          child: Text('Tắt (100% gốc)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        DropdownMenuItem(
+                          value: 6,
+                          child: Text('Vừa (+6 dB • ~150%)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        DropdownMenuItem(
+                          value: 10,
+                          child: Text('Mạnh (+10 dB • ~200% — mặc định)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        DropdownMenuItem(
+                          value: 15,
+                          child: Text('Cực đại (+15 dB • ~250%)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _ttsBoostDb = v);
+                        }
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tạm đẩy âm lượng kênh lên tối đa khi đọc',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Tự tăng tối đa kênh đã chọn lúc đọc thông báo rồi trả lại mức cũ ngay khi đọc xong',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _ttsMaxStreamVolume,
+                      onChanged: (v) =>
+                          setState(() => _ttsMaxStreamVolume = v),
+                    ),
+                    const SizedBox(height: 6),
                     Text(
                       'Tốc độ đọc giọng Tiếng Việt: ${(_ttsSpeechRate * 100).round()}%',
                       style: const TextStyle(
@@ -1849,6 +1909,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               widget.controller.settings.copyWith(
                                 ttsSpeechRate: _ttsSpeechRate,
                                 ttsAudioStream: _ttsAudioStream,
+                                ttsBoostDb: _ttsBoostDb,
+                                ttsMaxStreamVolume: _ttsMaxStreamVolume,
                               ),
                             );
                             await widget.controller.speakSampleVietnamese();
@@ -1862,6 +1924,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               widget.controller.settings.copyWith(
                                 ttsSpeechRate: _ttsSpeechRate,
                                 ttsAudioStream: _ttsAudioStream,
+                                ttsBoostDb: _ttsBoostDb,
+                                ttsMaxStreamVolume: _ttsMaxStreamVolume,
                                 urgentRepeatIntervalMinutes:
                                     _urgentRepeatInterval,
                               ),

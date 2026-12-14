@@ -1678,6 +1678,7 @@ class AppController extends ChangeNotifier {
 
     // Lưu trọn bộ vào Kho mã hóa không giới hạn + cập nhật cửa sổ nóng RAM
     unawaited(_vault.appendMessages(newlyBuffered));
+    unawaited(_maybeAutoLearnPersonaFromLocal(target));
     messages = [...messages, ...newlyBuffered];
     if (messages.length > 1500) {
       messages = messages.sublist(messages.length - 1500);
@@ -1772,8 +1773,8 @@ class AppController extends ChangeNotifier {
         target.autoReplyEnabled;
 
     final batchIds = batch.map((m) => m.id).toSet();
-    final loadAllContext = target.contextMessageCount < 0;
-    final shouldLoadContext = loadAllContext || target.contextMessageCount > 0;
+    const loadAllContext = false;
+    const shouldLoadContext = true;
     final priorUseful = shouldLoadContext
         ? messages
             .where((m) =>
@@ -1783,8 +1784,8 @@ class AppController extends ChangeNotifier {
         : <ZaloMessage>[];
     final contextMessages = loadAllContext
         ? priorUseful
-        : (priorUseful.length > target.contextMessageCount
-            ? priorUseful.sublist(priorUseful.length - target.contextMessageCount)
+        : (priorUseful.length > 12
+            ? priorUseful.sublist(priorUseful.length - 12)
             : priorUseful);
     final groupFiles = shouldLoadContext
         ? fileAnalyses
@@ -2079,6 +2080,7 @@ class AppController extends ChangeNotifier {
 
     if (newMessages.isNotEmpty) {
       unawaited(_vault.appendMessages(newMessages));
+      unawaited(_maybeAutoLearnPersonaFromLocal(target));
       messages = [...messages, ...newMessages];
       if (messages.length > 1500) {
         messages = messages.sublist(messages.length - 1500);
@@ -2248,9 +2250,8 @@ class AppController extends ChangeNotifier {
           : <ZaloMessage>[];
       final contextMessages = loadAllContext
           ? priorUseful
-          : (priorUseful.length > target.contextMessageCount
-              ? priorUseful
-                  .sublist(priorUseful.length - target.contextMessageCount)
+          : (priorUseful.length > 12
+              ? priorUseful.sublist(priorUseful.length - 12)
               : priorUseful);
       final groupFiles = shouldLoadContext
           ? fileAnalyses
@@ -3709,9 +3710,52 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  final Map<String, int> _lastAutoLearnedMsgCount = {};
+
+  Future<List<ZaloMessage>> _loadLocalMessagesForTarget(String targetName) async {
+    final low = targetName.toLowerCase();
+    final seen = <String>{};
+    final merged = <ZaloMessage>[];
+
+    void addAllClean(Iterable<ZaloMessage> list) {
+      for (final m in list) {
+        if (m.targetName.toLowerCase() != low) continue;
+        final txt = m.text.trim();
+        if (txt.isEmpty) continue;
+        final sig = '${m.sender.toLowerCase()}|${txt.toLowerCase()}';
+        if (seen.add(sig)) merged.add(m);
+      }
+    }
+
+    try {
+      final vaultMsgs = await _vault.loadTargetMessages(targetName);
+      addAllClean(vaultMsgs);
+    } catch (_) {}
+    addAllClean(messages);
+    merged.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+    if (merged.length > 45) {
+      return merged.sublist(merged.length - 45);
+    }
+    return merged;
+  }
+
+  Future<void> _maybeAutoLearnPersonaFromLocal(MonitoredTarget target) async {
+    if (!settings.hasConfiguredApi) return;
+    if (!target.isMonitored && !target.autoReplyEnabled) return;
+    if (learningPersonaTargetIds.contains(target.id)) return;
+    final localMsgs = await _loadLocalMessagesForTarget(target.name);
+    final prevCount = _lastAutoLearnedMsgCount[target.id] ?? 0;
+    final needsInitial = target.aiPersonaNotes.trim().isEmpty && localMsgs.length >= 4;
+    final needsRefresh = target.aiPersonaNotes.trim().isNotEmpty &&
+        localMsgs.length >= prevCount + 15;
+    if (!needsInitial && !needsRefresh) return;
+    _lastAutoLearnedMsgCount[target.id] = localMsgs.length;
+    unawaited(learnTargetPersonaFromMessages(target.id, forceReloadWeb: false));
+  }
+
   Future<void> learnTargetPersonaFromMessages(
     String targetId, {
-    bool forceReloadWeb = true,
+    bool forceReloadWeb = false,
   }) async {
     final idx = targets.indexWhere((t) => t.id == targetId);
     if (idx < 0) return;
@@ -3723,45 +3767,61 @@ class AppController extends ChangeNotifier {
     }
 
     learningPersonaTargetIds.add(targetId);
-    statusLog = 'Đang tải lại tin nhắn của "${target.name}" để AI học vai trò & cách xưng hô...';
     notifyListeners();
 
-    if (forceReloadWeb) {
-      _pendingLearnTimeout?.cancel();
+    // Ưu tiên học tức thì từ tin nhắn đã tải về (Vault + bộ nhớ đệm) chỉ mất 1-2 giây
+    final localMsgs = await _loadLocalMessagesForTarget(target.name);
+    if (!forceReloadWeb && localMsgs.length >= 3) {
       _pendingLearnTargetId = target.id;
       _pendingLearnTargetName = target.name;
-
-      _pendingLearnTimeout = Timer(const Duration(seconds: 22), () {
-        if (_pendingLearnTargetId == target.id) {
-          unawaited(_finishLearnTargetPersona(rawWebMsgs: const [], timedOut: true));
-        }
-      });
-
-      if (settings.pauseZaloWebForPhoneNotif) {
-        _restoreWebPausedAfterLearn = true;
-        await setPauseZaloWebForPhoneNotif(false);
-        return;
-      }
-
-      final wc = _webController;
-      if (wc != null) {
-        try {
-          await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
-          await wc.evaluateJavascript(
-            source: ZaloJsBridge.buildCollectHistoryForLearnCall(target.name),
-          );
-          return;
-        } catch (_) {}
-      }
+      _restoreWebPausedAfterLearn = false;
+      _lastAutoLearnedMsgCount[target.id] = localMsgs.length;
+      await _finishLearnTargetPersona(
+        rawWebMsgs: const [],
+        preloadedLocalMsgs: localMsgs,
+      );
       return;
     }
 
-    await _finishLearnTargetPersona(rawWebMsgs: const []);
+    statusLog = 'Đang tải tin nhắn của "${target.name}" từ Zalo Web để AI học phong cách...';
+    notifyListeners();
+
+    _pendingLearnTimeout?.cancel();
+    _pendingLearnTargetId = target.id;
+    _pendingLearnTargetName = target.name;
+
+    _pendingLearnTimeout = Timer(const Duration(seconds: 12), () {
+      if (_pendingLearnTargetId == target.id) {
+        unawaited(_finishLearnTargetPersona(rawWebMsgs: const [], timedOut: true));
+      }
+    });
+
+    if (settings.pauseZaloWebForPhoneNotif) {
+      _restoreWebPausedAfterLearn = true;
+      await setPauseZaloWebForPhoneNotif(false);
+      return;
+    }
+
+    final wc = _webController;
+    if (wc != null) {
+      try {
+        await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+        await wc.evaluateJavascript(
+          source: ZaloJsBridge.buildCollectHistoryForLearnCall(target.name),
+        );
+        return;
+      } catch (_) {}
+    }
+    await _finishLearnTargetPersona(
+      rawWebMsgs: const [],
+      preloadedLocalMsgs: localMsgs,
+    );
   }
 
   Future<void> _finishLearnTargetPersona({
     required List<dynamic> rawWebMsgs,
     bool timedOut = false,
+    List<ZaloMessage> preloadedLocalMsgs = const [],
   }) async {
     _pendingLearnTimeout?.cancel();
     _pendingLearnTimeout = null;
@@ -3800,15 +3860,13 @@ class AppController extends ChangeNotifier {
     }
 
     if (collected.length < 3) {
-      final cached = messages
-          .where((m) =>
-              m.targetName.toLowerCase() == target.name.toLowerCase() &&
-              m.text.trim().isNotEmpty)
-          .toList();
-      if (cached.length > collected.length) {
+      final local = preloadedLocalMsgs.isNotEmpty
+          ? preloadedLocalMsgs
+          : await _loadLocalMessagesForTarget(target.name);
+      if (local.length > collected.length) {
         collected
           ..clear()
-          ..addAll(cached);
+          ..addAll(local);
       }
     }
 

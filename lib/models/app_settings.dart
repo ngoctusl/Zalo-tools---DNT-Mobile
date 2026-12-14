@@ -379,6 +379,8 @@ class AppSettings {
   final int defaultLeadMinutes;
   final double ttsSpeechRate;
   final TtsAudioStream ttsAudioStream;
+  final int ttsBoostDb;
+  final bool ttsMaxStreamVolume;
   final bool instantVoiceNotifyEnabled;
   final bool smartVoiceSummaryEnabled;
   final bool urgentRepeatThreeTimes;
@@ -417,6 +419,8 @@ class AppSettings {
     this.defaultLeadMinutes = 15,
     this.ttsSpeechRate = 0.48,
     this.ttsAudioStream = TtsAudioStream.alarm,
+    this.ttsBoostDb = 10,
+    this.ttsMaxStreamVolume = true,
     this.instantVoiceNotifyEnabled = true,
     this.smartVoiceSummaryEnabled = true,
     this.urgentRepeatThreeTimes = true,
@@ -499,6 +503,8 @@ class AppSettings {
     int? defaultLeadMinutes,
     double? ttsSpeechRate,
     TtsAudioStream? ttsAudioStream,
+    int? ttsBoostDb,
+    bool? ttsMaxStreamVolume,
     bool? instantVoiceNotifyEnabled,
     bool? smartVoiceSummaryEnabled,
     bool? urgentRepeatThreeTimes,
@@ -535,6 +541,8 @@ class AppSettings {
       defaultLeadMinutes: defaultLeadMinutes ?? this.defaultLeadMinutes,
       ttsSpeechRate: ttsSpeechRate ?? this.ttsSpeechRate,
       ttsAudioStream: ttsAudioStream ?? this.ttsAudioStream,
+      ttsBoostDb: ttsBoostDb ?? this.ttsBoostDb,
+      ttsMaxStreamVolume: ttsMaxStreamVolume ?? this.ttsMaxStreamVolume,
       instantVoiceNotifyEnabled:
           instantVoiceNotifyEnabled ?? this.instantVoiceNotifyEnabled,
       smartVoiceSummaryEnabled:
@@ -581,6 +589,8 @@ class AppSettings {
         'defaultLeadMinutes': defaultLeadMinutes,
         'ttsSpeechRate': ttsSpeechRate,
         'ttsAudioStream': ttsAudioStream.name,
+        'ttsBoostDb': ttsBoostDb,
+        'ttsMaxStreamVolume': ttsMaxStreamVolume,
         'instantVoiceNotifyEnabled': instantVoiceNotifyEnabled,
         'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
         'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
@@ -662,6 +672,8 @@ class AppSettings {
         (e) => e.name == (json['ttsAudioStream'] as String? ?? ''),
         orElse: () => TtsAudioStream.alarm,
       ),
+      ttsBoostDb: ((json['ttsBoostDb'] as num?)?.toInt() ?? 10).clamp(0, 15),
+      ttsMaxStreamVolume: json['ttsMaxStreamVolume'] as bool? ?? true,
       instantVoiceNotifyEnabled:
           json['instantVoiceNotifyEnabled'] as bool? ?? true,
       smartVoiceSummaryEnabled:
