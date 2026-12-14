@@ -68,7 +68,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Zalo tools - DNT-Mobile',
+      title: 'Zalo Tools - DNT',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       home: AnimatedBuilder(
@@ -104,7 +104,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Zalo tools - DNT-Mobile',
+                      'Zalo Tools - DNT',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,

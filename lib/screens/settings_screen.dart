@@ -30,6 +30,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late ReminderAlertMode _defaultReminderMode;
   late int _defaultLeadMinutes;
   late double _ttsSpeechRate;
+  late TtsAudioStream _ttsAudioStream;
   late bool _instantVoiceNotify;
   late bool _smartVoiceSummary;
   late bool _urgentRepeatThreeTimes;
@@ -63,6 +64,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _defaultReminderMode = s.defaultReminderMode;
     _defaultLeadMinutes = s.defaultLeadMinutes;
     _ttsSpeechRate = s.ttsSpeechRate;
+    _ttsAudioStream = s.ttsAudioStream;
     _instantVoiceNotify = s.instantVoiceNotifyEnabled;
     _smartVoiceSummary = s.smartVoiceSummaryEnabled;
     _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
@@ -112,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       defaultReminderMode: _defaultReminderMode,
       defaultLeadMinutes: _defaultLeadMinutes,
       ttsSpeechRate: _ttsSpeechRate,
+      ttsAudioStream: _ttsAudioStream,
       instantVoiceNotifyEnabled: _instantVoiceNotify,
       smartVoiceSummaryEnabled: _smartVoiceSummary,
       urgentRepeatThreeTimes: _urgentRepeatThreeTimes,
@@ -530,6 +533,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _defaultReminderMode = s.defaultReminderMode;
       _defaultLeadMinutes = s.defaultLeadMinutes;
       _ttsSpeechRate = s.ttsSpeechRate;
+      _ttsAudioStream = s.ttsAudioStream;
       _instantVoiceNotify = s.instantVoiceNotifyEnabled;
       _smartVoiceSummary = s.smartVoiceSummaryEnabled;
       _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
@@ -1795,6 +1799,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       },
                     ),
                     const SizedBox(height: 10),
+                    DropdownButtonFormField<TtsAudioStream>(
+                      initialValue: _ttsAudioStream,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Kênh âm lượng đọc thông báo (TTS)',
+                        helperText:
+                            'Mặc định dùng kênh Báo thức để giọng đọc luôn to, rõ kể cả khi giảm âm lượng Media',
+                        helperMaxLines: 2,
+                        isDense: true,
+                      ),
+                      items: TtsAudioStream.values
+                          .map((st) => DropdownMenuItem(
+                                value: st,
+                                child: Text(
+                                  st.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _ttsAudioStream = v);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
                     Text(
                       'Tốc độ đọc giọng Tiếng Việt: ${(_ttsSpeechRate * 100).round()}%',
                       style: const TextStyle(
@@ -1814,8 +1846,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         OutlinedButton.icon(
                           onPressed: () async {
                             await widget.controller.updateSettings(
-                              widget.controller.settings
-                                  .copyWith(ttsSpeechRate: _ttsSpeechRate),
+                              widget.controller.settings.copyWith(
+                                ttsSpeechRate: _ttsSpeechRate,
+                                ttsAudioStream: _ttsAudioStream,
+                              ),
                             );
                             await widget.controller.speakSampleVietnamese();
                           },
@@ -1827,6 +1861,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             await widget.controller.updateSettings(
                               widget.controller.settings.copyWith(
                                 ttsSpeechRate: _ttsSpeechRate,
+                                ttsAudioStream: _ttsAudioStream,
                                 urgentRepeatIntervalMinutes:
                                     _urgentRepeatInterval,
                               ),
@@ -2157,7 +2192,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Zalo tools - DNT-Mobile • Phiên bản v$kAppVersion\nZalo: 0345511996',
+              'Zalo Tools - DNT • Phiên bản v$kAppVersion\nZalo: 0345511996',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,

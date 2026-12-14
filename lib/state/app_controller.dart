@@ -2727,6 +2727,16 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> clearAllReminders() async {
+    for (final r in reminders) {
+      await _reminderService.cancelReminder(r.notificationId);
+    }
+    reminders = [];
+    await _storage.saveReminders(reminders);
+    await _reminderService.rescheduleAll(reminders, settings);
+    notifyListeners();
+  }
+
   Future<void> testReminder(ReminderItem item) async {
     await _reminderService.testReminder(
       item,
@@ -2750,7 +2760,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> speakSampleVietnamese() async {
     await _reminderService.speakVietnamese(
-      'Xin chào! Đây là giọng đọc tiếng Việt nhắc nhở công việc và tóm tắt thông minh từ Zalo tools DNT Mobile.',
+      'Xin chào! Đây là giọng đọc tiếng Việt nhắc nhở công việc và tóm tắt thông minh từ Zalo Tools DNT.',
       speechRate: settings.ttsSpeechRate,
     );
   }
@@ -4175,7 +4185,7 @@ class AppController extends ChangeNotifier {
     final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
     if (decoded is! Map<String, dynamic> ||
         (!decoded.containsKey('settings') && !decoded.containsKey('targets'))) {
-      throw Exception('File không đúng định dạng sao lưu của Zalo tools - DNT-Mobile.');
+      throw Exception('File không đúng định dạng sao lưu của Zalo Tools - DNT.');
     }
     final rawSettings = decoded['settings'] as Map<String, dynamic>? ?? {};
     final rawTargets = decoded['targets'] as List<dynamic>? ?? [];

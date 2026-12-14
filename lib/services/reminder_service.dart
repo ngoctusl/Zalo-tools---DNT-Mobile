@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
@@ -23,7 +25,10 @@ class ReminderService {
   final List<Timer> _urgentVoiceTimers = [];
   List<ReminderItem> _trackedReminders = const [];
   final Set<String> _spokenKeys = {};
+  static const MethodChannel _nativeTtsChannel =
+      MethodChannel('zalo_tools_dnt/zalo_notif');
   double _speechRate = 0.48;
+  TtsAudioStream _audioStream = TtsAudioStream.alarm;
   bool _urgentRepeatEnabled = true;
   int _urgentRepeatIntervalMinutes = 2;
 
@@ -155,10 +160,15 @@ class ReminderService {
     return base;
   }
 
+  void setAudioStream(TtsAudioStream stream) {
+    _audioStream = stream;
+  }
+
   Future<void> speakVietnamese(
     String text, {
     double? speechRate,
     double volume = 1.0,
+    TtsAudioStream? audioStream,
   }) async {
     if (text.trim().isEmpty) return;
     await initialize();
@@ -166,8 +176,22 @@ class ReminderService {
       _speechRate = speechRate.clamp(0.25, 0.85);
     }
     final safeVol = volume.clamp(0.05, 1.0);
+    final stream = audioStream ?? _audioStream;
     final spokenClean = _normalizeVietnameseForTts(text);
     if (spokenClean.isEmpty) return;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final ok = await _nativeTtsChannel.invokeMethod<bool>('speakTts', {
+          'text': spokenClean,
+          'volume': safeVol,
+          'speechRate': _speechRate,
+          'stream': stream.name,
+        });
+        if (ok == true) return;
+      } catch (e) {
+        debugPrint('Native TTS speak fallback: $e');
+      }
+    }
     try {
       await _tts.stop();
       await _tts.setLanguage('vi-VN');
@@ -186,38 +210,38 @@ class ReminderService {
     // Chuẩn hóa các ký hiệu viết tắt phổ biến sang tiếng Việt tự nhiên để TTS đọc trôi chảy
     s = s.replaceAll(RegExp(r'\b[Đđ]/[Cc]\b'), 'đồng chí');
     final replacements = <MapEntry<RegExp, String>>[
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])gvcn(?=$|[\s,.;:!?\)\]])'), 'giáo viên chủ nhiệm'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])cbgvnv(?=$|[\s,.;:!?\)\]])'), 'cán bộ giáo viên nhân viên'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])cbgv(?=$|[\s,.;:!?\)\]])'), 'cán bộ giáo viên'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])gv(?=$|[\s,.;:!?\)\]])'), 'giáo viên'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])bgh(?=$|[\s,.;:!?\)\]])'), 'ban giám hiệu'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])phhs(?=$|[\s,.;:!?\)\]])'), 'phụ huynh học sinh'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])hs(?=$|[\s,.;:!?\)\]])'), 'học sinh'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])ph(?=$|[\s,.;:!?\)\]])'), 'phụ huynh'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])thcs(?=$|[\s,.;:!?\)\]])'), 'trung học cơ sở'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])thpt(?=$|[\s,.;:!?\)\]])'), 'trung học phổ thông'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])pgdđt(?=$|[\s,.;:!?\)\]])'), 'phòng giáo dục và đào tạo'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])pgd(?=$|[\s,.;:!?\)\]])'), 'phòng giáo dục'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])sgdđt(?=$|[\s,.;:!?\)\]])'), 'sở giáo dục và đào tạo'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])sgd(?=$|[\s,.;:!?\)\]])'), 'sở giáo dục'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])ubnd(?=$|[\s,.;:!?\)\]])'), 'ủy ban nhân dân'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])tcm(?=$|[\s,.;:!?\)\]])'), 'tổ chuyên môn'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])sđb(?=$|[\s,.;:!?\)\]])'), 'sổ đầu bài'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])lbg(?=$|[\s,.;:!?\)\]])'), 'lịch báo giảng'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])tkb(?=$|[\s,.;:!?\)\]])'), 'thời khóa biểu'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])sđt(?=$|[\s,.;:!?\)\]])'), 'số điện thoại'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])sdt(?=$|[\s,.;:!?\)\]])'), 'số điện thoại'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])khtn(?=$|[\s,.;:!?\)\]])'), 'khoa học tự nhiên'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])khxh(?=$|[\s,.;:!?\)\]])'), 'khoa học xã hội'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])cntt(?=$|[\s,.;:!?\)\]])'), 'công nghệ thông tin'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])cccd(?=$|[\s,.;:!?\)\]])'), 'căn cước công dân'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])cmnd(?=$|[\s,.;:!?\)\]])'), 'chứng minh nhân dân'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])ko(?=$|[\s,.;:!?\)\]])'), 'không'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])đc(?=$|[\s,.;:!?\)\]])'), 'được'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])dc(?=$|[\s,.;:!?\)\]])'), 'được'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])mn(?=$|[\s,.;:!?\)\]])'), 'mọi người'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])đt(?=$|[\s,.;:!?\)\]])'), 'điện thoại'),
-      MapEntry(RegExp(r'(?i)(?<=^|[\s,.;:!?(\[])dt(?=$|[\s,.;:!?\)\]])'), 'điện thoại'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])gvcn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'giáo viên chủ nhiệm'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cbgvnv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'cán bộ giáo viên nhân viên'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cbgv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'cán bộ giáo viên'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])gv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'giáo viên'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])bgh(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'ban giám hiệu'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])phhs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phụ huynh học sinh'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])hs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'học sinh'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ph(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phụ huynh'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])thcs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'trung học cơ sở'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])thpt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'trung học phổ thông'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])pgdđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phòng giáo dục và đào tạo'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])pgd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phòng giáo dục'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sgdđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sở giáo dục và đào tạo'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sgd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sở giáo dục'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ubnd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'ủy ban nhân dân'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])tcm(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'tổ chuyên môn'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sđb(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sổ đầu bài'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])lbg(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'lịch báo giảng'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])tkb(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'thời khóa biểu'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'số điện thoại'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sdt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'số điện thoại'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])khtn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'khoa học tự nhiên'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])khxh(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'khoa học xã hội'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cntt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'công nghệ thông tin'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cccd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'căn cước công dân'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cmnd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'chứng minh nhân dân'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ko(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'không'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])đc(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'được'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])dc(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'được'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])mn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'mọi người'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])đt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'điện thoại'),
+      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])dt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'điện thoại'),
     ];
     for (final entry in replacements) {
       s = s.replaceAll(entry.key, entry.value);
@@ -226,6 +250,11 @@ class ReminderService {
   }
 
   Future<void> stopSpeaking() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _nativeTtsChannel.invokeMethod('stopTts');
+      } catch (_) {}
+    }
     try {
       await _tts.stop();
     } catch (_) {}
@@ -536,6 +565,7 @@ class ReminderService {
     await initialize();
     _trackedReminders = List<ReminderItem>.from(items);
     _speechRate = settings.ttsSpeechRate;
+    _audioStream = settings.ttsAudioStream;
     _urgentRepeatEnabled = settings.urgentRepeatThreeTimes;
     _urgentRepeatIntervalMinutes = settings.urgentRepeatIntervalMinutes;
     try {

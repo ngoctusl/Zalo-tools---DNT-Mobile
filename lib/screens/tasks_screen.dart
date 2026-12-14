@@ -549,10 +549,10 @@ class _TasksScreenState extends State<TasksScreen> {
         borderRadius: BorderRadius.circular(14),
         onTap: () => setState(() => _filter = filterKey),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
             color: active ? color : Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: active ? color : AppTheme.border,
               width: active ? 1.4 : 1,
@@ -563,12 +563,12 @@ class _TasksScreenState extends State<TasksScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(icon, size: 14, color: active ? Colors.white : color),
-                  const SizedBox(width: 4),
+                  Icon(icon, size: 13, color: active ? Colors.white : color),
+                  const SizedBox(width: 3),
                   Text(
                     '$count',
                     style: TextStyle(
-                      fontSize: 16,
+                      fontSize: 15,
                       fontWeight: FontWeight.w800,
                       color: active ? Colors.white : AppTheme.textPrimary,
                     ),
@@ -581,7 +581,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w600,
                   color: active ? Colors.white : AppTheme.textSecondary,
                 ),
@@ -627,6 +627,51 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Future<bool> _confirmAction({
+    required String title,
+    required String message,
+    required String confirmLabel,
+    required Color confirmColor,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Quay lại'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: confirmColor),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _confirmAndClearAllReminders(AppController c) async {
+    if (c.reminders.isEmpty) return;
+    final ok = await _confirmAction(
+      title: 'Xóa toàn bộ nhắc nhở?',
+      message:
+          'Bạn có chắc chắn muốn xóa toàn bộ ${c.reminders.length} lịch hẹn & báo thức (kể cả đang chờ, đã xong và đã hủy) không? Hành động này không thể hoàn tác.',
+      confirmLabel: 'Xóa toàn bộ',
+      confirmColor: AppTheme.danger,
+    );
+    if (!ok || !mounted) return;
+    await c.clearAllReminders();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Đã xóa toàn bộ lịch hẹn & báo thức.')),
+    );
+  }
+
   void _setTaskStatusWithUndo(
     AppController c,
     WorkTask t,
@@ -642,6 +687,65 @@ class _TasksScreenState extends State<TasksScreen> {
         action: SnackBarAction(
           label: 'Hoàn tác',
           onPressed: () => c.updateTaskStatus(t.id, prevStatus),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmSetTaskStatus(
+    AppController c,
+    WorkTask t,
+    TaskStatus newStatus,
+  ) async {
+    final isCancel = newStatus == TaskStatus.cancelled;
+    final ok = await _confirmAction(
+      title: isCancel ? 'Xác nhận hủy công việc?' : 'Xác nhận hoàn thành?',
+      message: isCancel
+          ? 'Bạn có chắc chắn muốn hủy công việc "${t.title}" không?'
+          : 'Đánh dấu công việc "${t.title}" là đã hoàn thành?',
+      confirmLabel: isCancel ? 'Xác nhận hủy' : 'Hoàn thành',
+      confirmColor: isCancel ? AppTheme.danger : AppTheme.success,
+    );
+    if (!ok || !mounted) return;
+    _setTaskStatusWithUndo(
+      c,
+      t,
+      newStatus,
+      isCancel
+          ? 'Đã hủy công việc "${t.title}".'
+          : 'Đã hoàn thành "${t.title}".',
+    );
+  }
+
+  Future<void> _confirmSetReminderStatus(
+    AppController c,
+    ReminderItem r,
+    ReminderStatus newStatus,
+  ) async {
+    final isCancel = newStatus == ReminderStatus.cancelled;
+    final ok = await _confirmAction(
+      title: isCancel ? 'Xác nhận hủy lịch hẹn?' : 'Xác nhận hoàn thành?',
+      message: isCancel
+          ? 'Bạn có chắc chắn muốn hủy lịch hẹn "${r.title}" không? Báo thức này sẽ được tắt.'
+          : 'Đánh dấu lịch hẹn "${r.title}" là đã hoàn thành?',
+      confirmLabel: isCancel ? 'Xác nhận hủy' : 'Hoàn thành',
+      confirmColor: isCancel ? AppTheme.danger : AppTheme.success,
+    );
+    if (!ok || !mounted) return;
+    final prevStatus = r.status;
+    await c.updateReminderStatus(r.id, newStatus);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          isCancel
+              ? 'Đã hủy lịch hẹn "${r.title}".'
+              : 'Đã hoàn thành lịch hẹn "${r.title}".',
+        ),
+        action: SnackBarAction(
+          label: 'Hoàn tác',
+          onPressed: () => c.updateReminderStatus(r.id, prevStatus),
         ),
       ),
     );
@@ -740,10 +844,14 @@ class _TasksScreenState extends State<TasksScreen> {
                         ),
                         InkWell(
                           borderRadius: BorderRadius.circular(8),
-                          onTap: () => c.updateTaskStatus(
-                            t.id,
-                            _nextStatus(t.status),
-                          ),
+                          onTap: () {
+                            final next = _nextStatus(t.status);
+                            if (next == TaskStatus.done) {
+                              _confirmSetTaskStatus(c, t, TaskStatus.done);
+                            } else {
+                              c.updateTaskStatus(t.id, next);
+                            }
+                          },
                           child: AppTagPill(
                             label: t.status.label,
                             color: _statusColor(t.status),
@@ -805,11 +913,10 @@ class _TasksScreenState extends State<TasksScreen> {
                               minimumSize: Size.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            onPressed: () => _setTaskStatusWithUndo(
+                            onPressed: () => _confirmSetTaskStatus(
                               c,
                               t,
                               TaskStatus.cancelled,
-                              'Đã hủy công việc "${t.title}".',
                             ),
                             icon: const Icon(Icons.cancel_outlined, size: 15),
                             label: const Text('Hủy',
@@ -826,11 +933,10 @@ class _TasksScreenState extends State<TasksScreen> {
                               minimumSize: Size.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            onPressed: () => _setTaskStatusWithUndo(
+                            onPressed: () => _confirmSetTaskStatus(
                               c,
                               t,
                               TaskStatus.done,
-                              'Đã hoàn thành "${t.title}".',
                             ),
                             icon: const Icon(
                                 Icons.check_circle_outline_rounded,
@@ -913,13 +1019,13 @@ class _TasksScreenState extends State<TasksScreen> {
             child: Row(
               children: [
                 _buildStatTile(
-                  label: 'Việc gấp',
+                  label: 'Gấp',
                   count: urgentCount,
                   color: AppTheme.danger,
                   icon: Icons.priority_high_rounded,
                   filterKey: 'high',
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 5),
                 _buildStatTile(
                   label: 'Đang làm',
                   count: inProgressCount,
@@ -927,7 +1033,7 @@ class _TasksScreenState extends State<TasksScreen> {
                   icon: Icons.timelapse_rounded,
                   filterKey: 'in_progress',
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 5),
                 _buildStatTile(
                   label: 'Chưa xong',
                   count: pendingCount,
@@ -935,13 +1041,21 @@ class _TasksScreenState extends State<TasksScreen> {
                   icon: Icons.pending_actions_rounded,
                   filterKey: 'pending',
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 5),
                 _buildStatTile(
                   label: 'Đã xong',
                   count: doneCount,
                   color: AppTheme.success,
                   icon: Icons.check_circle_rounded,
                   filterKey: 'done',
+                ),
+                const SizedBox(width: 5),
+                _buildStatTile(
+                  label: 'Đã hủy',
+                  count: cancelledCount,
+                  color: const Color(0xFF64748B),
+                  icon: Icons.cancel_rounded,
+                  filterKey: 'cancelled',
                 ),
               ],
             ),
@@ -965,6 +1079,18 @@ class _TasksScreenState extends State<TasksScreen> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: FilterChip(
+                            avatar: const Icon(Icons.cancel_outlined,
+                                size: 14, color: AppTheme.danger),
+                            label: Text('Đã hủy ($cancelledCount)'),
+                            selected: _filter == 'cancelled',
+                            onSelected: (_) => setState(() => _filter =
+                                _filter == 'cancelled' ? 'pending' : 'cancelled'),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
                         ...TaskCategory.values.map((cat) => Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: FilterChip(
@@ -977,15 +1103,6 @@ class _TasksScreenState extends State<TasksScreen> {
                                 visualDensity: VisualDensity.compact,
                               ),
                             )),
-                        FilterChip(
-                          avatar: const Icon(Icons.cancel_outlined,
-                              size: 14, color: AppTheme.danger),
-                          label: Text('Đã hủy ($cancelledCount)'),
-                          selected: _filter == 'cancelled',
-                          onSelected: (_) => setState(() => _filter =
-                              _filter == 'cancelled' ? 'pending' : 'cancelled'),
-                          visualDensity: VisualDensity.compact,
-                        ),
                       ],
                     ),
                   ),
@@ -1277,21 +1394,11 @@ class _TasksScreenState extends State<TasksScreen> {
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  onPressed: () {
-                    final prevStatus = r.status;
-                    c.updateReminderStatus(r.id, ReminderStatus.cancelled);
-                    ScaffoldMessenger.of(context).clearSnackBars();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Đã hủy lịch hẹn "${r.title}".'),
-                        action: SnackBarAction(
-                          label: 'Hoàn tác',
-                          onPressed: () =>
-                              c.updateReminderStatus(r.id, prevStatus),
-                        ),
-                      ),
-                    );
-                  },
+                  onPressed: () => _confirmSetReminderStatus(
+                    c,
+                    r,
+                    ReminderStatus.cancelled,
+                  ),
                   icon: const Icon(Icons.cancel_outlined, size: 14),
                   label: const Text('Hủy', style: TextStyle(fontSize: 12)),
                 ),
@@ -1304,21 +1411,11 @@ class _TasksScreenState extends State<TasksScreen> {
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  onPressed: () {
-                    final prevStatus = r.status;
-                    c.updateReminderStatus(r.id, ReminderStatus.completed);
-                    ScaffoldMessenger.of(context).clearSnackBars();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Đã hoàn thành lịch hẹn "${r.title}".'),
-                        action: SnackBarAction(
-                          label: 'Hoàn tác',
-                          onPressed: () =>
-                              c.updateReminderStatus(r.id, prevStatus),
-                        ),
-                      ),
-                    );
-                  },
+                  onPressed: () => _confirmSetReminderStatus(
+                    c,
+                    r,
+                    ReminderStatus.completed,
+                  ),
                   icon: const Icon(Icons.check_circle_outline_rounded,
                       size: 14),
                   label: const Text('Hoàn thành',
@@ -1421,6 +1518,19 @@ class _TasksScreenState extends State<TasksScreen> {
                     ),
                   ),
                 ),
+                if (c.reminders.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Xóa toàn bộ nhắc nhở',
+                    icon: const Icon(
+                      Icons.delete_sweep_rounded,
+                      color: AppTheme.danger,
+                      size: 22,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _confirmAndClearAllReminders(c),
+                  ),
+                ],
               ],
             ),
           ),

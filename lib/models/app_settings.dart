@@ -232,6 +232,36 @@ extension AutoSaveZaloFileModeMeta on AutoSaveZaloFileMode {
   }
 }
 
+enum TtsAudioStream {
+  alarm,
+  notification,
+  media,
+}
+
+extension TtsAudioStreamMeta on TtsAudioStream {
+  String get label {
+    switch (this) {
+      case TtsAudioStream.alarm:
+        return 'Báo thức (To, rõ nhất — mặc định)';
+      case TtsAudioStream.notification:
+        return 'Thông báo (Theo âm lượng chuông/thông báo)';
+      case TtsAudioStream.media:
+        return 'Đa phương tiện / Media (Theo âm lượng nhạc)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case TtsAudioStream.alarm:
+        return 'Kênh Báo thức';
+      case TtsAudioStream.notification:
+        return 'Kênh Thông báo';
+      case TtsAudioStream.media:
+        return 'Kênh Media';
+    }
+  }
+}
+
 class AiApiProfile {
   final String id;
   final String name;
@@ -348,6 +378,7 @@ class AppSettings {
   final ReminderAlertMode defaultReminderMode;
   final int defaultLeadMinutes;
   final double ttsSpeechRate;
+  final TtsAudioStream ttsAudioStream;
   final bool instantVoiceNotifyEnabled;
   final bool smartVoiceSummaryEnabled;
   final bool urgentRepeatThreeTimes;
@@ -385,6 +416,7 @@ class AppSettings {
     this.defaultReminderMode = ReminderAlertMode.alarmFullScreenVoice,
     this.defaultLeadMinutes = 15,
     this.ttsSpeechRate = 0.48,
+    this.ttsAudioStream = TtsAudioStream.alarm,
     this.instantVoiceNotifyEnabled = true,
     this.smartVoiceSummaryEnabled = true,
     this.urgentRepeatThreeTimes = true,
@@ -466,6 +498,7 @@ class AppSettings {
     ReminderAlertMode? defaultReminderMode,
     int? defaultLeadMinutes,
     double? ttsSpeechRate,
+    TtsAudioStream? ttsAudioStream,
     bool? instantVoiceNotifyEnabled,
     bool? smartVoiceSummaryEnabled,
     bool? urgentRepeatThreeTimes,
@@ -501,6 +534,7 @@ class AppSettings {
       defaultReminderMode: defaultReminderMode ?? this.defaultReminderMode,
       defaultLeadMinutes: defaultLeadMinutes ?? this.defaultLeadMinutes,
       ttsSpeechRate: ttsSpeechRate ?? this.ttsSpeechRate,
+      ttsAudioStream: ttsAudioStream ?? this.ttsAudioStream,
       instantVoiceNotifyEnabled:
           instantVoiceNotifyEnabled ?? this.instantVoiceNotifyEnabled,
       smartVoiceSummaryEnabled:
@@ -546,6 +580,7 @@ class AppSettings {
         'defaultReminderMode': defaultReminderMode.name,
         'defaultLeadMinutes': defaultLeadMinutes,
         'ttsSpeechRate': ttsSpeechRate,
+        'ttsAudioStream': ttsAudioStream.name,
         'instantVoiceNotifyEnabled': instantVoiceNotifyEnabled,
         'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
         'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
@@ -623,6 +658,10 @@ class AppSettings {
       defaultLeadMinutes: (json['defaultLeadMinutes'] as num?)?.toInt() ?? 15,
       ttsSpeechRate: ((json['ttsSpeechRate'] as num?)?.toDouble() ?? 0.48)
           .clamp(0.25, 0.85),
+      ttsAudioStream: TtsAudioStream.values.firstWhere(
+        (e) => e.name == (json['ttsAudioStream'] as String? ?? ''),
+        orElse: () => TtsAudioStream.alarm,
+      ),
       instantVoiceNotifyEnabled:
           json['instantVoiceNotifyEnabled'] as bool? ?? true,
       smartVoiceSummaryEnabled:

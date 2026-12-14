@@ -97,7 +97,7 @@ def configure_android():
             )
         content = re.sub(
             r'android:label="[^"]*"',
-            'android:label="Zalo tools - DNT-Mobile"',
+            'android:label="Zalo Tools - DNT"',
             content,
             count=1,
         )
@@ -105,7 +105,7 @@ def configure_android():
             services_xml = (
                 '        <service\n'
                 '            android:name=".ZaloNotificationListenerService"\n'
-                '            android:label="Zalo tools - Đọc thông báo Zalo"\n'
+                '            android:label="Zalo Tools - Đọc thông báo Zalo"\n'
                 '            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"\n'
                 '            android:exported="true">\n'
                 '            <intent-filter>\n'
@@ -307,8 +307,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -352,6 +357,73 @@ class MainActivity : FlutterActivity() {{
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingBackupResult: MethodChannel.Result? = null
     private var pendingBackupBytes: ByteArray? = null
+    private var nativeTts: TextToSpeech? = null
+    private var nativeTtsReady = false
+    private var pendingTtsSpeak: (() -> Unit)? = null
+
+    private fun resolveAudioStreamConfig(streamName: String): Pair<Int, Int> {{
+        return when (streamName.lowercase()) {{
+            "media", "music" -> Pair(AudioAttributes.USAGE_MEDIA, AudioManager.STREAM_MUSIC)
+            "notification", "ring" -> Pair(AudioAttributes.USAGE_NOTIFICATION, AudioManager.STREAM_NOTIFICATION)
+            else -> Pair(AudioAttributes.USAGE_ALARM, AudioManager.STREAM_ALARM)
+        }}
+    }}
+
+    private fun speakViaNativeTts(text: String, volume: Float, speechRate: Float, streamName: String) {{
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val doSpeak = {{
+            try {{
+                val ttsEngine = nativeTts
+                if (ttsEngine != null && nativeTtsReady) {{
+                    val (usage, streamType) = resolveAudioStreamConfig(streamName)
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    ttsEngine.setAudioAttributes(attrs)
+                    ttsEngine.language = Locale("vi", "VN")
+                    ttsEngine.setSpeechRate((speechRate * 2.0f).coerceIn(0.5f, 1.8f))
+                    ttsEngine.setPitch(1.0f)
+                    val params = Bundle()
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.05f, 1.0f))
+                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
+                    ttsEngine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "zalo_fg_${{System.currentTimeMillis()}}")
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+        if (nativeTts == null) {{
+            pendingTtsSpeak = doSpeak
+            try {{
+                nativeTts = TextToSpeech(applicationContext) {{ status ->
+                    if (status == TextToSpeech.SUCCESS) {{
+                        nativeTtsReady = true
+                        try {{ nativeTts?.language = Locale("vi", "VN") }} catch (_: Exception) {{}}
+                        val pending = pendingTtsSpeak
+                        pendingTtsSpeak = null
+                        pending?.invoke()
+                    }}
+                }}
+            }} catch (_: Exception) {{
+                pendingTtsSpeak = null
+            }}
+        }} else if (!nativeTtsReady) {{
+            pendingTtsSpeak = doSpeak
+        }} else {{
+            doSpeak()
+        }}
+    }}
+
+    override fun onDestroy() {{
+        try {{
+            nativeTts?.stop()
+            nativeTts?.shutdown()
+        }} catch (_: Exception) {{}}
+        nativeTts = null
+        nativeTtsReady = false
+        pendingTtsSpeak = null
+        super.onDestroy()
+    }}
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
@@ -742,6 +814,19 @@ class MainActivity : FlutterActivity() {{
                 "drainNativeReplyLogs" -> {{
                     result.success(ZaloNotificationListenerService.drainNativeReplyLogs(this))
                 }}
+                "speakTts" -> {{
+                    val text = call.argument<String>("text") ?: ""
+                    val volume = (call.argument<Double>("volume") ?: 1.0).toFloat()
+                    val speechRate = (call.argument<Double>("speechRate") ?: 0.48).toFloat()
+                    val stream = call.argument<String>("stream") ?: "alarm"
+                    speakViaNativeTts(text, volume, speechRate, stream)
+                    result.success(true)
+                }}
+                "stopTts" -> {{
+                    pendingTtsSpeak = null
+                    try {{ nativeTts?.stop() }} catch (_: Exception) {{}}
+                    result.success(true)
+                }}
                 else -> result.notImplemented()
             }}
         }}
@@ -836,6 +921,8 @@ import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -1125,14 +1212,26 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }} catch (_: Exception) {{}}
     }}
 
-    private fun speakNative(text: String, volume: Float) {{
+    private fun speakNative(text: String, volume: Float, streamName: String = "alarm", speechRate: Float = 0.48f) {{
         val clean = text.trim()
         if (clean.isEmpty()) return
         initTtsIfNeeded()
         if (!ttsReady) return
         try {{
+            val (usage, streamType) = when (streamName.lowercase()) {{
+                "media", "music" -> Pair(AudioAttributes.USAGE_MEDIA, AudioManager.STREAM_MUSIC)
+                "notification", "ring" -> Pair(AudioAttributes.USAGE_NOTIFICATION, AudioManager.STREAM_NOTIFICATION)
+                else -> Pair(AudioAttributes.USAGE_ALARM, AudioManager.STREAM_ALARM)
+            }}
+            val attrs = AudioAttributes.Builder()
+                .setUsage(usage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            tts?.setAudioAttributes(attrs)
+            tts?.setSpeechRate((speechRate * 2.0f).coerceIn(0.5f, 1.8f))
             val params = Bundle()
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.1f, 1.0f))
+            params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "zalo_bg_${{System.currentTimeMillis()}}")
         }} catch (_: Exception) {{}}
     }}
@@ -1500,7 +1599,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
                 if (target.speakNotification) {{
                     val spoken = "Tin mới từ ${{target.name}}: ${{batch.last().text}}"
-                    speakNative(spoken, target.voiceVolume)
+                    val streamName = settingsJson.optString("ttsAudioStream", "alarm")
+                    val rate = settingsJson.optDouble("ttsSpeechRate", 0.48).toFloat()
+                    speakNative(spoken, target.voiceVolume, streamName, rate)
                 }}
 
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
@@ -1774,7 +1875,8 @@ import androidx.core.app.NotificationCompat
 
 class ZaloKeepAliveService : Service() {{
     companion object {{
-        private const val CHANNEL_ID = "zalo_tools_keep_alive"
+        private const val OLD_CHANNEL_ID = "zalo_tools_keep_alive"
+        private const val CHANNEL_ID = "zalo_tools_keep_alive_min"
         private const val NOTIF_ID = 9901
 
         fun start(context: Context) {{
@@ -1809,12 +1911,13 @@ class ZaloKeepAliveService : Service() {{
         }}
 
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Zalo tools - DNT-Mobile")
-            .setContentText("Đang lắng nghe....")
+            .setContentTitle("Zalo Tools • Đang chạy nền")
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .apply {{ if (pi != null) setContentIntent(pi) }}
             .build()
 
@@ -1829,14 +1932,16 @@ class ZaloKeepAliveService : Service() {{
     private fun createChannelIfNeeded() {{
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            try {{ nm.deleteNotificationChannel(OLD_CHANNEL_ID) }} catch (_: Exception) {{}}
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {{
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "Chạy nền trực thông báo Zalo",
-                    NotificationManager.IMPORTANCE_LOW
+                    "Chạy nền thu gọn (Zalo Tools)",
+                    NotificationManager.IMPORTANCE_MIN
                 ).apply {{
-                    description = "Giữ Zalo tools hoạt động ở màn hình khóa để đọc thông báo và tự trả lời"
+                    description = "Thông báo thu gọn tối đa để giữ Zalo Tools chạy nền ổn định"
                     setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
                 }}
                 nm.createNotificationChannel(ch)
             }}
@@ -1932,7 +2037,7 @@ def configure_ios():
             plist = plist.replace("</dict>\n</plist>", f"{additions}\n</dict>\n</plist>")
         plist = plist.replace(
             "<string>zalo_ai_assistant</string>",
-            "<string>Zalo tools - DNT-Mobile</string>",
+            "<string>Zalo Tools - DNT</string>",
         )
         plist_path.write_text(plist, encoding="utf-8")
         print(f"[OK] Updated {plist_path}")
