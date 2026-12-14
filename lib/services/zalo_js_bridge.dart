@@ -811,8 +811,34 @@ class ZaloJsBridge {
     }
   }
 
+  function isLikelyZaloPhotoAttachment(href, msgType) {
+    if (!href || href.indexOf('http') !== 0) return false;
+    var mt = String(msgType || '').toLowerCase();
+    if (mt && (mt.indexOf('video') >= 0 || mt.indexOf('voice') >= 0 ||
+        mt.indexOf('sticker') >= 0 || mt.indexOf('gif') >= 0 ||
+        mt.indexOf('call') >= 0 || mt.indexOf('ecard') >= 0 ||
+        mt.indexOf('location') >= 0 || mt.indexOf('undo') >= 0 ||
+        mt.indexOf('doodle') >= 0 || mt.indexOf('recommended') >= 0)) {
+      return false;
+    }
+    var low = href.toLowerCase().split('?')[0];
+    if (/\.(mp4|mov|m4a|mp3|aac|ogg|wav|webm|gif|svg|html|htm|php|aspx)$/.test(low)) {
+      return false;
+    }
+    if (low.indexOf('/sticker/') >= 0 || low.indexOf('youtu.be/') >= 0 ||
+        low.indexOf('youtube.com/') >= 0 || low.indexOf('tiktok.com/') >= 0 ||
+        low.indexOf('facebook.com/') >= 0) {
+      return false;
+    }
+    if (mt.indexOf('photo') >= 0) return true;
+    return /\.(jpg|jpeg|png|webp)$/.test(low) ||
+        low.indexOf('zdn.vn') >= 0 || low.indexOf('zadn.vn') >= 0 ||
+        low.indexOf('dl.zalo') >= 0 || low.indexOf('photo-') >= 0;
+  }
+
   function parseZaloRamMessageTextAndAtts(m) {
     var rawMsg = m ? m.message : '';
+    var msgType = m ? (m.msgType || m.type || '') : '';
     var text = '';
     var attachments = [];
     try {
@@ -822,13 +848,13 @@ class ZaloJsBridge {
           try {
             var obj = JSON.parse(trimmed);
             if (obj && typeof obj === 'object') {
-              var href = normalizeImgSrc(obj.href || obj.url || obj.hdUrl || obj.thumb || '');
+              var href = normalizeImgSrc(obj.hdUrl || obj.href || obj.url || obj.thumb || '');
               if (typeof obj.title === 'string' && obj.title.trim()) {
                 var fname = normalizeTitle(obj.title);
                 if (fname && !isNoiseFileName(fname)) {
                   attachments.push({ name: fname, url: href, mimeType: '', sizeLabel: '' });
                 }
-              } else if (href && href.indexOf('http') === 0) {
+              } else if (isLikelyZaloPhotoAttachment(href, msgType)) {
                 var imgId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
                 attachments.push({ name: 'anh_' + imgId + '.jpg', url: href, mimeType: 'image/jpeg', sizeLabel: '' });
               }
@@ -845,13 +871,13 @@ class ZaloJsBridge {
           text = trimmed;
         }
       } else if (rawMsg && typeof rawMsg === 'object') {
-        var h2 = normalizeImgSrc(rawMsg.href || rawMsg.url || rawMsg.hdUrl || rawMsg.thumb || '');
+        var h2 = normalizeImgSrc(rawMsg.hdUrl || rawMsg.href || rawMsg.url || rawMsg.thumb || '');
         if (typeof rawMsg.title === 'string' && rawMsg.title.trim()) {
           var f2 = normalizeTitle(rawMsg.title);
           if (f2 && !isNoiseFileName(f2)) {
             attachments.push({ name: f2, url: h2, mimeType: '', sizeLabel: '' });
           }
-        } else if (h2 && h2.indexOf('http') === 0) {
+        } else if (isLikelyZaloPhotoAttachment(h2, msgType)) {
           var imgId2 = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
           attachments.push({ name: 'anh_' + imgId2 + '.jpg', url: h2, mimeType: 'image/jpeg', sizeLabel: '' });
         }

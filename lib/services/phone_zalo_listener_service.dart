@@ -21,6 +21,8 @@ class PhoneZaloNotifEvent {
   final List<PhoneZaloMsgItem> messages;
   final bool hasReplyAction;
   final bool handledByNative;
+  final bool isPendingWebReply;
+  final String apiName;
   final DateTime timestamp;
 
   const PhoneZaloNotifEvent({
@@ -31,6 +33,8 @@ class PhoneZaloNotifEvent {
     this.messages = const [],
     required this.hasReplyAction,
     this.handledByNative = false,
+    this.isPendingWebReply = false,
+    this.apiName = '',
     required this.timestamp,
   });
 
@@ -82,6 +86,8 @@ class PhoneZaloNotifEvent {
       messages: parsedItems,
       hasReplyAction: map['hasReplyAction'] == true,
       handledByNative: map['handledByNative'] == true,
+      isPendingWebReply: map['isPendingWebReply'] == true,
+      apiName: (map['apiName'] ?? '').toString().trim(),
       timestamp: baseTs,
     );
   }

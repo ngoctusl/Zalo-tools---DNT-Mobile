@@ -329,6 +329,8 @@ class MainActivity : FlutterActivity() {{
         private var zaloNotifChannel: MethodChannel? = null
         private val pendingNotifs = ArrayDeque<Map<String, Any?>>()
 
+        fun isFlutterAttached(): Boolean = zaloNotifChannel != null
+
         fun dispatchZaloNotification(payload: Map<String, Any?>) {{
             mainHandler.post {{
                 val ch = zaloNotifChannel
@@ -1190,10 +1192,15 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             if (cleanText.isEmpty()) return false
             val now = System.currentTimeMillis()
             var cached = if (key.isNotEmpty()) replyByKey[key] else null
-            if (cached == null && key.isEmpty() && title.isNotEmpty()) {{
+            if (cached != null && now - cached.timestamp > REPLY_TTL_MS) {{
+                cached = null
+            }}
+            if (cached == null && title.isNotEmpty()) {{
                 val norm = normalizeTitle(title)
-                cached = replyByTitle[norm]
-                if (cached == null && norm.length >= 2) {{
+                val byTitle = replyByTitle[norm]
+                if (byTitle != null && now - byTitle.timestamp <= REPLY_TTL_MS) {{
+                    cached = byTitle
+                }} else if (norm.length >= 2) {{
                     for ((k, v) in replyByTitle.entries) {{
                         if (now - v.timestamp <= REPLY_TTL_MS && (k == norm || k.startsWith("$norm (") || k.endsWith("@ $norm"))) {{
                             cached = v
@@ -1988,6 +1995,20 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         replyText,
                         "$apiName • Zalo ĐT"
                     )
+                }} else if (MainActivity.isFlutterAttached()) {{
+                    MainActivity.dispatchZaloNotification(
+                        mapOf(
+                            "key" to key,
+                            "title" to target.name,
+                            "sender" to triggerSummary,
+                            "text" to replyText,
+                            "isPendingWebReply" to true,
+                            "apiName" to apiName,
+                            "hasReplyAction" to false,
+                            "handledByNative" to false,
+                            "timestamp" to System.currentTimeMillis()
+                        )
+                    )
                 }} else {{
                     appendNativeLog(
                         applicationContext,
@@ -2180,7 +2201,11 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             val matched = matchTarget(title, targetsList)
             if (matched != null) {{
                 val tKey = normalizeTitle(matched.name)
-                latestKeyByTarget[tKey] = sbn.key
+                val prevKey = latestKeyByTarget[tKey]
+                val prevValid = prevKey != null && (replyByKey[prevKey]?.let {{ now - it.timestamp <= REPLY_TTL_MS }} == true)
+                if (hasReplyAction || !prevValid) {{
+                    latestKeyByTarget[tKey] = sbn.key
+                }}
                 latestTitleByTarget[tKey] = title
                 synchronized(debounceBuffers) {{
                     val buf = debounceBuffers.computeIfAbsent(tKey) {{ mutableListOf() }}
@@ -2196,7 +2221,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 }}
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
                 val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false)
-                val canQuickReply = hasReplyAction || replyByKey.containsKey(sbn.key) || replyByTitle.containsKey(normTitle)
+                val cachedByKeyValid = replyByKey[latestKeyByTarget[tKey] ?: sbn.key]?.let {{ now - it.timestamp <= REPLY_TTL_MS }} == true
+                val cachedByTitleValid = replyByTitle[normTitle]?.let {{ now - it.timestamp <= REPLY_TTL_MS }} == true
+                val canQuickReply = hasReplyAction || cachedByKeyValid || cachedByTitleValid
                 if (lockAutoReply && !globalPaused && matched.autoReplyEnabled && canQuickReply) {{
                     handledByNative = true
                 }}

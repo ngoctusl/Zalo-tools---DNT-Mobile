@@ -341,14 +341,6 @@ class AppController extends ChangeNotifier {
     }
     await _storage.saveNotificationLogs(notificationLogs);
     notifyListeners();
-  }
-
-  Future<void> markAllNotificationsRead() async {
-    if (unreadNotificationCount == 0) return;
-    notificationLogs =
-        notificationLogs.map((n) => n.copyWith(isRead: true)).toList();
-    await _storage.saveNotificationLogs(notificationLogs);
-    notifyListeners();
     if (showPhoneNotification) {
       unawaited(_reminderService.showAutoReplyNotification(
         targetName: targetName,
@@ -357,6 +349,14 @@ class AppController extends ChangeNotifier {
         usedApiName: usedApiName,
       ));
     }
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    if (unreadNotificationCount == 0) return;
+    notificationLogs =
+        notificationLogs.map((n) => n.copyWith(isRead: true)).toList();
+    await _storage.saveNotificationLogs(notificationLogs);
+    notifyListeners();
   }
 
   Future<void> deleteNotificationLog(String id) async {
@@ -787,7 +787,17 @@ class AppController extends ChangeNotifier {
       if (url.startsWith('http://') || url.startsWith('https://')) {
         try {
           final bytes = await _downloadWithSessionCookies(url);
-          if (bytes != null && bytes.isNotEmpty) {
+          final lowerName = fileName.toLowerCase();
+          final expectsImageOrPdf = lowerName.endsWith('.jpg') ||
+              lowerName.endsWith('.jpeg') ||
+              lowerName.endsWith('.png') ||
+              lowerName.endsWith('.webp') ||
+              lowerName.endsWith('.pdf');
+          final bytesOk = bytes != null &&
+              bytes.isNotEmpty &&
+              (!expectsImageOrPdf ||
+                  FileParserService.isValidMultimodalImageOrPdf(bytes));
+          if (bytesOk) {
             isDownloadingFile = false;
             loadingMessage = '';
             notifyListeners();
@@ -1598,6 +1608,50 @@ class AppController extends ChangeNotifier {
   Future<void> _handlePhoneZaloNotification(PhoneZaloNotifEvent ev) async {
     if (!settings.phoneNotifListenerEnabled) return;
 
+    if (ev.isPendingWebReply) {
+      if (DateTime.now().difference(ev.timestamp).inMinutes > 5) return;
+      final t = _matchMonitoredTargetByTitle(ev.title);
+      final targetName = t?.name ?? ev.title.trim();
+      final replyText = ev.text.trim();
+      if (targetName.isEmpty || replyText.isEmpty) return;
+      if (_webController != null) {
+        if ((t?.zaloId.trim().isEmpty ?? true) &&
+            activeChatTitle.toLowerCase() != targetName.toLowerCase()) {
+          await _webController!.evaluateJavascript(
+            source: ZaloJsBridge.buildOpenConversationCall(
+              targetName,
+              zaloId: t?.zaloId ?? '',
+            ),
+          );
+          await Future.delayed(const Duration(milliseconds: 900));
+        }
+        _pendingWebReplyTarget = targetName;
+        _pendingWebReplyText = replyText;
+        _pendingWebReplyTrigger = ev.sender;
+        _pendingWebReplyApi = ev.apiName.isNotEmpty
+            ? '${ev.apiName} • Zalo Web (Dự phòng)'
+            : 'Zalo Web (Dự phòng)';
+        await _webController!.evaluateJavascript(
+          source: ZaloJsBridge.buildSendRepliesQueueCall([
+            {
+              'replyText': replyText,
+              'quoteMessageId': '',
+              'quoteMessageText': '',
+              'zaloId': t?.zaloId.trim() ?? '',
+              'targetName': targetName,
+            }
+          ]),
+        );
+      } else {
+        await logError(
+          'Chưa gửi được trả lời nhanh (Nền)',
+          'Thông báo Zalo từ "$targetName" không có nút Trả lời nhanh hoặc đã hết hạn. Nội dung AI soạn: "$replyText"',
+          targetName: targetName,
+        );
+      }
+      return;
+    }
+
     var target = _matchMonitoredTargetByTitle(ev.title);
     if (target == null) {
       // Tự động thêm người/nhóm mới từ thông báo Zalo máy vào danh sách để chọn theo dõi ngay
@@ -1919,6 +1973,38 @@ class AppController extends ChangeNotifier {
               sharedBundle.shareableFiles,
             ));
           }
+        } else if (_webController != null) {
+          if (target.zaloId.trim().isEmpty &&
+              activeChatTitle.toLowerCase() != target.name.toLowerCase()) {
+            await _webController!.evaluateJavascript(
+              source: ZaloJsBridge.buildOpenConversationCall(
+                target.name,
+                zaloId: target.zaloId,
+              ),
+            );
+            await Future.delayed(const Duration(milliseconds: 900));
+          }
+          final triggerSummary = batch
+              .map((m) => '${m.sender}: ${m.text}')
+              .take(3)
+              .join(' | ');
+          _pendingWebReplyTarget = target.name;
+          _pendingWebReplyText = replyText;
+          _pendingWebReplyTrigger = triggerSummary;
+          _pendingWebReplyApi = '${result.usedApiName} • Zalo Web (Dự phòng)';
+          await _webController!.evaluateJavascript(
+            source: ZaloJsBridge.buildSendRepliesQueueCall([
+              {
+                'replyText': replyText,
+                'quoteMessageId': '',
+                'quoteMessageText': '',
+                'zaloId': target.zaloId.trim(),
+                'targetName': target.name,
+              }
+            ]),
+          );
+          statusLog =
+              'Thông báo Zalo hết hạn, đã chuyển sang gửi qua Zalo Web cho "${target.name}".';
         } else {
           await logError(
             'Chưa gửi được trả lời nhanh qua Zalo máy',
@@ -2466,6 +2552,18 @@ class AppController extends ChangeNotifier {
 
       final payload =
           FileParserService.parseBytes(fileName, bytes, mimeHint: mimeHint);
+      if (payload.isInvalidImageData) {
+        if (fileName.toLowerCase().startsWith('anh_')) {
+          statusLog =
+              'Bỏ qua ảnh "$fileName" (không phải dữ liệu ảnh hợp lệ hoặc đã hết hạn).';
+          isAnalyzing = false;
+          notifyListeners();
+          return;
+        }
+        throw Exception(
+          'File "$fileName" không phải định dạng ảnh/PDF hợp lệ (${payload.mimeType}) hoặc tải về bị lỗi.',
+        );
+      }
       final targetIsGroup = _isGroupTargetName(targetName);
       final res = await _ai.analyzeFile(
         settings: settings,

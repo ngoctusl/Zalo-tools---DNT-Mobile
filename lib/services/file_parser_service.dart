@@ -9,6 +9,7 @@ class ParsedFilePayload {
   final String? extractedText;
   final Uint8List? binaryBytes;
   final bool isMultimodalSupported;
+  final bool isInvalidImageData;
 
   const ParsedFilePayload({
     required this.fileName,
@@ -16,11 +17,91 @@ class ParsedFilePayload {
     this.extractedText,
     this.binaryBytes,
     this.isMultimodalSupported = false,
+    this.isInvalidImageData = false,
   });
 }
 
 class FileParserService {
   static const int maxExtractedChars = 80000;
+
+  static bool isSupportedMultimodalMime(String mime) {
+    return mime == 'image/jpeg' ||
+        mime == 'image/png' ||
+        mime == 'image/webp' ||
+        mime == 'application/pdf';
+  }
+
+  static bool isValidMultimodalImageOrPdf(Uint8List bytes) {
+    if (bytes.length < 64) return false;
+    final m = detectMimeFromMagicBytes(bytes);
+    return m != null && isSupportedMultimodalMime(m);
+  }
+
+  static String? detectMimeFromMagicBytes(Uint8List bytes) {
+    if (bytes.length < 12) return null;
+    // JPEG: FF D8 FF
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return 'image/png';
+    }
+    // WebP: RIFF....WEBP
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    // PDF: %PDF-
+    if (bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46 &&
+        bytes[4] == 0x2D) {
+      return 'application/pdf';
+    }
+    // GIF: GIF87a / GIF89a
+    if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) {
+      return 'image/gif';
+    }
+    // MP4 / HEIC ISO BMFF: ....ftyp
+    if (bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      return 'video/mp4';
+    }
+    // HTML / XML / JSON text
+    final head = utf8
+        .decode(bytes.sublist(0, bytes.length > 64 ? 64 : bytes.length),
+            allowMalformed: true)
+        .trimLeft()
+        .toLowerCase();
+    if (head.startsWith('<!doctype') ||
+        head.startsWith('<html') ||
+        head.startsWith('<head') ||
+        head.startsWith('<svg') ||
+        head.startsWith('<?xml')) {
+      return 'text/html';
+    }
+    if (head.startsWith('{') || head.startsWith('[')) {
+      return 'application/json';
+    }
+    return null;
+  }
 
   static String inferMimeType(String fileName, [String fallback = '']) {
     final lower = fileName.toLowerCase();
@@ -144,11 +225,21 @@ class FileParserService {
         lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.webp')) {
+      final detectedMime = detectMimeFromMagicBytes(bytes);
+      if (detectedMime != null && isSupportedMultimodalMime(detectedMime) && bytes.length >= 64) {
+        return ParsedFilePayload(
+          fileName: fileName,
+          mimeType: detectedMime,
+          binaryBytes: bytes,
+          isMultimodalSupported: true,
+        );
+      }
       return ParsedFilePayload(
         fileName: fileName,
-        mimeType: mime,
-        binaryBytes: bytes,
-        isMultimodalSupported: true,
+        mimeType: detectedMime ?? mime,
+        extractedText: '',
+        isMultimodalSupported: false,
+        isInvalidImageData: true,
       );
     }
 
