@@ -836,34 +836,54 @@ class ZaloJsBridge {
         low.indexOf('dl.zalo') >= 0 || low.indexOf('photo-') >= 0;
   }
 
+  function isRealAttachmentFileName(fname, msgType) {
+    if (!fname) return false;
+    var clean = String(fname).trim();
+    if (!clean || clean.length > 140) return false;
+    var low = clean.toLowerCase();
+    if (low.indexOf('http://') >= 0 || low.indexOf('https://') >= 0) return false;
+    if (isNoiseFileName(clean)) return false;
+    var mt = String(msgType || '').toLowerCase();
+    if (mt.indexOf('file') >= 0) return true;
+    return /\.(pdf|docx?|xlsx?|pptx?|csv|tsv|txt|rtf|md|json|xml|zip|rar|7z|png|jpe?g|webp)$/i.test(clean);
+  }
+
+  function messageBelongsToConversation(m, zid, isGrp, myUid) {
+    if (!m || typeof m !== 'object' || !zid) return false;
+    var zStr = String(zid).trim();
+    var convId = String(m.convId || m.conversationId || m.threadId || m.chatId || m.groupId || '').trim();
+    var fromUid = String(m.fromUid || m.uidFrom || '').trim();
+    var toUid = String(m.toUid || m.idTo || '').trim();
+    if (convId && convId !== '0') {
+      return convId === zStr;
+    }
+    if (isGrp) {
+      return toUid === zStr;
+    }
+    if (m.isGroup === true) return false;
+    var peerMatch = (fromUid === zStr) || (toUid === zStr);
+    if (!peerMatch) return false;
+    if (fromUid && fromUid !== '0' && fromUid !== '-1' && myUid) {
+      if (fromUid !== zStr && fromUid !== String(myUid)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function parseZaloRamMessageTextAndAtts(m) {
     var rawMsg = m ? m.message : '';
     var msgType = m ? (m.msgType || m.type || '') : '';
     var text = '';
     var attachments = [];
     try {
+      var obj = null;
       if (typeof rawMsg === 'string') {
         var trimmed = rawMsg.trim();
         if (trimmed.indexOf('{') === 0) {
           try {
-            var obj = JSON.parse(trimmed);
-            if (obj && typeof obj === 'object') {
-              var href = normalizeImgSrc(obj.hdUrl || obj.href || obj.url || obj.thumb || '');
-              if (typeof obj.title === 'string' && obj.title.trim()) {
-                var fname = normalizeTitle(obj.title);
-                if (fname && !isNoiseFileName(fname)) {
-                  attachments.push({ name: fname, url: href, mimeType: '', sizeLabel: '' });
-                }
-              } else if (isLikelyZaloPhotoAttachment(href, msgType)) {
-                var imgId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
-                attachments.push({ name: 'anh_' + imgId + '.jpg', url: href, mimeType: 'image/jpeg', sizeLabel: '' });
-              }
-              if (typeof obj.description === 'string' && obj.description.trim()) {
-                text = normalizeTitle(obj.description);
-              } else if (typeof obj.title === 'string' && attachments.length === 0) {
-                text = normalizeTitle(obj.title);
-              }
-            }
+            var parsedObj = JSON.parse(trimmed);
+            if (parsedObj && typeof parsedObj === 'object') obj = parsedObj;
           } catch (e) {
             text = trimmed;
           }
@@ -871,18 +891,26 @@ class ZaloJsBridge {
           text = trimmed;
         }
       } else if (rawMsg && typeof rawMsg === 'object') {
-        var h2 = normalizeImgSrc(rawMsg.hdUrl || rawMsg.href || rawMsg.url || rawMsg.thumb || '');
-        if (typeof rawMsg.title === 'string' && rawMsg.title.trim()) {
-          var f2 = normalizeTitle(rawMsg.title);
-          if (f2 && !isNoiseFileName(f2)) {
-            attachments.push({ name: f2, url: h2, mimeType: '', sizeLabel: '' });
+        obj = rawMsg;
+      }
+
+      if (obj) {
+        var href = normalizeImgSrc(obj.hdUrl || obj.href || obj.url || obj.thumb || '');
+        var rawTitle = (typeof obj.title === 'string') ? normalizeTitle(obj.title) : '';
+        var rawDesc = (typeof obj.description === 'string') ? normalizeTitle(obj.description) : '';
+        if (rawTitle && isRealAttachmentFileName(rawTitle, msgType)) {
+          attachments.push({ name: rawTitle, url: href, mimeType: '', sizeLabel: '' });
+          if (rawDesc) text = rawDesc;
+        } else {
+          if (isLikelyZaloPhotoAttachment(href, msgType)) {
+            var imgId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
+            attachments.push({ name: 'anh_' + imgId + '.jpg', url: href, mimeType: 'image/jpeg', sizeLabel: '' });
           }
-        } else if (isLikelyZaloPhotoAttachment(h2, msgType)) {
-          var imgId2 = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
-          attachments.push({ name: 'anh_' + imgId2 + '.jpg', url: h2, mimeType: 'image/jpeg', sizeLabel: '' });
-        }
-        if (typeof rawMsg.description === 'string') {
-          text = normalizeTitle(rawMsg.description);
+          if (rawTitle && rawDesc && rawDesc.indexOf(rawTitle) === -1 && rawTitle.indexOf(rawDesc) === -1) {
+            text = rawTitle + ' - ' + rawDesc;
+          } else {
+            text = rawTitle || rawDesc;
+          }
         }
       }
     } catch (e) {}
@@ -920,7 +948,8 @@ class ZaloJsBridge {
         } catch (e) {
           continue;
         }
-        var mArr = Array.isArray(rawMsgs) ? rawMsgs : Object.keys(rawMsgs || {}).map(function(k) { return rawMsgs[k]; });
+        var mArrRaw = Array.isArray(rawMsgs) ? rawMsgs : Object.keys(rawMsgs || {}).map(function(k) { return rawMsgs[k]; });
+        var mArr = mArrRaw.filter(function(m) { return messageBelongsToConversation(m, zid, isGrp, myUid); });
         if (mArr.length === 0) continue;
         mArr.sort(function(a, b) {
           var ta = Number((a && (a.localDttm || a.sendDttm || a.serverTime)) || 0);
@@ -1335,8 +1364,22 @@ class ZaloJsBridge {
 
   window.__zaloWatchFetchFileBase64 = async function(fileUrl, fileName, targetName, sender) {
     try {
-      var res = await fetch(fileUrl, { credentials: 'include' });
+      var res = null;
+      try {
+        res = await fetch(fileUrl, { credentials: 'include' });
+      } catch (e1) {
+        // Fallback không gửi credentials khi CDN Zalo/bên thứ 3 chặn CORS với credentials: include
+        res = await fetch(fileUrl, { credentials: 'omit', mode: 'cors' });
+      }
+      if (!res || !res.ok) {
+        postToFlutter({ type: 'fetch_file_skipped', fileName: fileName || '', message: 'HTTP ' + (res ? res.status : 0) });
+        return;
+      }
       var blob = await res.blob();
+      if (!blob || blob.size === 0) {
+        postToFlutter({ type: 'fetch_file_skipped', fileName: fileName || '', message: 'empty' });
+        return;
+      }
       var reader = new FileReader();
       reader.onloadend = function() {
         var dataUrl = reader.result || '';
@@ -1352,7 +1395,7 @@ class ZaloJsBridge {
       };
       reader.readAsDataURL(blob);
     } catch (e) {
-      postToFlutter({ type: 'error', message: 'fetchFile: ' + e.message });
+      postToFlutter({ type: 'fetch_file_skipped', fileName: fileName || '', message: 'fetchFile: ' + (e && e.message ? e.message : 'failed') });
     }
   };
 

@@ -952,8 +952,23 @@ class AppController extends ChangeNotifier {
       } else if (type == 'learn_chat_history') {
         final rawMsgs = data['messages'] as List<dynamic>? ?? [];
         await _finishLearnTargetPersona(rawWebMsgs: rawMsgs);
+      } else if (type == 'fetch_file_skipped') {
+        final fn = (data['fileName'] as String? ?? '').trim();
+        statusLog = fn.isNotEmpty
+            ? 'Bỏ qua tải tệp "$fn" (hết hạn hoặc bị chặn CORS).'
+            : 'Bỏ qua tệp không tải được qua WebView.';
+        isDownloadingFile = false;
+        loadingMessage = '';
+        notifyListeners();
       } else if (type == 'error') {
         final errMsg = '${data['message']}';
+        if (errMsg.startsWith('fetchFile:')) {
+          statusLog = 'Bỏ qua tệp không tải được ($errMsg).';
+          isDownloadingFile = false;
+          loadingMessage = '';
+          notifyListeners();
+          return;
+        }
         if (errMsg.contains('chưa bấm Gửi được') ||
             errMsg.contains('Không tìm thấy ô nhập tin nhắn') ||
             errMsg.startsWith('sendReply:')) {
@@ -2031,6 +2046,30 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool _isRealAnalyzableAttachment(ZaloAttachment att) {
+    final name = att.name.trim();
+    if (name.isEmpty || name.length > 140) return false;
+    final lowName = name.toLowerCase();
+    if (lowName.contains('http://') || lowName.contains('https://')) {
+      return false;
+    }
+    final lowUrl = att.url.trim().toLowerCase();
+    if (lowUrl.contains('shopee.vn') ||
+        lowUrl.contains('lazada.') ||
+        lowUrl.contains('tiki.vn') ||
+        lowUrl.contains('tiktok.com') ||
+        lowUrl.contains('facebook.com') ||
+        lowUrl.contains('youtube.com') ||
+        lowUrl.contains('youtu.be')) {
+      return false;
+    }
+    final validExt = RegExp(
+      r'\.(pdf|docx?|xlsx?|pptx?|csv|tsv|txt|rtf|md|json|xml|png|jpe?g|webp)$',
+      caseSensitive: false,
+    );
+    return validExt.hasMatch(name);
+  }
+
   Future<void> _processActiveChat(
     String rawTargetName,
     List<dynamic> rawMsgs, {
@@ -2130,6 +2169,7 @@ class AppController extends ChangeNotifier {
       newMessages.add(msg);
 
       for (final att in msg.attachments) {
+        if (!_isRealAnalyzableAttachment(att)) continue;
         final fileKey = '$targetName::${att.name}';
         if (_processedFileKeys.contains(fileKey)) continue;
         _processedFileKeys.add(fileKey);
