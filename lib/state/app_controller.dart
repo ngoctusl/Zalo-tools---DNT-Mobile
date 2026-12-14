@@ -125,7 +125,7 @@ class AppController extends ChangeNotifier {
     await _reminderService.rescheduleAll(reminders, settings);
     permissions = await _permissionService.checkPermissions();
 
-    if (settings.phoneNotifListenerEnabled &&
+    if (settings.autoPauseZaloWeb &&
         !settings.pauseZaloWebForPhoneNotif) {
       settings = settings.copyWith(pauseZaloWebForPhoneNotif: true);
       await _storage.saveSettings(settings);
@@ -147,7 +147,7 @@ class AppController extends ChangeNotifier {
 
   void setTabIndex(int index) {
     if (index != 0 &&
-        settings.phoneNotifListenerEnabled &&
+        settings.autoPauseZaloWeb &&
         !settings.pauseZaloWebForPhoneNotif &&
         _pendingLearnTargetId.isEmpty) {
       unawaited(setPauseZaloWebForPhoneNotif(true));
@@ -842,6 +842,51 @@ class AppController extends ChangeNotifier {
     return targets[idx].myRoleNote.trim();
   }
 
+  String _buildFileVoiceSummary({
+    required String targetName,
+    required String fileName,
+    required String voiceSummary,
+    required String summary,
+  }) {
+    var text = voiceSummary.trim().isNotEmpty ? voiceSummary.trim() : summary.trim();
+    if (text.isEmpty) {
+      return 'Nhóm $targetName vừa gửi một tài liệu mới.';
+    }
+
+    final cleanName = fileName.trim();
+    final dotIdx = cleanName.lastIndexOf('.');
+    final baseName = dotIdx > 0 ? cleanName.substring(0, dotIdx) : cleanName;
+
+    if (cleanName.isNotEmpty) {
+      text = text.replaceAll(
+        RegExp(RegExp.escape(cleanName), caseSensitive: false),
+        'tài liệu này',
+      );
+    }
+    if (baseName.length >= 4) {
+      text = text.replaceAll(
+        RegExp(RegExp.escape(baseName), caseSensitive: false),
+        'tài liệu này',
+      );
+    }
+    // Loại bỏ các mẫu "File ..." hoặc đuôi file còn sót
+    text = text
+        .replaceAll(RegExp(r'\b[\w\-]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|jpe?g|png|webp)\b', caseSensitive: false), 'tài liệu')
+        .replaceAll(RegExp(r'^(file|tệp)\s*["“]?tài liệu này["”]?\s*[:\-–]?\s*', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    if (text.isEmpty) {
+      return 'Nhóm $targetName vừa gửi một tài liệu mới.';
+    }
+    if (!text.toLowerCase().contains(targetName.toLowerCase()) &&
+        targetName.isNotEmpty &&
+        targetName != 'Phân tích thủ công') {
+      return 'Nhóm $targetName gửi tài liệu: $text';
+    }
+    return text;
+  }
+
   Future<void> _dispatchSmartAlerts({
     required String targetName,
     required String summary,
@@ -850,6 +895,8 @@ class AppController extends ChangeNotifier {
     required List<ReminderItem> newReminders,
     MonitorAlertLevel? alertLevel,
     bool isRelevantToUser = true,
+    MessageImportance importance = MessageImportance.medium,
+    String? fallbackSpoken,
   }) async {
     if (settings.strictPersonalFilter &&
         settings.hasUserProfile &&
@@ -870,10 +917,30 @@ class AppController extends ChangeNotifier {
     final targetVoiceVolume =
         (matchedTarget?.voiceVolume ?? 0.8).clamp(0.1, 1.0);
 
+    final urgentTasks =
+        newTasks.where((t) => t.priority == TaskPriority.high).toList();
+    final hasUrgentReminder = newReminders.any((r) => r.isUrgent);
+    final effectiveImportance =
+        (urgentTasks.isNotEmpty || hasUrgentReminder)
+            ? MessageImportance.high
+            : importance;
+
+    final threshold =
+        matchedTarget?.minNotifyImportance ?? settings.minNotifyImportance;
+    if (!threshold.allows(effectiveImportance)) {
+      statusLog =
+          'Nhóm "$targetName": tin mức ${effectiveImportance.shortLabel} (dưới ngưỡng "${threshold.shortLabel}", bỏ qua thông báo).';
+      notifyListeners();
+      return;
+    }
+
+    final defaultSpoken = (fallbackSpoken != null && fallbackSpoken.trim().isNotEmpty)
+        ? fallbackSpoken.trim()
+        : 'Nhóm $targetName vừa có tin nhắn mới. $summary';
     final spoken = settings.smartVoiceSummaryEnabled &&
             voiceSummary.trim().isNotEmpty
         ? voiceSummary.trim()
-        : 'Nhóm $targetName vừa có tin nhắn mới. $summary';
+        : defaultSpoken;
 
     lastSmartVoiceSummary = spoken;
 
@@ -883,10 +950,6 @@ class AppController extends ChangeNotifier {
 
     final allowVoice = targetSpeakEnabled &&
         (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled);
-
-    final urgentTasks =
-        newTasks.where((t) => t.priority == TaskPriority.high).toList();
-    final hasUrgentReminder = newReminders.any((r) => r.isUrgent);
 
     if ((urgentTasks.isNotEmpty || hasUrgentReminder) &&
         settings.urgentRepeatThreeTimes &&
@@ -907,8 +970,12 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    final notifTitle = effectiveImportance == MessageImportance.high
+        ? '[Quan trọng] Tin mới từ $targetName'
+        : 'Tin mới từ $targetName';
+
     await _reminderService.notifyInstantVoice(
-      title: 'Tin mới từ $targetName',
+      title: notifTitle,
       body: summary,
       spokenText: spoken,
       sourceTarget: targetName,
@@ -1169,6 +1236,7 @@ class AppController extends ChangeNotifier {
         newReminders: result.reminders,
         alertLevel: target.alertLevel,
         isRelevantToUser: result.isRelevantToUser,
+        importance: result.importance,
       );
 
       final phoneReplies = result.suggestedReplies.isNotEmpty
@@ -1471,6 +1539,7 @@ class AppController extends ChangeNotifier {
           newReminders: result.reminders,
           alertLevel: target.alertLevel,
           isRelevantToUser: result.isRelevantToUser,
+          importance: result.importance,
         );
       }
 
@@ -1663,7 +1732,11 @@ class AppController extends ChangeNotifier {
             (mode == AutoSaveZaloFileMode.relevantAndOfficialDocs &&
                 (res.isRelevantToUser || res.isOfficialDocument));
         if (shouldAutoSave) {
-          await saveFileAnalysisToKnowledgeBase(analysis, silent: true);
+          await saveFileAnalysisToKnowledgeBase(
+            analysis,
+            silent: true,
+            isAutoDownloaded: true,
+          );
         }
       }
 
@@ -1713,14 +1786,22 @@ class AppController extends ChangeNotifier {
         await _mergeExtractedReminders(res.reminders);
       }
 
+      final fileSpoken = _buildFileVoiceSummary(
+        targetName: targetName,
+        fileName: fileName,
+        voiceSummary: res.voiceSummary,
+        summary: res.summary,
+      );
       await _dispatchSmartAlerts(
         targetName: targetName,
-        summary: 'File "$fileName": ${res.summary}',
-        voiceSummary: res.voiceSummary,
+        summary: res.summary,
+        voiceSummary: fileSpoken,
+        fallbackSpoken: fileSpoken,
         newTasks: newTasks,
         newReminders: res.reminders,
         alertLevel: targetLevel,
         isRelevantToUser: res.isRelevantToUser,
+        importance: res.importance,
       );
 
       if (savedPath.isNotEmpty &&
@@ -1943,6 +2024,20 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> updateTargetMinNotifyImportance(
+      String targetId, MessageNotifyThreshold? threshold) async {
+    targets = targets
+        .map((t) => t.id == targetId
+            ? t.copyWith(
+                minNotifyImportance: threshold,
+                clearMinNotifyImportance: threshold == null,
+              )
+            : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
   Future<void> updateTargetVoiceSettings(
     String targetId, {
     bool? speakNotification,
@@ -2011,21 +2106,49 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  KnowledgeFile? _findKnowledgeFileByName(String fileName, {String? targetName}) {
+    final lower = fileName.trim().toLowerCase();
+    if (lower.isEmpty) return null;
+    if (targetName != null && targetName.trim().isNotEmpty) {
+      final tLower = targetName.trim().toLowerCase();
+      for (final t in targets) {
+        if (t.name.trim().toLowerCase() == tLower) {
+          for (final kf in t.knowledgeFiles) {
+            if (kf.name.trim().toLowerCase() == lower) return kf;
+          }
+        }
+      }
+    }
+    for (final kf in settings.globalKnowledgeFiles) {
+      if (kf.name.trim().toLowerCase() == lower) return kf;
+    }
+    for (final t in targets) {
+      for (final kf in t.knowledgeFiles) {
+        if (kf.name.trim().toLowerCase() == lower) return kf;
+      }
+    }
+    return null;
+  }
+
   Future<String> openOrFetchAttachment({
     required ZaloAttachment attachment,
     required String targetName,
     required String sender,
   }) async {
     final analysis = findFileAnalysis(attachment.name, targetName: targetName);
-    final candidatePath = attachment.localPath.isNotEmpty
-        ? attachment.localPath
-        : (analysis?.localPath ?? '');
-    if (candidatePath.isNotEmpty) {
+    final kbFile = _findKnowledgeFileByName(attachment.name, targetName: targetName);
+    final candidates = <MapEntry<String, String>>[
+      if (attachment.localPath.isNotEmpty)
+        MapEntry(attachment.localPath, attachment.mimeType),
+      if (analysis != null && analysis.localPath.isNotEmpty)
+        MapEntry(analysis.localPath, analysis.mimeType),
+      if (kbFile != null && kbFile.localPath.isNotEmpty)
+        MapEntry(kbFile.localPath, kbFile.mimeType),
+    ];
+    for (final c in candidates) {
       final opened = await openLocalFile(
-        candidatePath,
-        mimeType: attachment.mimeType.isNotEmpty
-            ? attachment.mimeType
-            : (analysis?.mimeType ?? ''),
+        c.key,
+        mimeType: c.value.isNotEmpty ? c.value : attachment.mimeType,
       );
       if (opened) return 'opened';
     }
@@ -2053,7 +2176,121 @@ class AppController extends ChangeNotifier {
       );
       return 'triggered';
     }
+
+    if (targetName.trim().isNotEmpty) {
+      await openTargetInWebView(targetName);
+      return 'opened_chat';
+    }
     return 'unavailable';
+  }
+
+  Future<String> openFileAnalysis(FileAnalysis f) async {
+    if (f.localPath.isNotEmpty) {
+      final opened = await openLocalFile(f.localPath, mimeType: f.mimeType);
+      if (opened) return 'opened';
+    }
+
+    final kbFile = _findKnowledgeFileByName(f.fileName, targetName: f.sourceTarget);
+    if (kbFile != null && kbFile.localPath.isNotEmpty) {
+      final opened = await openLocalFile(kbFile.localPath, mimeType: kbFile.mimeType);
+      if (opened) return 'opened';
+    }
+
+    final lowerName = f.fileName.trim().toLowerCase();
+    for (final m in messages.reversed) {
+      for (final att in m.attachments) {
+        if (att.name.trim().toLowerCase() == lowerName) {
+          if (att.localPath.isNotEmpty && att.localPath != f.localPath) {
+            final opened = await openLocalFile(
+              att.localPath,
+              mimeType: att.mimeType.isNotEmpty ? att.mimeType : f.mimeType,
+            );
+            if (opened) return 'opened';
+          }
+          if (att.url.isNotEmpty) {
+            return openOrFetchAttachment(
+              attachment: att,
+              targetName: m.targetName.isNotEmpty ? m.targetName : f.sourceTarget,
+              sender: m.sender.isNotEmpty ? m.sender : f.sender,
+            );
+          }
+        }
+      }
+    }
+
+    return 'view_text';
+  }
+
+  Future<bool> openKnowledgeFile(KnowledgeFile kf) async {
+    if (kf.localPath.isNotEmpty) {
+      final opened = await openLocalFile(kf.localPath, mimeType: kf.mimeType);
+      if (opened) return true;
+    }
+    final analysis = findFileAnalysis(kf.name);
+    if (analysis != null && analysis.localPath.isNotEmpty) {
+      final opened = await openLocalFile(
+        analysis.localPath,
+        mimeType: analysis.mimeType.isNotEmpty ? analysis.mimeType : kf.mimeType,
+      );
+      if (opened) return true;
+    }
+    return false;
+  }
+
+  Future<Map<String, String>?> openSourceByLabel(String sourceLabel) async {
+    final label = sourceLabel.trim();
+    if (label.isEmpty) return null;
+
+    if (label.startsWith('Tài liệu:')) {
+      final name = label.substring('Tài liệu:'.length).trim();
+      final f = findFileAnalysis(name);
+      if (f != null) {
+        final st = await openFileAnalysis(f);
+        if (st == 'view_text') {
+          final body = f.extractedText.trim().isNotEmpty
+              ? f.extractedText.trim()
+              : [
+                  if (f.summary.trim().isNotEmpty) 'Tóm tắt:\n${f.summary.trim()}',
+                  if (f.keyPoints.isNotEmpty)
+                    'Ý chính:\n${f.keyPoints.map((e) => '• $e').join('\n')}',
+                  if (f.extractedTasks.isNotEmpty)
+                    'Đầu việc:\n${f.extractedTasks.map((e) => '✓ $e').join('\n')}',
+                ].join('\n\n');
+          return {'status': 'view_text', 'title': f.fileName, 'text': body};
+        }
+        return {'status': st, 'title': f.fileName, 'text': ''};
+      }
+    }
+
+    String? kbName;
+    String? targetHint;
+    if (label.startsWith('Dữ liệu dùng chung:')) {
+      kbName = label.substring('Dữ liệu dùng chung:'.length).trim();
+    } else if (label.startsWith('Bộ não chung:')) {
+      kbName = label.substring('Bộ não chung:'.length).trim();
+    } else if (label.startsWith('Bộ não (')) {
+      final sep = label.indexOf('):');
+      if (sep > 0) {
+        targetHint = label.substring('Bộ não ('.length, sep).trim();
+        kbName = label.substring(sep + 2).trim();
+      }
+    }
+
+    if (kbName != null && kbName.isNotEmpty) {
+      final kf = _findKnowledgeFileByName(kbName, targetName: targetHint);
+      if (kf != null) {
+        final opened = await openKnowledgeFile(kf);
+        if (opened) return {'status': 'opened', 'title': kf.name, 'text': ''};
+        return {'status': 'view_text', 'title': kf.name, 'text': kf.contentText};
+      }
+      final f = findFileAnalysis(kbName, targetName: targetHint);
+      if (f != null) {
+        final st = await openFileAnalysis(f);
+        return {'status': st, 'title': f.fileName, 'text': f.extractedText.isNotEmpty ? f.extractedText : f.summary};
+      }
+    }
+
+    return null;
   }
 
   Future<void> toggleMonitor(String targetId, bool value) async {
@@ -2164,7 +2401,7 @@ class AppController extends ChangeNotifier {
     _pendingLearnTargetName = '';
     _restoreWebPausedAfterLearn = false;
 
-    if (shouldRestorePause && currentTabIndex != 0 && settings.phoneNotifListenerEnabled) {
+    if (shouldRestorePause && currentTabIndex != 0 && settings.autoPauseZaloWeb) {
       unawaited(setPauseZaloWebForPhoneNotif(true));
     }
 
@@ -2262,12 +2499,22 @@ class AppController extends ChangeNotifier {
         return 'Không trích xuất được chữ từ "$name". Hãy kiểm tra API Key (đối với file PDF/ảnh) hoặc dùng file DOCX/XLSX/TXT.';
       }
 
+      String savedPath = '';
+      try {
+        savedPath = await _fileChannel.invokeMethod<String>(
+              'saveFileToCache',
+              {'fileName': name, 'bytes': bytes},
+            ) ??
+            '';
+      } catch (_) {}
+
       final item = KnowledgeFile(
         id: 'kb_${DateTime.now().microsecondsSinceEpoch}',
         name: name,
         mimeType: payload.mimeType,
         sizeBytes: bytes.length,
         contentText: extracted.trim(),
+        localPath: savedPath,
         addedAt: DateTime.now(),
       );
 
@@ -2278,7 +2525,7 @@ class AppController extends ChangeNotifier {
               .where((f) => f.name.toLowerCase() != name.toLowerCase()),
         ];
         await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
-        statusLog = 'Đã nạp "$name" vào Bộ não chung.';
+        statusLog = 'Đã nạp "$name" vào Dữ liệu dùng chung.';
       } else {
         targets = targets.map((t) {
           if (t.id != targetId) return t;
@@ -2400,6 +2647,39 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<int> clearAutoDownloadedKnowledgeFiles() async {
+    var removed = 0;
+    final nextGlobal = settings.globalKnowledgeFiles.where((f) {
+      if (f.isAutoDownloaded) {
+        removed++;
+        return false;
+      }
+      return true;
+    }).toList();
+
+    var targetsChanged = false;
+    final nextTargets = targets.map((t) {
+      final before = t.knowledgeFiles.length;
+      final kept = t.knowledgeFiles.where((f) => !f.isAutoDownloaded).toList();
+      if (kept.length != before) {
+        removed += (before - kept.length);
+        targetsChanged = true;
+        return t.copyWith(knowledgeFiles: kept);
+      }
+      return t;
+    }).toList();
+
+    if (nextGlobal.length != settings.globalKnowledgeFiles.length) {
+      await updateSettings(settings.copyWith(globalKnowledgeFiles: nextGlobal));
+    }
+    if (targetsChanged) {
+      targets = nextTargets;
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
+    return removed;
+  }
+
   bool isFileInKnowledgeBase(FileAnalysis analysis) {
     final lowerName = analysis.fileName.trim().toLowerCase();
     if (lowerName.isEmpty) return false;
@@ -2421,6 +2701,7 @@ class AppController extends ChangeNotifier {
     FileAnalysis analysis, {
     bool toGlobal = false,
     bool silent = false,
+    bool isAutoDownloaded = false,
   }) async {
     final content = analysis.extractedText.trim().isNotEmpty
         ? analysis.extractedText.trim()
@@ -2442,6 +2723,9 @@ class AppController extends ChangeNotifier {
       mimeType: analysis.mimeType,
       sizeBytes: utf8.encode(trimmed).length,
       contentText: trimmed,
+      localPath: analysis.localPath,
+      isAutoDownloaded: isAutoDownloaded,
+      sourceGroup: analysis.sourceTarget.trim(),
       addedAt: DateTime.now(),
     );
 
@@ -2477,10 +2761,10 @@ class AppController extends ChangeNotifier {
       ];
       await updateSettings(settings.copyWith(globalKnowledgeFiles: next));
       if (!silent) {
-        statusLog = 'Đã lưu "${item.name}" vào Bộ não chung.';
+        statusLog = 'Đã lưu "${item.name}" vào Dữ liệu dùng chung.';
       }
       notifyListeners();
-      return 'Đã lưu "${item.name}" vào Bộ não chung.';
+      return 'Đã lưu "${item.name}" vào Dữ liệu dùng chung.';
     }
   }
 
@@ -2786,12 +3070,27 @@ class AppController extends ChangeNotifier {
 
   Future<void> setPauseZaloWebForPhoneNotif(bool paused) async {
     if (paused) {
+      final wc = _webController;
       _webController = null;
+      if (wc != null) {
+        try {
+          await wc.stopLoading();
+          await wc.loadUrl(urlRequest: URLRequest(url: WebUri('about:blank')));
+        } catch (_) {}
+      }
     }
     await updateSettings(settings.copyWith(pauseZaloWebForPhoneNotif: paused));
     statusLog = paused
         ? 'Đã ngắt Zalo Web để không chiếm thông báo Zalo điện thoại.'
         : 'Đã bật lại Zalo Web.';
+    notifyListeners();
+  }
+
+  Future<void> setAutoPauseZaloWeb(bool enabled) async {
+    await updateSettings(settings.copyWith(autoPauseZaloWeb: enabled));
+    statusLog = enabled
+        ? 'Đã BẬT tự động ngắt Zalo Web khi rời tab hoặc ẩn app.'
+        : 'Đã TẮT tự động ngắt Zalo Web (giữ kết nối khi chuyển tab/ẩn app).';
     notifyListeners();
   }
 

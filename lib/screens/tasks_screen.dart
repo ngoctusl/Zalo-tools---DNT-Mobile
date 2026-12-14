@@ -946,52 +946,50 @@ class _TasksScreenState extends State<TasksScreen> {
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
             child: Row(
               children: [
                 FilterChip(
-                  label: const Text('Mọi loại'),
-                  selected: _categoryFilter == null,
-                  onSelected: (_) => setState(() => _categoryFilter = null),
+                  label: const Text('Tất cả'),
+                  selected: _filter == 'all' && _categoryFilter == null,
+                  onSelected: (_) => setState(() {
+                    _filter = 'all';
+                    _categoryFilter = null;
+                  }),
                   visualDensity: VisualDensity.compact,
                 ),
-                ...TaskCategory.values.map((cat) => Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: FilterChip(
-                        avatar: Icon(_categoryIcon(cat), size: 14),
-                        label: Text(cat.shortLabel),
-                        selected: _categoryFilter == cat,
-                        onSelected: (_) => setState(() => _categoryFilter =
-                            _categoryFilter == cat ? null : cat),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    )),
-                Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: FilterChip(
-                    avatar: const Icon(Icons.cancel_outlined,
-                        size: 14, color: AppTheme.danger),
-                    label: Text('Đã hủy ($cancelledCount)'),
-                    selected: _filter == 'cancelled',
-                    onSelected: (_) => setState(() => _filter =
-                        _filter == 'cancelled' ? 'pending' : 'cancelled'),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-                if (_filter != 'all')
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: ActionChip(
-                      label: const Text('Xem tất cả'),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() {
-                        _filter = 'all';
-                        _categoryFilter = null;
-                      }),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ...TaskCategory.values.map((cat) => Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: FilterChip(
+                                avatar: Icon(_categoryIcon(cat), size: 14),
+                                label: Text(cat.shortLabel),
+                                selected: _categoryFilter == cat,
+                                onSelected: (_) => setState(() =>
+                                    _categoryFilter =
+                                        _categoryFilter == cat ? null : cat),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            )),
+                        FilterChip(
+                          avatar: const Icon(Icons.cancel_outlined,
+                              size: 14, color: AppTheme.danger),
+                          label: Text('Đã hủy ($cancelledCount)'),
+                          selected: _filter == 'cancelled',
+                          onSelected: (_) => setState(() => _filter =
+                              _filter == 'cancelled' ? 'pending' : 'cancelled'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
                     ),
                   ),
+                ),
               ],
             ),
           ),
@@ -1380,39 +1378,48 @@ class _TasksScreenState extends State<TasksScreen> {
     return Scaffold(
       body: Column(
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
             child: Row(
               children: [
-                FilterChip(
-                  label: Text('Đang chờ ($activeRemCount)'),
-                  selected: _reminderFilter == 'active',
-                  onSelected: (_) => setState(() => _reminderFilter = 'active'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                const SizedBox(width: 6),
-                FilterChip(
-                  label: Text('Đã xong ($doneRemCount)'),
-                  selected: _reminderFilter == 'completed',
-                  onSelected: (_) =>
-                      setState(() => _reminderFilter = 'completed'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                const SizedBox(width: 6),
-                FilterChip(
-                  label: Text('Đã hủy ($cancelledRemCount)'),
-                  selected: _reminderFilter == 'cancelled',
-                  onSelected: (_) =>
-                      setState(() => _reminderFilter = 'cancelled'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                const SizedBox(width: 6),
                 FilterChip(
                   label: Text('Tất cả (${c.reminders.length})'),
                   selected: _reminderFilter == 'all',
                   onSelected: (_) => setState(() => _reminderFilter = 'all'),
                   visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        FilterChip(
+                          label: Text('Đang chờ ($activeRemCount)'),
+                          selected: _reminderFilter == 'active',
+                          onSelected: (_) =>
+                              setState(() => _reminderFilter = 'active'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: Text('Đã xong ($doneRemCount)'),
+                          selected: _reminderFilter == 'completed',
+                          onSelected: (_) =>
+                              setState(() => _reminderFilter = 'completed'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: Text('Đã hủy ($cancelledRemCount)'),
+                          selected: _reminderFilter == 'cancelled',
+                          onSelected: (_) =>
+                              setState(() => _reminderFilter = 'cancelled'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),

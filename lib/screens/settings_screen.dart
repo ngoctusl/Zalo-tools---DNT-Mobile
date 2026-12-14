@@ -40,6 +40,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _lockScreenAutoReply;
   late bool _pauseZaloWeb;
   late AutoSaveZaloFileMode _autoSaveZaloFileMode;
+  late MessageNotifyThreshold _minNotifyImportance;
+  int _knowledgeSegment = 0; // 0 = Của bạn, 1 = Tự động tải
   bool _isBackingUp = false;
 
   @override
@@ -71,6 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
     _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
     _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
+    _minNotifyImportance = s.minNotifyImportance;
   }
 
   @override
@@ -124,6 +127,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       lockScreenAutoReplyEnabled: _lockScreenAutoReply,
       pauseZaloWebForPhoneNotif: _pauseZaloWeb,
       autoSaveZaloFileMode: _autoSaveZaloFileMode,
+      minNotifyImportance: _minNotifyImportance,
     );
     await widget.controller.updateSettings(updated);
     if (showToast && mounted) {
@@ -289,7 +293,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Thêm dữ liệu vào Bộ não chung'),
+        title: const Text('Thêm vào Dữ liệu dùng chung'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -334,13 +338,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _showEditGlobalKnowledgeDialog(KnowledgeFile file) async {
+  Future<void> _showEditGlobalKnowledgeDialog(
+    KnowledgeFile file, {
+    String? targetId,
+  }) async {
     final nameCtrl = TextEditingController(text: file.name);
     final contentCtrl = TextEditingController(text: file.contentText);
     final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Xem / Sửa tài liệu Bộ não chung'),
+        title: Text(
+          file.isAutoDownloaded
+              ? 'Xem / Sửa dữ liệu tự động tải'
+              : 'Xem / Sửa dữ liệu của bạn',
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -381,14 +392,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (action == 'delete') {
-      await widget.controller.deleteKnowledgeFile(fileId: file.id);
+      await widget.controller.deleteKnowledgeFile(
+        fileId: file.id,
+        targetId: targetId,
+      );
     } else if (action == 'save' && contentCtrl.text.trim().isNotEmpty) {
       await widget.controller.updateKnowledgeFileContent(
         fileId: file.id,
         name: nameCtrl.text.trim(),
         content: contentCtrl.text.trim(),
+        targetId: targetId,
       );
     }
+  }
+
+  Widget _buildCompactKnowledgeRow({
+    required AppController c,
+    required KnowledgeFile kf,
+    String? targetId,
+    String? groupLabel,
+  }) {
+    final isAuto = kf.isAutoDownloaded;
+    final accent = isAuto ? const Color(0xFF2563EB) : const Color(0xFF059669);
+    final bg = isAuto ? const Color(0xFFEFF6FF) : const Color(0xFFECFDF5);
+    final border = isAuto ? const Color(0xFFBFDBFE) : const Color(0xFFA7F3D0);
+    final originLabel = isAuto
+        ? (groupLabel != null && groupLabel.isNotEmpty
+            ? 'Nhóm: $groupLabel'
+            : (kf.sourceGroup.isNotEmpty
+                ? 'Nhóm: ${kf.sourceGroup}'
+                : 'Tự động tải'))
+        : 'Bạn tải lên';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () async {
+          final opened = await c.openKnowledgeFile(kf);
+          if (!opened && mounted) {
+            _showEditGlobalKnowledgeDialog(kf, targetId: targetId);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+          child: Row(
+            children: [
+              Icon(
+                isAuto
+                    ? Icons.cloud_done_rounded
+                    : Icons.description_rounded,
+                color: accent,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      kf.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12.5,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '$originLabel • ${kf.sizeLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: isAuto
+                            ? const Color(0xFF1E40AF)
+                            : const Color(0xFF065F46),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Sửa nội dung',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(
+                  Icons.edit_outlined,
+                  color: AppTheme.textSecondary,
+                  size: 17,
+                ),
+                onPressed: () =>
+                    _showEditGlobalKnowledgeDialog(kf, targetId: targetId),
+              ),
+              IconButton(
+                tooltip: 'Xóa tài liệu',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: AppTheme.danger,
+                  size: 18,
+                ),
+                onPressed: () => c.deleteKnowledgeFile(
+                  fileId: kf.id,
+                  targetId: targetId,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _syncFieldsFromSettings() {
@@ -419,6 +540,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
       _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
       _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
+      _minNotifyImportance = s.minNotifyImportance;
     });
   }
 
@@ -459,7 +581,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 8),
               Text('• ${info['apiCount']} cấu hình AI API'),
               Text('• ${info['targetCount']} nhóm/người theo dõi (kèm phong cách AI tự học)'),
-              Text('• ${info['globalKbCount']} tài liệu Bộ não chung'),
+              Text('• ${info['globalKbCount']} tài liệu Dữ liệu dùng chung'),
               Text('• ${info['groupKbCount']} tài liệu Bộ não riêng từng nhóm'),
               Text('• ${info['taskCount']} đầu việc & ${info['reminderCount']} lịch hẹn'),
               const SizedBox(height: 10),
@@ -599,6 +721,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : 'Chưa có API Key — chạm để thêm Gemini / Groq / ChatGPT';
 
     final alarmSummaryParts = <String>[
+      _minNotifyImportance.shortLabel,
       if (_instantVoiceNotify) 'Giọng nói tức thời',
       if (_urgentRepeatThreeTimes) 'Nhắc gấp 3x',
       if (_autoScheduleReminders)
@@ -964,176 +1087,356 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 10),
 
-          // 2B. BỘ NÃO CHUNG (TÀI LIỆU THAM KHẢO AI CHO MỌI NHÓM)
-          Card(
-            clipBehavior: Clip.antiAlias,
-            margin: EdgeInsets.zero,
-            child: ExpansionTile(
-              shape: const Border(),
-              collapsedShape: const Border(),
-              leading: Icon(
-                Icons.psychology_rounded,
-                color: c.settings.globalKnowledgeFiles.isNotEmpty
-                    ? const Color(0xFF059669)
-                    : AppTheme.primary,
-              ),
-              title: const Text(
-                'Bộ não chung (Dữ liệu AI toàn hệ thống)',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              subtitle: Text(
-                c.settings.globalKnowledgeFiles.isEmpty
-                    ? 'Tải file PDF, Word, Excel, TXT hoặc ghi chú để AI trả lời câu hỏi chung'
-                    : '${c.settings.globalKnowledgeFiles.length} tài liệu chung đang hoạt động cho mọi nhóm',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: AppTheme.textSecondary,
+          // 2B. DỮ LIỆU DÙNG CHUNG (TÁCH BIỆT DỮ LIỆU NGƯỜI DÙNG & TỰ ĐỘNG TẢI)
+          Builder(builder: (context) {
+            final userFiles = c.settings.globalKnowledgeFiles
+                .where((f) => !f.isAutoDownloaded)
+                .toList();
+            final autoEntries = <Map<String, dynamic>>[];
+            final seenAutoIds = <String>{};
+            for (final f in c.settings.globalKnowledgeFiles) {
+              if (f.isAutoDownloaded && seenAutoIds.add(f.id)) {
+                autoEntries.add({'file': f, 'targetId': null, 'group': f.sourceGroup});
+              }
+            }
+            for (final t in c.targets) {
+              for (final f in t.knowledgeFiles) {
+                if (f.isAutoDownloaded && seenAutoIds.add(f.id)) {
+                  autoEntries.add({'file': f, 'targetId': t.id, 'group': t.name});
+                }
+              }
+            }
+            final totalCount = userFiles.length + autoEntries.length;
+            final summarySubtitle = totalCount == 0
+                ? 'Tải file PDF, Word, Excel, TXT hoặc xem dữ liệu Zalo tự động tải'
+                : '${userFiles.length} của bạn • ${autoEntries.length} tự động tải';
+
+            return Card(
+              clipBehavior: Clip.antiAlias,
+              margin: EdgeInsets.zero,
+              child: ExpansionTile(
+                shape: const Border(),
+                collapsedShape: const Border(),
+                leading: Icon(
+                  Icons.psychology_rounded,
+                  color: totalCount > 0
+                      ? const Color(0xFF059669)
+                      : AppTheme.primary,
                 ),
-              ),
-              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Các tài liệu tải tại đây đóng vai trò "Bộ não chung" để AI tra cứu và trả lời câu hỏi ở tất cả các nhóm (kể cả khi khóa màn hình). Bạn cũng có thể tải thêm tài liệu riêng cho từng nhóm ở tab Theo dõi.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.textSecondary,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<AutoSaveZaloFileMode>(
-                      initialValue: _autoSaveZaloFileMode,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Tự động lưu file nhận từ Zalo vào Bộ não nhóm',
-                        isDense: true,
-                      ),
-                      items: AutoSaveZaloFileMode.values
-                          .map((m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(
-                                  m.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12.5),
-                                ),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() => _autoSaveZaloFileMode = v);
-                          widget.controller.updateSettings(
-                            widget.controller.settings
-                                .copyWith(autoSaveZaloFileMode: v),
-                          );
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: c.isImportingKnowledge
-                                ? null
-                                : _pickGlobalKnowledgeFile,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFD1FAE5),
-                              foregroundColor: const Color(0xFF065F46),
-                            ),
-                            icon: c.isImportingKnowledge
-                                ? const SizedBox(
-                                    width: 15,
-                                    height: 15,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.upload_file_rounded,
-                                    size: 18),
-                            label: const Text('Tải file lên',
-                                style: TextStyle(fontSize: 12.5)),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: _showAddGlobalKnowledgeNoteDialog,
-                          icon: const Icon(Icons.note_add_outlined, size: 17),
-                          label: const Text('Ghi chú nhanh',
-                              style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (c.settings.globalKnowledgeFiles.isEmpty)
+                title: const Text(
+                  'Dữ liệu dùng chung',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                ),
+                subtitle: Text(
+                  summarySubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Thanh chuyển gọn 2 nhóm: Dữ liệu của bạn | Tự động tải
                       Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(12),
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(11),
                           border: Border.all(color: AppTheme.border),
                         ),
-                        child: const Text(
-                          'Chưa có tài liệu chung nào. Hỗ trợ tốt nhất: PDF, Word (.docx), Excel (.xlsx), TXT, CSV, ảnh chụp văn bản.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textSecondary,
-                          ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => setState(() => _knowledgeSegment = 0),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 150),
+                                  padding: const EdgeInsets.symmetric(
+                                      vertical: 7, horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: _knowledgeSegment == 0
+                                        ? const Color(0xFF059669)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.person_rounded,
+                                        size: 15,
+                                        color: _knowledgeSegment == 0
+                                            ? Colors.white
+                                            : const Color(0xFF059669),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          'Của bạn (${userFiles.length})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: _knowledgeSegment == 0
+                                                ? Colors.white
+                                                : AppTheme.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => setState(() => _knowledgeSegment = 1),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 150),
+                                  padding: const EdgeInsets.symmetric(
+                                      vertical: 7, horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: _knowledgeSegment == 1
+                                        ? const Color(0xFF2563EB)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.cloud_download_rounded,
+                                        size: 15,
+                                        color: _knowledgeSegment == 1
+                                            ? Colors.white
+                                            : const Color(0xFF2563EB),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          'Tự động tải (${autoEntries.length})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: _knowledgeSegment == 1
+                                                ? Colors.white
+                                                : AppTheme.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      )
-                    else
-                      ...c.settings.globalKnowledgeFiles.map((kf) => Container(
-                            margin: const EdgeInsets.only(bottom: 8),
+                      ),
+                      const SizedBox(height: 10),
+                      if (_knowledgeSegment == 0) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.tonalIcon(
+                                onPressed: c.isImportingKnowledge
+                                    ? null
+                                    : _pickGlobalKnowledgeFile,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFFD1FAE5),
+                                  foregroundColor: const Color(0xFF065F46),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 8),
+                                  minimumSize: const Size(0, 36),
+                                ),
+                                icon: c.isImportingKnowledge
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.upload_file_rounded,
+                                        size: 17),
+                                label: const Text('Tải file lên',
+                                    style: TextStyle(fontSize: 12.5)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _showAddGlobalKnowledgeNoteDialog,
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 8),
+                                minimumSize: const Size(0, 36),
+                              ),
+                              icon: const Icon(Icons.note_add_outlined,
+                                  size: 16),
+                              label: const Text('Ghi chú',
+                                  style: TextStyle(fontSize: 12.5)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (userFiles.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFECFDF5),
-                              borderRadius: BorderRadius.circular(12),
-                              border:
-                                  Border.all(color: const Color(0xFFA7F3D0)),
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppTheme.border),
                             ),
-                            child: ListTile(
-                              dense: true,
-                              contentPadding:
-                                  const EdgeInsets.fromLTRB(12, 2, 6, 2),
-                              leading: const Icon(
-                                Icons.description_rounded,
-                                color: Color(0xFF059669),
-                                size: 20,
-                              ),
-                              title: Text(
-                                kf.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '${kf.sizeLabel} • ${kf.contentText.length} ký tự • Chạm để xem/sửa',
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              onTap: () => _showEditGlobalKnowledgeDialog(kf),
-                              trailing: IconButton(
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  color: AppTheme.danger,
-                                  size: 19,
-                                ),
-                                onPressed: () =>
-                                    c.deleteKnowledgeFile(fileId: kf.id),
+                            child: const Text(
+                              'Chưa có tài liệu nào do bạn tải lên. Hỗ trợ PDF, Word, Excel, TXT, CSV, ảnh văn bản.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AppTheme.textSecondary,
                               ),
                             ),
-                          )),
-                  ],
-                ),
-              ],
-            ),
-          ),
+                          )
+                        else
+                          ...userFiles.map((kf) => _buildCompactKnowledgeRow(
+                                c: c,
+                                kf: kf,
+                              )),
+                      ] else ...[
+                        DropdownButtonFormField<AutoSaveZaloFileMode>(
+                          initialValue: _autoSaveZaloFileMode,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Chế độ tự động lưu file từ Zalo',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 9),
+                          ),
+                          items: AutoSaveZaloFileMode.values
+                              .map((m) => DropdownMenuItem(
+                                    value: m,
+                                    child: Text(
+                                      m.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _autoSaveZaloFileMode = v);
+                              widget.controller.updateSettings(
+                                widget.controller.settings
+                                    .copyWith(autoSaveZaloFileMode: v),
+                              );
+                            }
+                          },
+                        ),
+                        if (autoEntries.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                'Chạm để mở file, bấm bút để sửa hoặc xóa:',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppTheme.danger,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: const Text(
+                                          'Xóa toàn bộ dữ liệu tự động tải?'),
+                                      content: const Text(
+                                        'Chỉ xóa các file hệ thống tự tải từ Zalo. Dữ liệu do bạn tự tải lên vẫn được giữ nguyên.',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, false),
+                                          child: const Text('Hủy'),
+                                        ),
+                                        FilledButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, true),
+                                          child: const Text('Xóa hết'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok == true) {
+                                    final n = await c
+                                        .clearAutoDownloadedKnowledgeFiles();
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                              'Đã xóa $n file tự động tải.'),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                                child: const Text('Xóa hết',
+                                    style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        if (autoEntries.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppTheme.border),
+                            ),
+                            child: const Text(
+                              'Chưa có file nào được tự động tải từ Zalo. Khi các nhóm theo dõi gửi tài liệu/công văn phù hợp, file sẽ xuất hiện gọn tại đây để bạn kiểm soát.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          )
+                        else
+                          ...autoEntries.map((entry) =>
+                              _buildCompactKnowledgeRow(
+                                c: c,
+                                kf: entry['file'] as KnowledgeFile,
+                                targetId: entry['targetId'] as String?,
+                                groupLabel: entry['group'] as String?,
+                              )),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            );
+          }),
 
           const SizedBox(height: 10),
 
@@ -1167,7 +1470,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Lưu toàn bộ API Key, Hồ sơ cá nhân, Bộ não chung/riêng từng nhóm, ghi chú phong cách AI tự học, công việc và lịch hẹn ra 1 file .json để chuyển máy hoặc khôi phục bất cứ lúc nào.',
+                      'Lưu toàn bộ API Key, Hồ sơ cá nhân, Dữ liệu dùng chung/riêng từng nhóm, ghi chú phong cách AI tự học, công việc và lịch hẹn ra 1 file .json để chuyển máy hoặc khôi phục bất cứ lúc nào.',
                       style: TextStyle(
                         fontSize: 12,
                         color: AppTheme.textSecondary,
@@ -1244,6 +1547,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     _buildSubSectionHeader(Icons.record_voice_over_rounded,
                         'Thông báo giọng nói & Việc gấp'),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<MessageNotifyThreshold>(
+                      initialValue: _minNotifyImportance,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Thông báo theo mức độ quan trọng tin nhắn',
+                        helperText:
+                            'AI tự chấm mức độ (Thấp / Trung bình / Quan trọng) để lọc thông báo & giọng đọc',
+                        helperMaxLines: 2,
+                        isDense: true,
+                      ),
+                      items: MessageNotifyThreshold.values
+                          .map((th) => DropdownMenuItem(
+                                value: th,
+                                child: Text(
+                                  th.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _minNotifyImportance = v);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 6),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(

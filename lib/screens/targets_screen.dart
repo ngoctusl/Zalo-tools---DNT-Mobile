@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../models/app_settings.dart';
 import '../models/knowledge_file.dart';
 import '../models/monitored_target.dart';
 import '../state/app_controller.dart';
@@ -106,9 +107,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
       if (t.lastMessagePreview.trim().isNotEmpty) {
         return t.lastMessagePreview.trim();
       }
-      return t.isGroup ? 'Nhóm chat • Chưa theo dõi' : 'Cá nhân • Chưa theo dõi';
+      return 'Chưa theo dõi';
     }
     final parts = <String>[t.alertLevel.shortLabel];
+    if (t.minNotifyImportance != null) {
+      parts.add(t.minNotifyImportance!.shortLabel);
+    }
     if (t.speakNotification) {
       parts.add('Đọc ${(t.voiceVolume * 100).round()}%');
     }
@@ -538,11 +542,67 @@ class _TargetsScreenState extends State<TargetsScreen> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final monitoredCount = c.targets.where((t) => t.isMonitored).length;
+    final autoReplyCount =
+        c.targets.where((t) => t.isMonitored && t.autoReplyEnabled).length;
+    final alwaysReplyCount = c.targets
+        .where((t) =>
+            t.isMonitored &&
+            t.autoReplyEnabled &&
+            t.autoReplyMode == AutoReplyMode.always)
+        .length;
+    final voiceCount = c.targets
+        .where((t) =>
+            t.isMonitored &&
+            (t.speakNotification ||
+                t.alertLevel == MonitorAlertLevel.soundAndVoice))
+        .length;
+    final phoneNotifCount = c.targets
+        .where((t) =>
+            t.isMonitored &&
+            t.alertLevel == MonitorAlertLevel.phoneNotification)
+        .length;
+    final hasFilesCount =
+        c.targets.where((t) => t.knowledgeFiles.isNotEmpty).length;
+    final learnedCount =
+        c.targets.where((t) => t.aiPersonaNotes.trim().isNotEmpty).length;
 
     final filtered = c.targets.where((t) {
-      if (_filterMode == 'monitored' && !t.isMonitored) return false;
-      if (_filterMode == 'group' && !t.isGroup) return false;
-      if (_filterMode == 'personal' && t.isGroup) return false;
+      switch (_filterMode) {
+        case 'monitored':
+          if (!t.isMonitored) return false;
+          break;
+        case 'auto_reply':
+          if (!t.isMonitored || !t.autoReplyEnabled) return false;
+          break;
+        case 'always_reply':
+          if (!t.isMonitored ||
+              !t.autoReplyEnabled ||
+              t.autoReplyMode != AutoReplyMode.always) {
+            return false;
+          }
+          break;
+        case 'voice':
+          if (!t.isMonitored ||
+              !(t.speakNotification ||
+                  t.alertLevel == MonitorAlertLevel.soundAndVoice)) {
+            return false;
+          }
+          break;
+        case 'phone_notif':
+          if (!t.isMonitored ||
+              t.alertLevel != MonitorAlertLevel.phoneNotification) {
+            return false;
+          }
+          break;
+        case 'has_files':
+          if (t.knowledgeFiles.isEmpty) return false;
+          break;
+        case 'learned':
+          if (t.aiPersonaNotes.trim().isEmpty) return false;
+          break;
+        default:
+          break;
+      }
       if (_searchQuery.trim().isNotEmpty &&
           !t.name.toLowerCase().contains(_searchQuery.trim().toLowerCase())) {
         return false;
@@ -626,9 +686,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
               onChanged: (v) => setState(() => _searchQuery = v),
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 0, 8),
             child: Row(
               children: [
                 ChoiceChip(
@@ -637,22 +696,63 @@ class _TargetsScreenState extends State<TargetsScreen> {
                   onSelected: (_) => setState(() => _filterMode = 'all'),
                 ),
                 const SizedBox(width: 8),
-                ChoiceChip(
-                  label: Text('Đang theo dõi ($monitoredCount)'),
-                  selected: _filterMode == 'monitored',
-                  onSelected: (_) => setState(() => _filterMode = 'monitored'),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Nhóm chat'),
-                  selected: _filterMode == 'group',
-                  onSelected: (_) => setState(() => _filterMode = 'group'),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Cá nhân'),
-                  selected: _filterMode == 'personal',
-                  onSelected: (_) => setState(() => _filterMode = 'personal'),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(right: 14),
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          label: Text('Đang theo dõi ($monitoredCount)'),
+                          selected: _filterMode == 'monitored',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'monitored'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Tự động trả lời ($autoReplyCount)'),
+                          selected: _filterMode == 'auto_reply',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'auto_reply'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Luôn trả lời ($alwaysReplyCount)'),
+                          selected: _filterMode == 'always_reply',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'always_reply'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Thông báo giọng nói ($voiceCount)'),
+                          selected: _filterMode == 'voice',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'voice'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Thông báo máy ($phoneNotifCount)'),
+                          selected: _filterMode == 'phone_notif',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'phone_notif'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Có tài liệu AI ($hasFilesCount)'),
+                          selected: _filterMode == 'has_files',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'has_files'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('AI đã học ($learnedCount)'),
+                          selected: _filterMode == 'learned',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'learned'),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -913,6 +1013,43 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                   c.updateTargetAlertLevel(t.id, val);
                                 }
                               },
+                            ),
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<MessageNotifyThreshold?>(
+                              initialValue: t.minNotifyImportance,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Lọc thông báo theo mức độ quan trọng tin',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                              ),
+                              items: [
+                                DropdownMenuItem<MessageNotifyThreshold?>(
+                                  value: null,
+                                  child: Text(
+                                    'Theo cài đặt chung (${c.settings.minNotifyImportance.shortLabel})',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                ...MessageNotifyThreshold.values.map(
+                                  (th) => DropdownMenuItem<MessageNotifyThreshold?>(
+                                    value: th,
+                                    child: Text(
+                                      th.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (val) =>
+                                  c.updateTargetMinNotifyImportance(t.id, val),
                             ),
                             const SizedBox(height: 8),
                             Container(
@@ -1492,10 +1629,14 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                               contentPadding:
                                                   const EdgeInsets.fromLTRB(
                                                       10, 0, 4, 0),
-                                              leading: const Icon(
-                                                Icons.description_outlined,
+                                              leading: Icon(
+                                                kf.isAutoDownloaded
+                                                    ? Icons.cloud_done_rounded
+                                                    : Icons.description_outlined,
                                                 size: 18,
-                                                color: Color(0xFF059669),
+                                                color: kf.isAutoDownloaded
+                                                    ? const Color(0xFF2563EB)
+                                                    : const Color(0xFF059669),
                                               ),
                                               title: Text(
                                                 kf.name,
@@ -1507,26 +1648,50 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                                 ),
                                               ),
                                               subtitle: Text(
-                                                '${kf.sizeLabel} • ${kf.contentText.length} ký tự',
+                                                '${kf.isAutoDownloaded ? "Tự tải" : "Bạn tải"} • ${kf.sizeLabel} • Chạm để mở',
                                                 style: const TextStyle(
                                                     fontSize: 10.5),
                                               ),
-                                              onTap: () =>
+                                              onTap: () async {
+                                                final opened = await c
+                                                    .openKnowledgeFile(kf);
+                                                if (!opened && mounted) {
                                                   _showEditKnowledgeFileDialog(
-                                                      t, kf),
-                                              trailing: IconButton(
-                                                icon: const Icon(
-                                                  Icons.delete_outline_rounded,
-                                                  size: 17,
-                                                  color: AppTheme.danger,
-                                                ),
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                                onPressed: () =>
-                                                    c.deleteKnowledgeFile(
-                                                  fileId: kf.id,
-                                                  targetId: t.id,
-                                                ),
+                                                      t, kf);
+                                                }
+                                              },
+                                              trailing: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  IconButton(
+                                                    tooltip: 'Xem / sửa nội dung chữ',
+                                                    icon: const Icon(
+                                                      Icons.edit_outlined,
+                                                      size: 16,
+                                                      color: AppTheme.textSecondary,
+                                                    ),
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    onPressed: () =>
+                                                        _showEditKnowledgeFileDialog(
+                                                            t, kf),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: 'Xóa tài liệu',
+                                                    icon: const Icon(
+                                                      Icons.delete_outline_rounded,
+                                                      size: 17,
+                                                      color: AppTheme.danger,
+                                                    ),
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    onPressed: () =>
+                                                        c.deleteKnowledgeFile(
+                                                      fileId: kf.id,
+                                                      targetId: t.id,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
                                           )),

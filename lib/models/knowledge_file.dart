@@ -4,6 +4,9 @@ class KnowledgeFile {
   final String mimeType;
   final int sizeBytes;
   final String contentText;
+  final String localPath;
+  final bool isAutoDownloaded;
+  final String sourceGroup;
   final DateTime addedAt;
 
   const KnowledgeFile({
@@ -12,6 +15,9 @@ class KnowledgeFile {
     this.mimeType = 'text/plain',
     this.sizeBytes = 0,
     required this.contentText,
+    this.localPath = '',
+    this.isAutoDownloaded = false,
+    this.sourceGroup = '',
     required this.addedAt,
   });
 
@@ -32,6 +38,9 @@ class KnowledgeFile {
     String? mimeType,
     int? sizeBytes,
     String? contentText,
+    String? localPath,
+    bool? isAutoDownloaded,
+    String? sourceGroup,
     DateTime? addedAt,
   }) {
     return KnowledgeFile(
@@ -40,6 +49,9 @@ class KnowledgeFile {
       mimeType: mimeType ?? this.mimeType,
       sizeBytes: sizeBytes ?? this.sizeBytes,
       contentText: contentText ?? this.contentText,
+      localPath: localPath ?? this.localPath,
+      isAutoDownloaded: isAutoDownloaded ?? this.isAutoDownloaded,
+      sourceGroup: sourceGroup ?? this.sourceGroup,
       addedAt: addedAt ?? this.addedAt,
     );
   }
@@ -50,16 +62,26 @@ class KnowledgeFile {
         'mimeType': mimeType,
         'sizeBytes': sizeBytes,
         'contentText': contentText,
+        'localPath': localPath,
+        'isAutoDownloaded': isAutoDownloaded,
+        'sourceGroup': sourceGroup,
         'addedAt': addedAt.toIso8601String(),
       };
 
   factory KnowledgeFile.fromJson(Map<String, dynamic> json) {
+    final id = json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}';
+    final isAuto = json['isAutoDownloaded'] is bool
+        ? json['isAutoDownloaded'] as bool
+        : id.startsWith('kb_zalo_');
     return KnowledgeFile(
-      id: json['id'] as String? ?? '${DateTime.now().microsecondsSinceEpoch}',
+      id: id,
       name: json['name'] as String? ?? 'Tài liệu',
       mimeType: json['mimeType'] as String? ?? 'text/plain',
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
       contentText: json['contentText'] as String? ?? '',
+      localPath: json['localPath'] as String? ?? '',
+      isAutoDownloaded: isAuto,
+      sourceGroup: json['sourceGroup'] as String? ?? '',
       addedAt: json['addedAt'] != null
           ? (DateTime.tryParse(json['addedAt'] as String) ?? DateTime.now())
           : DateTime.now(),

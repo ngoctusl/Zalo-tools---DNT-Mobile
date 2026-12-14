@@ -1,3 +1,4 @@
+import 'app_settings.dart';
 import 'knowledge_file.dart';
 
 enum MonitorAlertLevel {
@@ -73,6 +74,7 @@ class MonitoredTarget {
   final bool isGroup;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
+  final MessageNotifyThreshold? minNotifyImportance;
   final bool speakNotification;
   final double voiceVolume;
   final String myRoleNote;
@@ -95,6 +97,7 @@ class MonitoredTarget {
     this.isGroup = true,
     this.isMonitored = false,
     this.alertLevel = MonitorAlertLevel.phoneNotification,
+    this.minNotifyImportance,
     this.speakNotification = false,
     this.voiceVolume = 0.8,
     this.myRoleNote = '',
@@ -119,6 +122,8 @@ class MonitoredTarget {
     bool? isGroup,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
+    MessageNotifyThreshold? minNotifyImportance,
+    bool clearMinNotifyImportance = false,
     bool? speakNotification,
     double? voiceVolume,
     String? myRoleNote,
@@ -142,6 +147,9 @@ class MonitoredTarget {
       isGroup: isGroup ?? this.isGroup,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
+      minNotifyImportance: clearMinNotifyImportance
+          ? null
+          : (minNotifyImportance ?? this.minNotifyImportance),
       speakNotification: speakNotification ?? this.speakNotification,
       voiceVolume: voiceVolume ?? this.voiceVolume,
       myRoleNote: myRoleNote ?? this.myRoleNote,
@@ -168,6 +176,7 @@ class MonitoredTarget {
         'isGroup': isGroup,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
+        'minNotifyImportance': minNotifyImportance?.name,
         'speakNotification': speakNotification,
         'voiceVolume': voiceVolume,
         'myRoleNote': myRoleNote,
@@ -210,6 +219,12 @@ class MonitoredTarget {
       isGroup: json['isGroup'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,
+      minNotifyImportance: (json['minNotifyImportance'] as String? ?? '').isNotEmpty
+          ? MessageNotifyThreshold.values.firstWhere(
+              (e) => e.name == json['minNotifyImportance'],
+              orElse: () => MessageNotifyThreshold.all,
+            )
+          : null,
       speakNotification: json['speakNotification'] is bool
           ? json['speakNotification'] as bool
           : level == MonitorAlertLevel.soundAndVoice,

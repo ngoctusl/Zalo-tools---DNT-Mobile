@@ -32,6 +32,7 @@ class AiBatchAnalysisResult {
   final List<AiReplyItem> suggestedReplies;
   final String usedApiName;
   final bool isRelevantToUser;
+  final MessageImportance importance;
 
   const AiBatchAnalysisResult({
     required this.summary,
@@ -42,6 +43,7 @@ class AiBatchAnalysisResult {
     this.suggestedReplies = const [],
     this.usedApiName = '',
     this.isRelevantToUser = true,
+    this.importance = MessageImportance.medium,
   });
 }
 
@@ -54,6 +56,7 @@ class AiFileAnalysisResult {
   final String usedApiName;
   final bool isRelevantToUser;
   final bool isOfficialDocument;
+  final MessageImportance importance;
 
   const AiFileAnalysisResult({
     required this.summary,
@@ -64,6 +67,7 @@ class AiFileAnalysisResult {
     this.usedApiName = '',
     this.isRelevantToUser = true,
     this.isOfficialDocument = false,
+    this.importance = MessageImportance.medium,
   });
 }
 
@@ -190,6 +194,17 @@ class AiService {
     ];
     final formatted = DateFormat('yyyy-MM-dd HH:mm').format(now);
     return '$formatted (${weekdays[now.weekday]}, múi giờ Việt Nam UTC+7)';
+  }
+
+  MessageImportance _parseMessageImportance(dynamic raw) {
+    final s = (raw ?? 'medium').toString().trim().toLowerCase();
+    if (s == 'high' || s == 'urgent' || s == 'cao' || s == 'quan trọng') {
+      return MessageImportance.high;
+    }
+    if (s == 'low' || s == 'thấp' || s == 'thap') {
+      return MessageImportance.low;
+    }
+    return MessageImportance.medium;
   }
 
   TaskCategory _parseCategory(String? raw) {
@@ -537,8 +552,9 @@ $transcript
 Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng cấu trúc sau:
 {
   "isRelevantToUser": true,
+  "importance": "high | medium | low (high = việc gấp, lịch họp, hạn nộp, chỉ đạo trực tiếp hoặc công văn quan trọng; medium = thông báo/công việc thường hoặc trao đổi có thông tin hữu ích; low = trò chuyện xã giao, hỏi thăm, cảm ơn, tin không khẩn cấp)",
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
-  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ nhóm $targetName và nhấn mạnh nếu có việc gấp",
+  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji, KHÔNG đọc tên file đính kèm hay đuôi .pdf/.docx/.xlsx/.jpg) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ nhóm $targetName và nhấn mạnh nếu có việc gấp",
   "tasks": [
     {
       "title": "Tên đầu việc ngắn gọn",
@@ -701,6 +717,12 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     final filteredReminders =
         suppressNonPersonal ? <ReminderItem>[] : combinedReminders;
 
+    var msgImportance = _parseMessageImportance(decoded['importance']);
+    if (filteredTasks.any((t) => t.priority == TaskPriority.high) ||
+        filteredReminders.any((r) => r.isUrgent)) {
+      msgImportance = MessageImportance.high;
+    }
+
     return AiBatchAnalysisResult(
       summary: summary,
       voiceSummary: suppressNonPersonal
@@ -712,6 +734,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
       suggestedReplies: parsedReplies,
       usedApiName: callResult.apiName,
       isRelevantToUser: isRelevant,
+      importance: msgImportance,
     );
   }
 
@@ -736,8 +759,9 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "isRelevantToUser": true,
   "isOfficialDocument": true,
+  "importance": "high | medium | low (high = công văn khẩn, lịch họp, hạn nộp, chỉ đạo quan trọng; medium = tài liệu công việc/thông báo thường; low = ảnh/tệp giải trí, xã giao không quan trọng)",
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu). Đặt isOfficialDocument = true nếu đây là công văn, văn bản hành chính, quyết định, thông báo, kế hoạch, báo cáo, quy định, thời khóa biểu, danh sách hoặc bảng dữ liệu; đặt false nếu chỉ là ảnh thường/trò chuyện không phải tài liệu",
-  "voiceSummary": "Tóm tắt ngắn gọn tự nhiên bằng tiếng Việt (1-3 câu, không markdown hay emoji) để đọc thành tiếng cho người dùng nghe điểm quan trọng nhất của file này",
+  "voiceSummary": "Đọc tóm tắt trực tiếp nội dung cốt lõi của tài liệu bằng tiếng Việt tự nhiên (1-3 câu, TUYỆT ĐỐI KHÔNG đọc tên file, KHÔNG đọc mã số file hay đuôi .pdf/.docx/.xlsx/.jpg, KHÔNG markdown hay emoji), bắt đầu tự nhiên như: Nhóm $targetName vừa gửi tài liệu về...",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
   "reminders": [
@@ -789,6 +813,12 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
     final suppressNonPersonal =
         settings.strictPersonalFilter && settings.hasUserProfile && !isRelevant;
 
+    var fileImportance = _parseMessageImportance(decoded['importance']);
+    if (reminders.any((r) => r.isUrgent) ||
+        (isOfficialDoc && rawExtractedTasks.isNotEmpty)) {
+      fileImportance = MessageImportance.high;
+    }
+
     return AiFileAnalysisResult(
       summary: summary,
       voiceSummary: suppressNonPersonal
@@ -802,6 +832,7 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
       usedApiName: callResult.apiName,
       isRelevantToUser: isRelevant,
       isOfficialDocument: isOfficialDoc,
+      importance: fileImportance,
     );
   }
 
@@ -971,7 +1002,7 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
         kBuf.writeln('[Bộ não chung | File: ${f.name}]');
         kBuf.writeln(slice);
         kUsed += slice.length + f.name.length + 24;
-        usedSources.add('Bộ não chung: ${f.name}');
+        usedSources.add('Dữ liệu dùng chung: ${f.name}');
       }
     }
 

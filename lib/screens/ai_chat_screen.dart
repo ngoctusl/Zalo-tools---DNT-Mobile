@@ -257,26 +257,98 @@ class _AiChatViewState extends State<AiChatView> {
               Wrap(
                 spacing: 5,
                 runSpacing: 5,
-                children: msg.sources
-                    .map(
-                      (s) => Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primarySoft,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          s,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.primary,
-                          ),
-                        ),
+                children: msg.sources.map((s) {
+                  final isFileSource = s.startsWith('Tài liệu:') ||
+                      s.startsWith('Dữ liệu dùng chung:') ||
+                      s.startsWith('Bộ não');
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: isFileSource
+                        ? () async {
+                            final res = await c.openSourceByLabel(s);
+                            if (!mounted || res == null) return;
+                            final st = res['status'] ?? '';
+                            if (st == 'opened') return;
+                            if (st == 'fetched' || st == 'triggered') {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Đang tải "${res['title']}" để mở xem trực tiếp...',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            if (st == 'view_text') {
+                              final title = res['title'] ?? s;
+                              final body = res['text'] ?? '';
+                              await showDialog<void>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: Text(
+                                    title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 15.5),
+                                  ),
+                                  content: SizedBox(
+                                    width: double.maxFinite,
+                                    child: SingleChildScrollView(
+                                      child: SelectableText(
+                                        body.isNotEmpty
+                                            ? body
+                                            : 'Không có nội dung văn bản.',
+                                        style: const TextStyle(
+                                          fontSize: 13.5,
+                                          height: 1.48,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  actions: [
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: const Text('Đóng'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+                          }
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primarySoft,
+                        borderRadius: BorderRadius.circular(8),
                       ),
-                    )
-                    .toList(),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isFileSource) ...[
+                            const Icon(
+                              Icons.open_in_new_rounded,
+                              size: 11,
+                              color: AppTheme.primary,
+                            ),
+                            const SizedBox(width: 3),
+                          ],
+                          Flexible(
+                            child: Text(
+                              s,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
               ),
             ],
             if (!msg.isError) ...[

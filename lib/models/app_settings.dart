@@ -125,6 +125,78 @@ extension ReminderRepeatMeta on ReminderRepeat {
   }
 }
 
+enum MessageImportance {
+  low,
+  medium,
+  high,
+}
+
+extension MessageImportanceMeta on MessageImportance {
+  String get label {
+    switch (this) {
+      case MessageImportance.low:
+        return 'Thấp (Xã giao / trao đổi thường)';
+      case MessageImportance.medium:
+        return 'Trung bình (Thông báo / công việc)';
+      case MessageImportance.high:
+        return 'Quan trọng / Khẩn cấp';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case MessageImportance.low:
+        return 'Thấp';
+      case MessageImportance.medium:
+        return 'Trung bình';
+      case MessageImportance.high:
+        return 'Quan trọng';
+    }
+  }
+}
+
+enum MessageNotifyThreshold {
+  all,
+  mediumAndHigh,
+  highOnly,
+}
+
+extension MessageNotifyThresholdMeta on MessageNotifyThreshold {
+  String get label {
+    switch (this) {
+      case MessageNotifyThreshold.all:
+        return 'Tất cả tin nhắn (Thấp, Trung bình & Quan trọng)';
+      case MessageNotifyThreshold.mediumAndHigh:
+        return 'Từ Trung bình trở lên (Bỏ qua tin xã giao)';
+      case MessageNotifyThreshold.highOnly:
+        return 'Chỉ tin Quan trọng / Khẩn cấp (Việc gấp, họp, chỉ đạo)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case MessageNotifyThreshold.all:
+        return 'Mọi mức độ';
+      case MessageNotifyThreshold.mediumAndHigh:
+        return 'Từ Trung bình+';
+      case MessageNotifyThreshold.highOnly:
+        return 'Chỉ tin quan trọng';
+    }
+  }
+
+  bool allows(MessageImportance importance) {
+    switch (this) {
+      case MessageNotifyThreshold.all:
+        return true;
+      case MessageNotifyThreshold.mediumAndHigh:
+        return importance == MessageImportance.medium ||
+            importance == MessageImportance.high;
+      case MessageNotifyThreshold.highOnly:
+        return importance == MessageImportance.high;
+    }
+  }
+}
+
 enum AutoSaveZaloFileMode {
   off,
   relevantOnly,
@@ -290,8 +362,10 @@ class AppSettings {
   final bool phoneNotifListenerEnabled;
   final bool lockScreenAutoReplyEnabled;
   final bool pauseZaloWebForPhoneNotif;
+  final bool autoPauseZaloWeb;
   final List<KnowledgeFile> globalKnowledgeFiles;
   final AutoSaveZaloFileMode autoSaveZaloFileMode;
+  final MessageNotifyThreshold minNotifyImportance;
 
   const AppSettings({
     this.apiProfiles = const [],
@@ -324,8 +398,10 @@ class AppSettings {
     this.phoneNotifListenerEnabled = true,
     this.lockScreenAutoReplyEnabled = true,
     this.pauseZaloWebForPhoneNotif = true,
+    this.autoPauseZaloWeb = true,
     this.globalKnowledgeFiles = const [],
     this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
+    this.minNotifyImportance = MessageNotifyThreshold.all,
   });
 
   AiApiProfile? get activeProfile {
@@ -402,8 +478,10 @@ class AppSettings {
     bool? phoneNotifListenerEnabled,
     bool? lockScreenAutoReplyEnabled,
     bool? pauseZaloWebForPhoneNotif,
+    bool? autoPauseZaloWeb,
     List<KnowledgeFile>? globalKnowledgeFiles,
     AutoSaveZaloFileMode? autoSaveZaloFileMode,
+    MessageNotifyThreshold? minNotifyImportance,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
@@ -443,8 +521,10 @@ class AppSettings {
           lockScreenAutoReplyEnabled ?? this.lockScreenAutoReplyEnabled,
       pauseZaloWebForPhoneNotif:
           pauseZaloWebForPhoneNotif ?? this.pauseZaloWebForPhoneNotif,
+      autoPauseZaloWeb: autoPauseZaloWeb ?? this.autoPauseZaloWeb,
       globalKnowledgeFiles: globalKnowledgeFiles ?? this.globalKnowledgeFiles,
       autoSaveZaloFileMode: autoSaveZaloFileMode ?? this.autoSaveZaloFileMode,
+      minNotifyImportance: minNotifyImportance ?? this.minNotifyImportance,
     );
   }
 
@@ -475,9 +555,11 @@ class AppSettings {
         'phoneNotifListenerEnabled': phoneNotifListenerEnabled,
         'lockScreenAutoReplyEnabled': lockScreenAutoReplyEnabled,
         'pauseZaloWebForPhoneNotif': pauseZaloWebForPhoneNotif,
+        'autoPauseZaloWeb': autoPauseZaloWeb,
         'globalKnowledgeFiles':
             globalKnowledgeFiles.map((e) => e.toJson()).toList(),
         'autoSaveZaloFileMode': autoSaveZaloFileMode.name,
+        'minNotifyImportance': minNotifyImportance.name,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -558,9 +640,14 @@ class AppSettings {
           json['lockScreenAutoReplyEnabled'] as bool? ?? true,
       pauseZaloWebForPhoneNotif:
           json['pauseZaloWebForPhoneNotif'] as bool? ?? true,
+      autoPauseZaloWeb: json['autoPauseZaloWeb'] as bool? ?? true,
       autoSaveZaloFileMode: AutoSaveZaloFileMode.values.firstWhere(
         (e) => e.name == (json['autoSaveZaloFileMode'] as String? ?? ''),
         orElse: () => AutoSaveZaloFileMode.relevantAndOfficialDocs,
+      ),
+      minNotifyImportance: MessageNotifyThreshold.values.firstWhere(
+        (e) => e.name == (json['minNotifyImportance'] as String? ?? ''),
+        orElse: () => MessageNotifyThreshold.all,
       ),
       globalKnowledgeFiles: (json['globalKnowledgeFiles'] is List)
           ? (json['globalKnowledgeFiles'] as List)

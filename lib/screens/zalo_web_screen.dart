@@ -150,9 +150,17 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
             onPressed: () => c.triggerScanNow(),
           ),
           IconButton(
-            tooltip: 'Tải lại Zalo Web',
+            tooltip: c.settings.pauseZaloWebForPhoneNotif
+                ? 'Mở lại Zalo Web'
+                : 'Tải lại Zalo Web',
             icon: const Icon(Icons.refresh_rounded, size: 21),
-            onPressed: () => _webController?.reload(),
+            onPressed: () {
+              if (c.settings.pauseZaloWebForPhoneNotif) {
+                c.setPauseZaloWebForPhoneNotif(false);
+              } else {
+                _webController?.reload();
+              }
+            },
           ),
         ],
         bottom: PreferredSize(
@@ -299,6 +307,24 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                               onChanged: (v) =>
                                   c.setLockScreenAutoReplyEnabled(v),
                             ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: const Text(
+                                'Tự động ngắt Zalo Web',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                c.settings.autoPauseZaloWeb
+                                    ? 'Tự ngắt khi rời tab Zalo Web hoặc ẩn app để giữ 100% thông báo ĐT'
+                                    : 'Đang tắt — Zalo Web sẽ giữ kết nối khi chuyển tab hoặc ẩn app',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              value: c.settings.autoPauseZaloWeb,
+                              onChanged: (v) => c.setAutoPauseZaloWeb(v),
+                            ),
                             const SizedBox(height: 12),
                             SizedBox(
                               width: double.infinity,
@@ -366,6 +392,51 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
               },
             ),
           ),
+          if (!c.settings.pauseZaloWebForPhoneNotif)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: const BoxDecoration(
+                color: Color(0xFFF8FAFC),
+                border: Border(top: BorderSide(color: AppTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    c.settings.autoPauseZaloWeb
+                        ? Icons.power_settings_new_rounded
+                        : Icons.link_rounded,
+                    size: 15,
+                    color: c.settings.autoPauseZaloWeb
+                        ? AppTheme.primary
+                        : AppTheme.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      c.settings.autoPauseZaloWeb
+                          ? 'Tự động ngắt Zalo Web khi rời tab / ẩn app'
+                          : 'Giữ Zalo Web chạy nền (không tự ngắt)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 28,
+                    child: Switch.adaptive(
+                      value: c.settings.autoPauseZaloWeb,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onChanged: (v) => c.setAutoPauseZaloWeb(v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

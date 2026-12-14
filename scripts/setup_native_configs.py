@@ -366,7 +366,7 @@ class MainActivity : FlutterActivity() {{
                             result.success("")
                             return@setMethodCallHandler
                         }}
-                        val dir = File(cacheDir, "zalo_files")
+                        val dir = File(filesDir, "zalo_files")
                         if (!dir.exists()) dir.mkdirs()
                         val outFile = File(dir, rawName)
                         outFile.writeBytes(bytes)
@@ -385,7 +385,7 @@ class MainActivity : FlutterActivity() {{
                         }}
                         val ext = file.extension.lowercase()
                         val guessedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                        val mime = if (mimeHint.isNotBlank()) mimeHint else (guessedMime ?: "*/*")
+                        val mime = if (mimeHint.isNotBlank() && mimeHint != "application/octet-stream") mimeHint else (guessedMime ?: "*/*")
                         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
                         val intent = Intent(Intent.ACTION_VIEW).apply {{
                             setDataAndType(uri, mime)

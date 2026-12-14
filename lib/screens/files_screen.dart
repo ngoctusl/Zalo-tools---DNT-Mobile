@@ -97,11 +97,19 @@ class _FilesScreenState extends State<FilesScreen> {
       sender: sender,
     );
     if (!mounted) return;
-    if (status == 'triggered') {
+    if (status == 'triggered' || status == 'fetched') {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             'Đang tải "${att.name}" từ Zalo Web để tóm tắt AI và mở xem...',
+          ),
+        ),
+      );
+    } else if (status == 'opened_chat') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đang mở nhóm "$targetName" trên Zalo Web để tải và mở "${att.name}".',
           ),
         ),
       );
@@ -114,6 +122,85 @@ class _FilesScreenState extends State<FilesScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _handleOpenFileAnalysis(FileAnalysis f) async {
+    final status = await widget.controller.openFileAnalysis(f);
+    if (!mounted) return;
+    if (status == 'opened') return;
+    if (status == 'fetched' || status == 'triggered') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đang tải lại "${f.fileName}" để mở xem trực tiếp...'),
+        ),
+      );
+      return;
+    }
+    if (status == 'opened_chat') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đang mở nhóm "${f.sourceTarget}" trên Zalo Web...'),
+        ),
+      );
+      return;
+    }
+    final bodyText = f.extractedText.trim().isNotEmpty
+        ? f.extractedText.trim()
+        : [
+            if (f.summary.trim().isNotEmpty) 'Tóm tắt:\n${f.summary.trim()}',
+            if (f.keyPoints.isNotEmpty)
+              'Ý chính:\n${f.keyPoints.map((e) => '• $e').join('\n')}',
+            if (f.extractedTasks.isNotEmpty)
+              'Đầu việc:\n${f.extractedTasks.map((e) => '✓ $e').join('\n')}',
+          ].join('\n\n');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(_fileBadgeIcon(f.fileName),
+                color: _fileBadgeColor(f.fileName), size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                f.fileName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 15.5),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              bodyText.isNotEmpty
+                  ? bodyText
+                  : 'Tệp gốc không còn trong bộ nhớ máy và chưa có nội dung trích xuất.',
+              style: const TextStyle(fontSize: 13.5, height: 1.48),
+            ),
+          ),
+        ),
+        actions: [
+          if (bodyText.isNotEmpty)
+            TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: bodyText));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Đã sao chép nội dung tài liệu.')),
+                );
+              },
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: const Text('Sao chép'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _confirmClearMessages() async {
@@ -433,15 +520,12 @@ class _FilesScreenState extends State<FilesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: f.localPath.isNotEmpty
-                                  ? () => c.openLocalFile(f.localPath,
-                                      mimeType: f.mimeType)
-                                  : null,
-                              child: Container(
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _handleOpenFileAnalysis(f),
+                          child: Row(
+                            children: [
+                              Container(
                                 width: 40,
                                 height: 40,
                                 decoration: BoxDecoration(
@@ -451,36 +535,34 @@ class _FilesScreenState extends State<FilesScreen> {
                                 child: Icon(_fileBadgeIcon(f.fileName),
                                     color: badgeColor, size: 21),
                               ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    f.fileName,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13.5,
-                                      color: AppTheme.textPrimary,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      f.fileName,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                        color: AppTheme.textPrimary,
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    '${f.sender.isNotEmpty ? "${f.sender} • " : ""}${DateFormat('dd/MM HH:mm').format(f.analyzedAt)}',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: AppTheme.textSecondary,
+                                    Text(
+                                      '${f.sender.isNotEmpty ? "${f.sender} • " : ""}${DateFormat('dd/MM HH:mm').format(f.analyzedAt)}',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppTheme.textSecondary,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            if (f.localPath.isNotEmpty)
+                              const SizedBox(width: 6),
                               FilledButton.tonalIcon(
-                                onPressed: () => c.openLocalFile(f.localPath,
-                                    mimeType: f.mimeType),
+                                onPressed: () => _handleOpenFileAnalysis(f),
                                 style: FilledButton.styleFrom(
                                   backgroundColor: AppTheme.primarySoft,
                                   foregroundColor: AppTheme.primary,
@@ -495,7 +577,8 @@ class _FilesScreenState extends State<FilesScreen> {
                                 label: const Text('Mở',
                                     style: TextStyle(fontSize: 12)),
                               ),
-                          ],
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Text(
@@ -604,7 +687,7 @@ class _FilesScreenState extends State<FilesScreen> {
                               ),
                               icon: const Icon(Icons.public_rounded, size: 14),
                               label: const Text(
-                                'Bộ não chung',
+                                'Dữ liệu dùng chung',
                                 style: TextStyle(fontSize: 11.5),
                               ),
                             ),
