@@ -138,6 +138,10 @@ class AppController extends ChangeNotifier {
   final Map<String, DateTime> _recentlySentReplies = {};
   final Map<String, Timer> _deferredReplyTimers = {};
   final Map<String, List<ZaloMessage>> _deferredReplyMessages = {};
+  final Map<String, Timer> _webDebounceTimers = {};
+  final Map<String, List<ZaloMessage>> _webDebounceBuffers = {};
+  final Map<String, List<ZaloMessage>> _webDebounceAllScreen = {};
+  final Map<String, bool> _webDebounceBgFlag = {};
   final Set<String> _analyzingTargetKeys = {};
   final Set<String> _pendingAutoOpenKeys = {};
   String _pendingWebReplyTarget = '';
@@ -1164,28 +1168,49 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
 
-    if (settings.autoOpenUnreadMonitored &&
-        !isAnalyzing &&
-        _webController != null) {
+    if (_webController != null) {
       final now = DateTime.now();
+      final apiBatch = <Map<String, dynamic>>[];
+      MonitoredTarget? fallbackOpenTarget;
       for (final t in targets) {
         final key = t.name.toLowerCase();
-        final needsOpen = t.unreadCount > 0 || _pendingAutoOpenKeys.contains(key);
-        if (!t.isMonitored || !needsOpen) continue;
-        if (key == activeChatTitle.toLowerCase()) {
-          _pendingAutoOpenKeys.remove(key);
-          continue;
-        }
+        final needsRead = t.unreadCount > 0 || _pendingAutoOpenKeys.contains(key);
+        if (!t.isMonitored || !needsRead) continue;
         final prev = _lastAutoOpenAt[t.id];
-        if (prev != null && now.difference(prev).inSeconds < 15) continue;
+        if (prev != null && now.difference(prev).inSeconds < 8) continue;
         _lastAutoOpenAt[t.id] = now;
         _pendingAutoOpenKeys.remove(key);
-        statusLog = 'Phát hiện tin mới ở "${t.name}", đang mở để đọc...';
+        if (t.zaloId.trim().isNotEmpty) {
+          // Đọc ngầm thuần qua RAM API — KHÔNG mở cuộc hội thoại, KHÔNG đánh dấu Đã xem, KHÔNG làm mất bóng chat Zalo ĐT!
+          apiBatch.add({
+            'zaloId': t.zaloId.trim(),
+            'name': t.name,
+            'isGroup': t.isGroup,
+          });
+        } else if (settings.autoOpenUnreadMonitored &&
+            !isAnalyzing &&
+            key != activeChatTitle.toLowerCase() &&
+            fallbackOpenTarget == null) {
+          fallbackOpenTarget = t;
+        }
+      }
+      if (apiBatch.isNotEmpty) {
+        statusLog =
+            'Đọc ngầm qua API ${apiBatch.length} hội thoại có tin mới (không mở chat)...';
         notifyListeners();
         unawaited(_webController!.evaluateJavascript(
-          source: ZaloJsBridge.buildOpenConversationCall(t.name, zaloId: t.zaloId),
+          source: ZaloJsBridge.buildScanMonitoredBackgroundCall(apiBatch),
         ));
-        break;
+      } else if (fallbackOpenTarget != null) {
+        statusLog =
+            'Phát hiện tin mới ở "${fallbackOpenTarget.name}", đang đọc...';
+        notifyListeners();
+        unawaited(_webController!.evaluateJavascript(
+          source: ZaloJsBridge.buildOpenConversationCall(
+            fallbackOpenTarget.name,
+            zaloId: fallbackOpenTarget.zaloId,
+          ),
+        ));
       }
     }
   }
@@ -1932,6 +1957,82 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    // Gom tin nhắn đến liên tiếp trong 4 giây trước khi gọi AI (tránh trả lời vội tin 1 khi người gửi đang gõ tin 2)
+    if (unansweredNewIncoming.isNotEmpty &&
+        target.autoReplyEnabled &&
+        !settings.globalAutoReplyPaused) {
+      final buf = _webDebounceBuffers.putIfAbsent(targetKeyLow, () => <ZaloMessage>[]);
+      final bufIds = buf.map((m) => m.id).toSet();
+      for (final um in unansweredNewIncoming) {
+        if (!bufIds.contains(um.id)) buf.add(um);
+      }
+      _webDebounceAllScreen[targetKeyLow] = List<ZaloMessage>.from(allScreenMessages);
+      _webDebounceBgFlag[targetKeyLow] = isBackgroundRamScan;
+      _webDebounceTimers[targetKeyLow]?.cancel();
+      statusLog =
+          'Đang gom ${buf.length} tin nhắn mới từ "$targetName" (đợi 4s để trả lời trọn ý)...';
+      notifyListeners();
+      _webDebounceTimers[targetKeyLow] = Timer(const Duration(seconds: 4), () {
+        unawaited(_flushWebDebouncedChat(targetName));
+      });
+      return;
+    }
+
+    await _runWebAiAnalysis(
+      targetName: targetName,
+      batchForAi: batchForAi,
+      unansweredNewIncoming: unansweredNewIncoming,
+      allScreenMessages: allScreenMessages,
+      isBackgroundRamScan: isBackgroundRamScan,
+    );
+  }
+
+  Future<void> _flushWebDebouncedChat(String targetName) async {
+    final targetKeyLow = targetName.toLowerCase();
+    _webDebounceTimers.remove(targetKeyLow);
+    final buffered = _webDebounceBuffers.remove(targetKeyLow) ?? <ZaloMessage>[];
+    final allScreen = _webDebounceAllScreen.remove(targetKeyLow) ?? <ZaloMessage>[];
+    final isBg = _webDebounceBgFlag.remove(targetKeyLow) ?? true;
+    if (buffered.isEmpty) return;
+
+    // Nếu AI đang phân tích cuộc trò chuyện này, đẩy vào hàng đợi deferred để xử lý ngay sau đó
+    if (_analyzingTargetKeys.contains(targetKeyLow)) {
+      final q = _deferredReplyMessages.putIfAbsent(targetKeyLow, () => <ZaloMessage>[]);
+      final qIds = q.map((m) => m.id).toSet();
+      for (final m in buffered) {
+        if (!qIds.contains(m.id)) q.add(m);
+      }
+      _deferredReplyTimers[targetKeyLow]?.cancel();
+      _deferredReplyTimers[targetKeyLow] = Timer(const Duration(seconds: 4), () {
+        unawaited(_flushWebDebouncedChat(targetName));
+      });
+      return;
+    }
+
+    await _runWebAiAnalysis(
+      targetName: targetName,
+      batchForAi: buffered,
+      unansweredNewIncoming: buffered,
+      allScreenMessages: allScreen,
+      isBackgroundRamScan: isBg,
+    );
+  }
+
+  Future<void> _runWebAiAnalysis({
+    required String targetName,
+    required List<ZaloMessage> batchForAi,
+    required List<ZaloMessage> unansweredNewIncoming,
+    required List<ZaloMessage> allScreenMessages,
+    required bool isBackgroundRamScan,
+  }) async {
+    final targetKeyLow = targetName.toLowerCase();
+    final targetIndex = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetKeyLow,
+    );
+    if (targetIndex == -1) return;
+    final target = targets[targetIndex];
+    _analyzingTargetKeys.add(targetKeyLow);
+
     final lastScreenIsSelf =
         allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
     final hasIncomingFromOthers =
@@ -2140,7 +2241,8 @@ class AppController extends ChangeNotifier {
       statusLog = 'Lỗi phân tích AI: $e';
       unawaited(logError('Lỗi phân tích AI', '$e', targetName: targetName));
     } finally {
-      isAnalyzing = false;
+      _analyzingTargetKeys.remove(targetKeyLow);
+      isAnalyzing = _analyzingTargetKeys.isNotEmpty;
       notifyListeners();
     }
   }

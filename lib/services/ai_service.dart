@@ -606,8 +606,8 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
   ]
   /* QUY TẮC BẮT BUỘC cho suggestedReplies:
      1) CHỈ trả lời những tin trong danh sách CHƯA ĐƯỢC TÔI TRẢ LỜI. Nếu tin đã được Tôi trả lời trước đó, hoặc tin cuối là của Tôi, hoặc chỉ là lời kết/xác nhận xã giao không cần đáp lại (như "Ừ con...", "Ok", "Cảm ơn", "👍") thì trả về mảng rỗng [].
-     2) Nếu có nhiều tin chưa trả lời nhưng CÙNG chủ đề / hỏi nội dung giống nhau: BẮT BUỘC gộp gọn thành ĐÚNG 1 phần tử duy nhất (quoteMessageId: "").
-     3) Nếu có từ 2 tin chưa trả lời hỏi về các chủ đề / nội dung KHÁC NHAU: tách thành từng phần tử riêng (tối đa 3 phần tử), mỗi phần tử điền đúng quoteMessageId và quoteMessageText của tin tương ứng để dùng chức năng Trả lời (Quote) của Zalo.
+     2) Khi người gửi nhắn nhiều tin liên tiếp (ví dụ tin 1 chỉ là xã giao như "Oke", "Ừ" còn tin 2 là câu hỏi như "Máy giờ rồi" / "Mấy giờ rồi"): BẮT BUỘC đọc hiểu toàn bộ các tin chưa trả lời, tự suy hiểu lỗi chính tả/gõ thiếu dấu tiếng Việt, bỏ qua tin xã giao thừa và trả lời TRỰC TIẾP, CHÍNH XÁC vào câu hỏi chính (dùng đúng Thời gian hiện tại nếu hỏi ngày/giờ; TUYỆT ĐỐI KHÔNG trả lời chung chung kiểu "Ok anh" khi họ đang đặt câu hỏi!).
+     3) Nếu có từ 2 câu hỏi / chủ đề thực sự KHÁC NHAU cần trả lời riêng: tách thành từng phần tử riêng (tối đa 3 phần tử), mỗi phần tử điền đúng quoteMessageId và quoteMessageText của tin tương ứng để dùng chức năng Trả lời (Quote) của Zalo; nếu chỉ có 1 ý/câu hỏi chính thì gộp gọn thành ĐÚNG 1 phần tử (quoteMessageId: "").
      4) Chế độ trả lời: ${autoReplyMode == AutoReplyMode.always ? 'Luôn trả lời các tin chưa trả lời (trừ khi tin cuối là của Tôi hoặc chỉ là lời kết đã khép hội thoại).' : 'Chỉ trả lời khi thực sự có câu hỏi, yêu cầu xác nhận hoặc nhắc trực tiếp đến Tôi.'}
      5) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction */'''},
   "suggestedReply": null
