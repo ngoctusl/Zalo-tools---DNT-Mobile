@@ -300,6 +300,13 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import android.webkit.MimeTypeMap
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
@@ -338,6 +345,8 @@ class MainActivity : FlutterActivity() {{
     private val fileChannelName = "zalo_tools_dnt/file_picker"
     private val permChannelName = "zalo_tools_dnt/permissions"
     private val zaloNotifChannelName = "zalo_tools_dnt/zalo_notif"
+    private val vaultChannelName = "zalo_tools_dnt/vault"
+    private val vaultKeyAlias = "zalo_dnt_vault_aes256_v1"
     private val reqPickFile = 5101
     private val reqSaveBackup = 5103
     private var pendingPickResult: MethodChannel.Result? = null
@@ -415,6 +424,101 @@ class MainActivity : FlutterActivity() {{
                     startActivityForResult(intent, reqSaveBackup)
                 }} else {{
                     result.notImplemented()
+                }}
+            }}
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, vaultChannelName)
+            .setMethodCallHandler {{ call, result ->
+                when (call.method) {{
+                    "getVaultDir" -> {{
+                        try {{
+                            val dir = File(filesDir, "zalo_vault")
+                            if (!dir.exists()) dir.mkdirs()
+                            result.success(dir.absolutePath)
+                        }} catch (e: Exception) {{
+                            result.success("")
+                        }}
+                    }}
+                    "getFilesCacheStats" -> {{
+                        try {{
+                            val dir = File(filesDir, "zalo_files")
+                            var count = 0
+                            var totalBytes = 0L
+                            if (dir.exists() && dir.isDirectory) {{
+                                dir.listFiles()?.forEach {{ f ->
+                                    if (f.isFile) {{
+                                        count++
+                                        totalBytes += f.length()
+                                    }}
+                                }}
+                            }}
+                            result.success(mapOf("fileCount" to count, "totalBytes" to totalBytes))
+                        }} catch (e: Exception) {{
+                            result.success(mapOf("fileCount" to 0, "totalBytes" to 0L))
+                        }}
+                    }}
+                    "cleanOldCachedFiles" -> {{
+                        try {{
+                            val days = (call.argument<Int>("days") ?: 30).coerceAtLeast(1)
+                            val cutoff = System.currentTimeMillis() - days.toLong() * 86400000L
+                            val dir = File(filesDir, "zalo_files")
+                            var deleted = 0
+                            var freed = 0L
+                            if (dir.exists() && dir.isDirectory) {{
+                                dir.listFiles()?.forEach {{ f ->
+                                    if (f.isFile && f.lastModified() < cutoff) {{
+                                        val sz = f.length()
+                                        if (f.delete()) {{
+                                            deleted++
+                                            freed += sz
+                                        }}
+                                    }}
+                                }}
+                            }}
+                            result.success(mapOf("deletedCount" to deleted, "freedBytes" to freed))
+                        }} catch (e: Exception) {{
+                            result.success(mapOf("deletedCount" to 0, "freedBytes" to 0L))
+                        }}
+                    }}
+                    "encrypt" -> {{
+                        try {{
+                            val data = call.argument<ByteArray>("data")
+                            if (data == null) {{
+                                result.success(null)
+                                return@setMethodCallHandler
+                            }}
+                            val key = getOrCreateVaultSecretKey()
+                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                            cipher.init(Cipher.ENCRYPT_MODE, key)
+                            val iv = cipher.iv
+                            val cipherText = cipher.doFinal(data)
+                            val out = ByteArray(iv.size + cipherText.size)
+                            System.arraycopy(iv, 0, out, 0, iv.size)
+                            System.arraycopy(cipherText, 0, out, iv.size, cipherText.size)
+                            result.success(out)
+                        }} catch (e: Exception) {{
+                            result.success(null)
+                        }}
+                    }}
+                    "decrypt" -> {{
+                        try {{
+                            val data = call.argument<ByteArray>("data")
+                            if (data == null || data.size <= 12) {{
+                                result.success(null)
+                                return@setMethodCallHandler
+                            }}
+                            val key = getOrCreateVaultSecretKey()
+                            val iv = data.copyOfRange(0, 12)
+                            val cipherText = data.copyOfRange(12, data.size)
+                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                            val plain = cipher.doFinal(cipherText)
+                            result.success(plain)
+                        }} catch (e: Exception) {{
+                            result.success(null)
+                        }}
+                    }}
+                    else -> result.notImplemented()
                 }}
             }}
 
@@ -689,6 +793,24 @@ class MainActivity : FlutterActivity() {{
             return
         }}
         super.onActivityResult(requestCode, resultCode, data)
+    }}
+
+    private fun getOrCreateVaultSecretKey(): SecretKey {{
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        val existing = ks.getEntry(vaultKeyAlias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            vaultKeyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
     }}
 
     private fun resolveDisplayName(uri: Uri): String? {{

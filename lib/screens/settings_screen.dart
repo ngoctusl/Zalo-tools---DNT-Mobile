@@ -1440,6 +1440,91 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 10),
 
+          // 2B+. KHO TIN NHẮN MÃ HÓA KHÔNG GIỚI HẠN (AES-256)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(
+                Icons.enhanced_encryption_rounded,
+                color: Color(0xFF059669),
+              ),
+              title: const Text(
+                'Kho tin nhắn mã hóa (AES-256)',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                '${widget.controller.vaultStats.totalMessages} tin đã lưu • ${widget.controller.vaultStats.vaultSizeLabel} (${widget.controller.vaultStats.targetFileCount} hội thoại)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Mọi tin nhắn được nén Gzip & mã hóa phần cứng Android Keystore (AES-256-GCM) theo từng hội thoại, không bị cắt ở mốc 1.000 tin để AI tra cứu sâu cả năm học.\n'
+                      '• Kho tin nhắn mã hóa: ${widget.controller.vaultStats.totalMessages} tin / ${widget.controller.vaultStats.vaultSizeLabel}\n'
+                      '• Kho tệp gốc đã tải: ${widget.controller.vaultStats.cachedAttachmentCount} tệp / ${widget.controller.vaultStats.attachmentSizeLabel}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await widget.controller.refreshVaultStats();
+                              if (mounted) setState(() {});
+                            },
+                            icon: const Icon(Icons.refresh_rounded, size: 17),
+                            label: const Text('Cập nhật số liệu',
+                                style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: () async {
+                              final msg = await widget.controller
+                                  .cleanOldCachedFiles(olderThanDays: 30);
+                              if (!mounted) return;
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(msg)),
+                              );
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFFEF3C7),
+                              foregroundColor: const Color(0xFF92400E),
+                            ),
+                            icon: const Icon(Icons.cleaning_services_rounded,
+                                size: 17),
+                            label: const Text('Dọn file > 30 ngày',
+                                style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
           // 2C. SAO LƯU & KHÔI PHỤC DỮ LIỆU
           Card(
             clipBehavior: Clip.antiAlias,

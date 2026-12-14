@@ -208,6 +208,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
     if (t.aiPersonaNotes.trim().isNotEmpty) {
       parts.add('AI đã học');
     }
+    if (t.isSharedSource) {
+      parts.add('Nguồn chung');
+    }
+    if (t.canUseSharedSources) {
+      parts.add('Dùng nguồn chung');
+    }
     if (t.knowledgeFiles.isNotEmpty) {
       parts.add('${t.knowledgeFiles.length} file');
     }
@@ -653,6 +659,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
         c.targets.where((t) => t.knowledgeFiles.isNotEmpty).length;
     final learnedCount =
         c.targets.where((t) => t.aiPersonaNotes.trim().isNotEmpty).length;
+    final sharedSourceCount =
+        c.targets.where((t) => t.isSharedSource).length;
+    final usesSharedCount =
+        c.targets.where((t) => t.canUseSharedSources).length;
+    final allSharedSources =
+        c.targets.where((t) => t.isSharedSource).toList();
 
     final filtered = c.targets.where((t) {
       switch (_filterMode) {
@@ -694,6 +706,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
         case 'learned':
           if (t.aiPersonaNotes.trim().isEmpty) return false;
           break;
+        case 'shared_source':
+          if (!t.isSharedSource) return false;
+          break;
+        case 'uses_shared':
+          if (!t.canUseSharedSources) return false;
+          break;
         default:
           break;
       }
@@ -723,6 +741,34 @@ class _TargetsScreenState extends State<TargetsScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: c.settings.globalAutoReplyPaused
+                ? 'Tự trả lời đang TẠM DỪNG — Bấm để bật lại'
+                : 'Tạm dừng nhanh toàn bộ Tự trả lời',
+            icon: Icon(
+              c.settings.globalAutoReplyPaused
+                  ? Icons.pause_circle_filled_rounded
+                  : Icons.smart_toy_outlined,
+              color: c.settings.globalAutoReplyPaused
+                  ? const Color(0xFFD97706)
+                  : null,
+            ),
+            onPressed: () async {
+              await c.toggleGlobalAutoReplyPaused();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      c.settings.globalAutoReplyPaused
+                          ? 'Đã TẠM DỪNG toàn bộ Tự trả lời.'
+                          : 'Đã BẬT LẠI Tự trả lời.',
+                    ),
+                    duration: const Duration(seconds: 2),
+                  ),
+                );
+              }
+            },
+          ),
           IconButton(
             tooltip: 'Đồng bộ nhanh danh sách & ảnh đại diện từ Zalo',
             icon: c.isSyncingTargets
@@ -865,6 +911,20 @@ class _TargetsScreenState extends State<TargetsScreen> {
                           selected: _filterMode == 'learned',
                           onSelected: (_) =>
                               setState(() => _filterMode = 'learned'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Nguồn tin chung ($sharedSourceCount)'),
+                          selected: _filterMode == 'shared_source',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'shared_source'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Dùng nguồn chung ($usesSharedCount)'),
+                          selected: _filterMode == 'uses_shared',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'uses_shared'),
                         ),
                       ],
                     ),
@@ -1099,6 +1159,142 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         : null,
                                   ),
                                 ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF5F3FF),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppTheme.primary.withValues(alpha: 0.22),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: SwitchListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        title: const Text(
+                                          'Làm nguồn chung',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        value: t.isSharedSource,
+                                        onChanged: (v) =>
+                                            c.updateTargetSharedSource(t.id, v),
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 1,
+                                      height: 22,
+                                      margin: const EdgeInsets.symmetric(
+                                          horizontal: 6),
+                                      color: AppTheme.border,
+                                    ),
+                                    Expanded(
+                                      child: SwitchListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        title: const Text(
+                                          'Dùng nguồn chung',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        value: t.canUseSharedSources,
+                                        onChanged: (v) => c
+                                            .updateTargetCanUseSharedSources(
+                                                t.id, v),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (t.canUseSharedSources) ...[
+                                  SwitchListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text(
+                                      'Cho phép gửi kèm file công văn, văn bản',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    subtitle: const Text(
+                                      'Tự đính kèm file gốc từ nguồn chung khi cần thiết',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    value: t.allowShareAttachments,
+                                    onChanged: (v) => c
+                                        .updateTargetAllowShareAttachments(
+                                            t.id, v),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Builder(
+                                    builder: (_) {
+                                      final available = allSharedSources
+                                          .where((s) => s.id != t.id)
+                                          .toList();
+                                      if (available.isEmpty) {
+                                        return const Text(
+                                          'Chưa có nhóm nào bật "Làm nguồn chung". Hãy bật ở nhóm Trường / Chuyên môn trước.',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: AppTheme.textSecondary,
+                                          ),
+                                        );
+                                      }
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            t.allowedSharedSourceIds.isEmpty
+                                                ? 'Đang dùng tất cả nguồn chung (${available.length}). Chạm để chọn riêng:'
+                                                : 'Chỉ chia sẻ từ ${t.allowedSharedSourceIds.length} nguồn đã chọn:',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: AppTheme.textSecondary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            children: available.map((src) {
+                                              final selected = t
+                                                  .allowedSharedSourceIds
+                                                  .contains(src.id);
+                                              return FilterChip(
+                                                label: Text(
+                                                  src.name,
+                                                  style: const TextStyle(
+                                                      fontSize: 11.5),
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                selected: selected,
+                                                onSelected: (_) => c
+                                                    .toggleAllowedSharedSourceForTarget(
+                                                        t.id, src.id),
+                                              );
+                                            }).toList(),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ],
                               ],
                             ),
                           ),

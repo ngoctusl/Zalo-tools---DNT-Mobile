@@ -15,11 +15,13 @@ class AiReplyItem {
   final String replyText;
   final String quoteMessageId;
   final String quoteMessageText;
+  final List<String> attachFileIds;
 
   const AiReplyItem({
     required this.replyText,
     this.quoteMessageId = '',
     this.quoteMessageText = '',
+    this.attachFileIds = const [],
   });
 }
 
@@ -480,6 +482,7 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     List<FileAnalysis> contextFiles = const [],
     bool isGroup = true,
     int memberCount = 0,
+    String sharedSourceContext = '',
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -537,6 +540,15 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
         contextBuf.writeln('- File "${f.fileName}": ${f.summary}');
       }
     }
+    if (sharedSourceContext.trim().isNotEmpty) {
+      contextBuf.writeln(
+          '\n=== NGUỒN THÔNG TIN CHUNG ĐƯỢC PHÉP CHIA SẺ ===\n'
+          '(Người dùng đã cho phép trích xuất thông tin từ các nhóm nguồn dưới đây để trả lời cho "$targetName". Quy tắc tra cứu bắt buộc:\n'
+          '1. Phân biệt rõ đối tượng câu hỏi: nếu hỏi việc chung của trường/cơ quan thì tổng hợp lịch/thông báo chung đúng mốc thời gian; nếu hỏi việc liên quan đến chính người hỏi thì ưu tiên lọc mục có tên hoặc vai trò của người hỏi; nếu hỏi lịch/việc của Tôi thì đối chiếu hồ sơ cá nhân của Tôi.\n'
+          '2. Chỉ dùng thông tin có thật trong nguồn, KHÔNG suy diễn thêm và KHÔNG tiết lộ chuyện riêng tư không liên quan.\n'
+          '3. Nếu có mục "DANH SÁCH FILE / CÔNG VĂN CÓ SẴN ĐỂ GỬI KÈM" [DOC_x] và câu hỏi thực sự cần văn bản gốc, công văn, lịch công tác chi tiết hoặc biểu mẫu đính kèm, hãy điền mã [DOC_x] (tối đa 2 mã) vào trường attachFileIds của phần tử suggestedReplies tương ứng và nhắc nhẹ trong câu trả lời rằng mình gửi kèm văn bản):');
+      contextBuf.writeln(sharedSourceContext.trim());
+    }
     final contextSection = contextBuf.toString();
     final unansweredForReply = unansweredMessages.isNotEmpty
         ? unansweredMessages.where((m) => !m.isSelf).toList()
@@ -588,7 +600,8 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     {
       "quoteMessageId": "ID chính xác từ [ID: ...] của tin cần trích dẫn trả lời, hoặc để rỗng \"\" nếu chỉ cần trả lời gộp gọn 1 tin",
       "quoteMessageText": "Đoạn ngắn nguyên văn của tin cần trích dẫn (hoặc để rỗng \"\" nếu trả lời gộp 1 tin)",
-      "replyText": "Nội dung câu trả lời tự nhiên, ngắn gọn bằng tiếng Việt"
+      "replyText": "Nội dung câu trả lời tự nhiên, ngắn gọn bằng tiếng Việt",
+      "attachFileIds": ["Danh sách mã DOC_x cần gửi kèm từ DANH SÁCH FILE / CÔNG VĂN CÓ SẴN (tối đa 2 mã, để mảng rỗng [] nếu chỉ cần trả lời bằng chữ)"]
     }
   ]
   /* QUY TẮC BẮT BUỘC cho suggestedReplies:
@@ -644,12 +657,24 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         if (item is Map<String, dynamic>) {
           final rt = (item['replyText'] ?? item['text'] ?? '').toString().trim();
           if (rt.isEmpty || rt.toLowerCase() == 'null') continue;
+          final rawAttach = item['attachFileIds'];
+          final attachIds = <String>[];
+          if (rawAttach is List) {
+            for (final a in rawAttach) {
+              final s = a.toString().trim();
+              if (s.isNotEmpty && s.startsWith('DOC_') && !attachIds.contains(s)) {
+                attachIds.add(s);
+                if (attachIds.length >= 2) break;
+              }
+            }
+          }
           parsedReplies.add(
             AiReplyItem(
               replyText: rt,
               quoteMessageId: (item['quoteMessageId'] ?? '').toString().trim(),
               quoteMessageText:
                   (item['quoteMessageText'] ?? '').toString().trim(),
+              attachFileIds: attachIds,
             ),
           );
         } else if (item is String && item.trim().isNotEmpty) {

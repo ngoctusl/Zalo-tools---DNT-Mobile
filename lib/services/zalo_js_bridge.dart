@@ -1711,6 +1711,137 @@ class ZaloJsBridge {
     return sendSingleReplyNow(replyText, quoteId || '', quoteText || '', null);
   };
 
+  window.__zaloWatchSendFileBase64 = async function(zaloId, targetName, fileName, mimeType, base64Data) {
+    try {
+      var cleanName = (fileName || 'tailieu').toString().trim();
+      var cleanMime = (mimeType || 'application/octet-stream').toString().trim();
+      if (!base64Data) {
+        postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'empty_data' });
+        return false;
+      }
+      if (window.__zaloWatchOpenConversation) {
+        await window.__zaloWatchOpenConversation(targetName || '', zaloId || '');
+        await new Promise(function(r) { setTimeout(r, 750); });
+      }
+      var binStr = atob(base64Data);
+      var len = binStr.length;
+      var bytes = new Uint8Array(len);
+      for (var i = 0; i < len; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      var fileObj = new File([bytes], cleanName, { type: cleanMime, lastModified: Date.now() });
+      var dt = new DataTransfer();
+      dt.items.add(fileObj);
+
+      var triggered = false;
+      var via = '';
+      var isImage = cleanMime.indexOf('image/') === 0;
+
+      // Strategy 1: native <input type="file"> in Zalo Web chat bar
+      var fileInputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
+      var chosenInput = null;
+      for (var fi = 0; fi < fileInputs.length; fi++) {
+        var inp = fileInputs[fi];
+        var acc = (inp.getAttribute('accept') || '').toLowerCase();
+        if (isImage && acc.indexOf('image') >= 0) {
+          chosenInput = inp;
+          break;
+        }
+        if (!isImage && (acc === '' || acc === '*' || acc === '*/*' || acc.indexOf('pdf') >= 0 || acc.indexOf('doc') >= 0)) {
+          chosenInput = inp;
+          break;
+        }
+      }
+      if (!chosenInput && fileInputs.length > 0) {
+        chosenInput = fileInputs[fileInputs.length - 1];
+      }
+      if (chosenInput) {
+        try {
+          chosenInput.files = dt.files;
+          chosenInput.dispatchEvent(new Event('input', { bubbles: true }));
+          chosenInput.dispatchEvent(new Event('change', { bubbles: true }));
+          triggered = true;
+          via = 'file_input';
+        } catch (e1) {}
+      }
+
+      // Strategy 2: Drag & Drop onto chat container
+      if (!triggered) {
+        var dropTarget = document.querySelector('#chatView, .chat-box-bar, #richInput, .chat-input-content');
+        if (dropTarget) {
+          try {
+            ['dragenter', 'dragover', 'drop'].forEach(function(evName) {
+              var ev = new DragEvent(evName, { bubbles: true, cancelable: true, dataTransfer: dt });
+              dropTarget.dispatchEvent(ev);
+            });
+            triggered = true;
+            via = 'drag_drop';
+          } catch (e2) {}
+        }
+      }
+
+      // Strategy 3: Paste onto #richInput
+      if (!triggered) {
+        var rich = document.querySelector('#richInput');
+        if (rich) {
+          try {
+            var pev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+            rich.dispatchEvent(pev);
+            triggered = true;
+            via = 'paste';
+          } catch (e3) {}
+        }
+      }
+
+      if (!triggered) {
+        postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'no_upload_target' });
+        return false;
+      }
+
+      // Click confirm/send button if Zalo Web displays a preview modal
+      var clickedConfirm = false;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        await new Promise(function(r) { setTimeout(r, 420); });
+        var confirmBtn = document.querySelector(
+          '.zl-modal [data-id="btn_Send"], .zl-modal [data-translate-title="STR_SEND"], [data-id="btn_Send_File"], .preview-send-btn'
+        );
+        if (!confirmBtn) {
+          var modalBtns = document.querySelectorAll('.zl-modal button, .zl-modal .z--btn--fill--primary, [role="dialog"] button');
+          for (var bi = 0; bi < modalBtns.length; bi++) {
+            var bt = (modalBtns[bi].innerText || '').trim().toLowerCase();
+            if (bt === 'gửi' || bt === 'send' || bt.indexOf('gửi ') === 0) {
+              confirmBtn = modalBtns[bi];
+              break;
+            }
+          }
+        }
+        if (confirmBtn) {
+          confirmBtn.click();
+          clickedConfirm = true;
+          break;
+        }
+      }
+
+      postToFlutter({
+        type: 'file_sent',
+        ok: true,
+        fileName: cleanName,
+        targetName: targetName || '',
+        via: via + (clickedConfirm ? '+confirm' : '')
+      });
+      return true;
+    } catch (e) {
+      postToFlutter({
+        type: 'file_sent',
+        ok: false,
+        fileName: fileName || '',
+        targetName: targetName || '',
+        error: e && e.message ? e.message : String(e)
+      });
+      return false;
+    }
+  };
+
   window.__zaloWatchSendReplyQueue = function(items) {
     if (!Array.isArray(items) || items.length === 0) return false;
     var idx = 0;
@@ -2125,6 +2256,16 @@ class ZaloJsBridge {
 
   static String buildSendRepliesQueueCall(List<Map<String, String>> items) {
     return 'window.__zaloWatchSendReplyQueue(${jsonEncode(items)});';
+  }
+
+  static String buildSendFileCall({
+    required String zaloId,
+    required String targetName,
+    required String fileName,
+    required String mimeType,
+    required String base64Data,
+  }) {
+    return 'window.__zaloWatchSendFileBase64(${jsonEncode(zaloId)}, ${jsonEncode(targetName)}, ${jsonEncode(fileName)}, ${jsonEncode(mimeType)}, ${jsonEncode(base64Data)});';
   }
 
   static String buildOpenConversationCall(String targetName, {String zaloId = ''}) {

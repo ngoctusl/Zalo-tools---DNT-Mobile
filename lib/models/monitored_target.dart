@@ -77,6 +77,10 @@ class MonitoredTarget {
   final int memberCount;
   final bool isPinned;
   final bool isGroup;
+  final bool isSharedSource;
+  final bool canUseSharedSources;
+  final List<String> allowedSharedSourceIds;
+  final bool allowShareAttachments;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
   final MessageNotifyThreshold? minNotifyImportance;
@@ -105,6 +109,10 @@ class MonitoredTarget {
     this.memberCount = 0,
     this.isPinned = false,
     this.isGroup = true,
+    this.isSharedSource = false,
+    this.canUseSharedSources = false,
+    this.allowedSharedSourceIds = const [],
+    this.allowShareAttachments = true,
     this.isMonitored = false,
     this.alertLevel = MonitorAlertLevel.phoneNotification,
     this.minNotifyImportance,
@@ -135,6 +143,10 @@ class MonitoredTarget {
     int? memberCount,
     bool? isPinned,
     bool? isGroup,
+    bool? isSharedSource,
+    bool? canUseSharedSources,
+    List<String>? allowedSharedSourceIds,
+    bool? allowShareAttachments,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
     MessageNotifyThreshold? minNotifyImportance,
@@ -165,6 +177,12 @@ class MonitoredTarget {
       memberCount: memberCount ?? this.memberCount,
       isPinned: isPinned ?? this.isPinned,
       isGroup: isGroup ?? this.isGroup,
+      isSharedSource: isSharedSource ?? this.isSharedSource,
+      canUseSharedSources: canUseSharedSources ?? this.canUseSharedSources,
+      allowedSharedSourceIds:
+          allowedSharedSourceIds ?? this.allowedSharedSourceIds,
+      allowShareAttachments:
+          allowShareAttachments ?? this.allowShareAttachments,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
       minNotifyImportance: clearMinNotifyImportance
@@ -199,6 +217,10 @@ class MonitoredTarget {
         'memberCount': memberCount,
         'isPinned': isPinned,
         'isGroup': isGroup,
+        'isSharedSource': isSharedSource,
+        'canUseSharedSources': canUseSharedSources,
+        'allowedSharedSourceIds': allowedSharedSourceIds,
+        'allowShareAttachments': allowShareAttachments,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
         'minNotifyImportance': minNotifyImportance?.name,
@@ -251,6 +273,15 @@ class MonitoredTarget {
       memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
       isPinned: json['isPinned'] as bool? ?? false,
       isGroup: json['isGroup'] as bool? ?? true,
+      isSharedSource: json['isSharedSource'] as bool? ?? false,
+      canUseSharedSources: json['canUseSharedSources'] as bool? ?? false,
+      allowedSharedSourceIds: json['allowedSharedSourceIds'] is List
+          ? (json['allowedSharedSourceIds'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const <String>[],
+      allowShareAttachments: json['allowShareAttachments'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,
       minNotifyImportance: (json['minNotifyImportance'] as String? ?? '').isNotEmpty

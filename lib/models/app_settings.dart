@@ -362,6 +362,7 @@ class AppSettings {
   final bool phoneNotifListenerEnabled;
   final bool lockScreenAutoReplyEnabled;
   final bool pauseZaloWebForPhoneNotif;
+  final bool globalAutoReplyPaused;
   final bool autoPauseZaloWeb;
   final List<KnowledgeFile> globalKnowledgeFiles;
   final AutoSaveZaloFileMode autoSaveZaloFileMode;
@@ -398,6 +399,7 @@ class AppSettings {
     this.phoneNotifListenerEnabled = true,
     this.lockScreenAutoReplyEnabled = true,
     this.pauseZaloWebForPhoneNotif = true,
+    this.globalAutoReplyPaused = false,
     this.autoPauseZaloWeb = true,
     this.globalKnowledgeFiles = const [],
     this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
@@ -478,6 +480,7 @@ class AppSettings {
     bool? phoneNotifListenerEnabled,
     bool? lockScreenAutoReplyEnabled,
     bool? pauseZaloWebForPhoneNotif,
+    bool? globalAutoReplyPaused,
     bool? autoPauseZaloWeb,
     List<KnowledgeFile>? globalKnowledgeFiles,
     AutoSaveZaloFileMode? autoSaveZaloFileMode,
@@ -521,6 +524,8 @@ class AppSettings {
           lockScreenAutoReplyEnabled ?? this.lockScreenAutoReplyEnabled,
       pauseZaloWebForPhoneNotif:
           pauseZaloWebForPhoneNotif ?? this.pauseZaloWebForPhoneNotif,
+      globalAutoReplyPaused:
+          globalAutoReplyPaused ?? this.globalAutoReplyPaused,
       autoPauseZaloWeb: autoPauseZaloWeb ?? this.autoPauseZaloWeb,
       globalKnowledgeFiles: globalKnowledgeFiles ?? this.globalKnowledgeFiles,
       autoSaveZaloFileMode: autoSaveZaloFileMode ?? this.autoSaveZaloFileMode,
@@ -555,6 +560,7 @@ class AppSettings {
         'phoneNotifListenerEnabled': phoneNotifListenerEnabled,
         'lockScreenAutoReplyEnabled': lockScreenAutoReplyEnabled,
         'pauseZaloWebForPhoneNotif': pauseZaloWebForPhoneNotif,
+        'globalAutoReplyPaused': globalAutoReplyPaused,
         'autoPauseZaloWeb': autoPauseZaloWeb,
         'globalKnowledgeFiles':
             globalKnowledgeFiles.map((e) => e.toJson()).toList(),
@@ -640,6 +646,8 @@ class AppSettings {
           json['lockScreenAutoReplyEnabled'] as bool? ?? true,
       pauseZaloWebForPhoneNotif:
           json['pauseZaloWebForPhoneNotif'] as bool? ?? true,
+      globalAutoReplyPaused:
+          json['globalAutoReplyPaused'] as bool? ?? false,
       autoPauseZaloWeb: json['autoPauseZaloWeb'] as bool? ?? true,
       autoSaveZaloFileMode: AutoSaveZaloFileMode.values.firstWhere(
         (e) => e.name == (json['autoSaveZaloFileMode'] as String? ?? ''),

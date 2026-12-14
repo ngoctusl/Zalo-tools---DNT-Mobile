@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -22,10 +23,50 @@ import '../services/permission_service.dart';
 import '../services/phone_zalo_listener_service.dart';
 import '../services/reminder_service.dart';
 import '../services/storage_service.dart';
+import '../services/vault_service.dart';
 import '../services/zalo_js_bridge.dart';
+
+class _ShareableDoc {
+  final String docId;
+  final String fileName;
+  final String mimeType;
+  final String localPath;
+  final String sourceTarget;
+  final bool isOfficialDocument;
+
+  const _ShareableDoc({
+    required this.docId,
+    required this.fileName,
+    required this.mimeType,
+    required this.localPath,
+    required this.sourceTarget,
+    this.isOfficialDocument = false,
+  });
+}
+
+class _SharedSourceBundle {
+  final String contextText;
+  final Map<String, _ShareableDoc> shareableFiles;
+
+  const _SharedSourceBundle({
+    this.contextText = '',
+    this.shareableFiles = const {},
+  });
+}
+
+class _PendingWakeFileJob {
+  final MonitoredTarget target;
+  final List<_ShareableDoc> docs;
+
+  const _PendingWakeFileJob({
+    required this.target,
+    required this.docs,
+  });
+}
 
 class AppController extends ChangeNotifier {
   final StorageService _storage = StorageService();
+  final VaultService _vault = VaultService();
   final AiService _ai = AiService();
   final ReminderService _reminderService = ReminderService.instance;
   final PermissionService _permissionService = PermissionService.instance;
@@ -47,6 +88,7 @@ class AppController extends ChangeNotifier {
   String dailySummary = '';
   String lastSmartVoiceSummary = '';
   PermissionStatusSnapshot permissions = const PermissionStatusSnapshot();
+  VaultStats vaultStats = const VaultStats();
 
   bool isInitialized = false;
   bool isAnalyzing = false;
@@ -110,6 +152,10 @@ class AppController extends ChangeNotifier {
   String _pendingLearnTargetName = '';
   bool _restoreWebPausedAfterLearn = false;
   Timer? _pendingLearnTimeout;
+  final List<MonitoredTarget> _pendingWakeSharedSources = [];
+  final List<_PendingWakeFileJob> _pendingWakeFileJobs = [];
+  bool _restoreWebPausedAfterWake = false;
+  Timer? _wakeRepauseTimer;
 
   bool isLearningPersona(String targetId) =>
       learningPersonaTargetIds.contains(targetId);
@@ -128,11 +174,18 @@ class AppController extends ChangeNotifier {
             t.lastMessagePreview.trim();
       }
     }
-    final loadedMessages = await _storage.loadMessages();
-    messages = MessageFilterService.sanitizeAndFilterMessages(loadedMessages);
-    if (messages.length != loadedMessages.length) {
-      await _storage.saveMessages(messages);
+    final legacyMessages = await _storage.loadMessages();
+    final cleanLegacy =
+        MessageFilterService.sanitizeAndFilterMessages(legacyMessages);
+    if (cleanLegacy.isNotEmpty) {
+      await _vault.appendMessages(cleanLegacy);
     }
+    final vaultHot = await _vault.loadRecentHotMessages(
+      perTargetLimit: 60,
+      totalMax: 1500,
+    );
+    messages = vaultHot.isNotEmpty ? vaultHot : cleanLegacy;
+    vaultStats = await _vault.getStats();
     tasks = await _storage.loadTasks();
     reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
@@ -184,7 +237,8 @@ class AppController extends ChangeNotifier {
     if (index != 0 &&
         settings.autoPauseZaloWeb &&
         !settings.pauseZaloWebForPhoneNotif &&
-        _pendingLearnTargetId.isEmpty) {
+        _pendingLearnTargetId.isEmpty &&
+        !_restoreWebPausedAfterWake) {
       unawaited(setPauseZaloWebForPhoneNotif(true));
     }
     currentTabIndex = index;
@@ -523,6 +577,11 @@ class AppController extends ChangeNotifier {
         }
       });
     }
+    if (_pendingWakeSharedSources.isNotEmpty || _pendingWakeFileJobs.isNotEmpty) {
+      Future.delayed(const Duration(milliseconds: 2200), () {
+        unawaited(_runPendingWakeJobs());
+      });
+    }
     if (_pendingLearnTargetId.isNotEmpty && _pendingLearnTargetName.isNotEmpty) {
       final learnId = _pendingLearnTargetId;
       final learnName = _pendingLearnTargetName;
@@ -698,6 +757,28 @@ class AppController extends ChangeNotifier {
         );
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
+      } else if (type == 'file_sent') {
+        final ok = data['ok'] == true;
+        final fName = (data['fileName'] ?? '').toString().trim();
+        final tName = (data['targetName'] ?? '').toString().trim();
+        if (ok) {
+          statusLog = 'Đã tự động gửi kèm tài liệu "$fName" tới "$tName".';
+          unawaited(logAutoReply(
+            targetName: tName.isNotEmpty ? tName : activeChatTitle,
+            replyText: '📎 Đã gửi kèm tệp: $fName',
+            triggerSummary: 'Đính kèm từ Nguồn tin chung',
+            usedApiName: 'Zalo Web File',
+          ));
+        } else {
+          final err = (data['error'] ?? 'unknown').toString();
+          statusLog = 'Chưa gửi được tệp đính kèm "$fName": $err';
+          unawaited(logError(
+            'Không gửi được tệp đính kèm',
+            'Tệp "$fName" tới "$tName": $err',
+            targetName: tName,
+          ));
+        }
+        notifyListeners();
       } else if (type == 'reply_sent') {
         final ok = data['ok'] == true;
         final sentText = (data['text'] ?? _pendingWebReplyText).toString();
@@ -1421,12 +1502,32 @@ class AppController extends ChangeNotifier {
     }
     if (newlyBuffered.isEmpty) return;
 
-    // Lưu tin nhắn theo đúng thứ tự thời gian (cũ -> mới)
+    // Lưu trọn bộ vào Kho mã hóa không giới hạn + cập nhật cửa sổ nóng RAM
+    unawaited(_vault.appendMessages(newlyBuffered));
     messages = [...messages, ...newlyBuffered];
-    if (messages.length > 1000) {
-      messages = messages.sublist(messages.length - 1000);
+    if (messages.length > 1500) {
+      messages = messages.sublist(messages.length - 1500);
     }
     await _storage.saveMessages(messages);
+    if (target.isSharedSource && settings.pauseZaloWebForPhoneNotif) {
+      final hasFileHint = newlyBuffered.any((m) {
+        final low = m.text.toLowerCase();
+        return low.contains('tập tin') ||
+            low.contains('tệp') ||
+            low.contains('file') ||
+            low.contains('công văn') ||
+            low.contains('văn bản') ||
+            low.contains('tài liệu') ||
+            low.contains('.pdf') ||
+            low.contains('.doc') ||
+            low.contains('.xls') ||
+            low.contains('hình ảnh') ||
+            low.contains('đã gửi ảnh');
+      });
+      if (hasFileHint) {
+        unawaited(_scheduleWakeForSharedSource(target));
+      }
+    }
 
     // Gom tin nhắn liên tiếp trong 5 giây trước khi gọi AI để trả lời trọn ý & tiết kiệm API
     final buf = _phoneDebounceBuffers.putIfAbsent(targetKey, () => []);
@@ -1491,7 +1592,8 @@ class AppController extends ChangeNotifier {
       });
       return;
     }
-    final canAutoReply = !latestEv.handledByNative &&
+    final canAutoReply = !settings.globalAutoReplyPaused &&
+        !latestEv.handledByNative &&
         settings.lockScreenAutoReplyEnabled &&
         target.autoReplyEnabled;
 
@@ -1524,6 +1626,10 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final sharedBundle = await _buildSharedSourceBundleForTarget(
+        target,
+        incomingMessages: batch,
+      );
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: target.name,
@@ -1539,6 +1645,7 @@ class AppController extends ChangeNotifier {
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
         contextFiles: contextFiles,
+        sharedSourceContext: sharedBundle.contextText,
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
@@ -1603,9 +1710,10 @@ class AppController extends ChangeNotifier {
             isSelf: true,
             capturedAt: sentAt,
           );
+          unawaited(_vault.appendMessages([selfMsg]));
           messages = [...messages, selfMsg];
-          if (messages.length > 1000) {
-            messages = messages.sublist(messages.length - 1000);
+          if (messages.length > 1500) {
+            messages = messages.sublist(messages.length - 1500);
           }
           await _storage.saveMessages(messages);
           final triggerSummary = batch
@@ -1619,6 +1727,13 @@ class AppController extends ChangeNotifier {
             usedApiName: '${result.usedApiName} • Zalo ĐT',
           );
           statusLog = 'Đã tự trả lời qua Zalo máy cho "${target.name}".';
+          if (sharedBundle.shareableFiles.isNotEmpty) {
+            unawaited(_sendAttachedFilesForReplies(
+              target,
+              phoneReplies,
+              sharedBundle.shareableFiles,
+            ));
+          }
         } else {
           await logError(
             'Chưa gửi được trả lời nhanh qua Zalo máy',
@@ -1789,7 +1904,11 @@ class AppController extends ChangeNotifier {
     }
 
     if (newMessages.isNotEmpty) {
+      unawaited(_vault.appendMessages(newMessages));
       messages = [...messages, ...newMessages];
+      if (messages.length > 1500) {
+        messages = messages.sublist(messages.length - 1500);
+      }
       await _storage.saveMessages(messages);
     }
 
@@ -1856,7 +1975,8 @@ class AppController extends ChangeNotifier {
       });
     }
 
-    final canAutoReply = target.autoReplyEnabled &&
+    final canAutoReply = !settings.globalAutoReplyPaused &&
+        target.autoReplyEnabled &&
         hasIncomingFromOthers &&
         !inCooldown;
 
@@ -1891,6 +2011,12 @@ class AppController extends ChangeNotifier {
       final contextFiles =
           loadAllContext ? groupFiles : groupFiles.take(5).toList();
 
+      final sharedBundle = await _buildSharedSourceBundleForTarget(
+        target,
+        incomingMessages: unansweredNewIncoming.isNotEmpty
+            ? unansweredNewIncoming
+            : batchForAi,
+      );
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: targetName,
@@ -1906,6 +2032,7 @@ class AppController extends ChangeNotifier {
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
         contextFiles: contextFiles,
+        sharedSourceContext: sharedBundle.contextText,
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
@@ -1994,6 +2121,13 @@ class AppController extends ChangeNotifier {
           await _webController?.evaluateJavascript(
             source: ZaloJsBridge.buildSendRepliesQueueCall(queuePayload),
           );
+        }
+        if (sharedBundle.shareableFiles.isNotEmpty) {
+          unawaited(_sendAttachedFilesForReplies(
+            target,
+            repliesToSend,
+            sharedBundle.shareableFiles,
+          ));
         }
       }
 
@@ -2405,6 +2539,479 @@ class AppController extends ChangeNotifier {
       ),
       ...targets,
     ];
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  List<String> _extractQueryKeywords(
+    List<ZaloMessage> incomingMessages,
+    MonitoredTarget target,
+  ) {
+    final raw = StringBuffer();
+    for (final m in incomingMessages) {
+      raw.write(' ${m.text} ${m.sender}');
+    }
+    raw.write(' ${settings.userFullName} ${target.myRoleNote}');
+    const stopWords = {
+      'có', 'không', 'ko', 'k', 'là', 'của', 'và', 'cho', 'với', 'này',
+      'đó', 'thì', 'mà', 'bị', 'được', 'trong', 'ngoài', 'như', 'vậy',
+      'nhé', 'nha', 'ạ', 'ơi', 'anh', 'chị', 'em', 'bạn', 'tôi', 'mình',
+      'hỏi', 'xem', 'gì', 'nào', 'đâu', 'sao', 'về', 'từ', 'đến', 'lúc',
+    };
+    final tokens = raw
+        .toString()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length >= 2 && !stopWords.contains(w))
+        .toSet()
+        .toList();
+    return tokens;
+  }
+
+  String _extractRelevantTextSnippet(
+    String fullText,
+    List<String> keywords, {
+    int maxChars = 2200,
+  }) {
+    final clean = fullText.trim();
+    if (clean.isEmpty) return '';
+    if (clean.length <= maxChars) return clean;
+    final lines = clean.split('\n');
+    final matchedIndices = <int>{};
+    if (keywords.isNotEmpty) {
+      for (var i = 0; i < lines.length; i++) {
+        final low = lines[i].toLowerCase();
+        var hits = 0;
+        for (final kw in keywords) {
+          if (low.contains(kw)) hits++;
+        }
+        if (hits > 0) {
+          for (var j = (i - 1).clamp(0, lines.length - 1);
+              j <= (i + 2).clamp(0, lines.length - 1);
+              j++) {
+            matchedIndices.add(j);
+          }
+        }
+      }
+    }
+    if (matchedIndices.isNotEmpty) {
+      final sortedIdx = matchedIndices.toList()..sort();
+      final buf = StringBuffer();
+      for (final idx in sortedIdx) {
+        final line = lines[idx].trim();
+        if (line.isEmpty) continue;
+        if (buf.length + line.length + 1 > maxChars) break;
+        buf.writeln(line);
+      }
+      final res = buf.toString().trim();
+      if (res.isNotEmpty) return res;
+    }
+    return '${clean.substring(0, maxChars)}...';
+  }
+
+  Future<_SharedSourceBundle> _buildSharedSourceBundleForTarget(
+    MonitoredTarget target, {
+    List<ZaloMessage> incomingMessages = const [],
+  }) async {
+    if (!target.canUseSharedSources) return const _SharedSourceBundle();
+    final allowedIds = target.allowedSharedSourceIds.toSet();
+    final sources = targets.where((s) {
+      if (!s.isSharedSource) return false;
+      if (s.id == target.id ||
+          s.name.toLowerCase() == target.name.toLowerCase()) {
+        return false;
+      }
+      if (allowedIds.isNotEmpty && !allowedIds.contains(s.id)) {
+        return false;
+      }
+      return true;
+    }).toList();
+    if (sources.isEmpty) return const _SharedSourceBundle();
+
+    final keywords = _extractQueryKeywords(incomingMessages, target);
+    final buf = StringBuffer();
+    final shareableFiles = <String, _ShareableDoc>{};
+    final seenPaths = <String>{};
+    var docCounter = 1;
+
+    String registerDoc({
+      required String fileName,
+      required String mimeType,
+      required String localPath,
+      required String sourceTarget,
+      bool isOfficialDocument = false,
+    }) {
+      if (!target.allowShareAttachments) return '';
+      final p = localPath.trim();
+      if (p.isEmpty || seenPaths.contains(p)) return '';
+      seenPaths.add(p);
+      final id = 'DOC_${docCounter++}';
+      shareableFiles[id] = _ShareableDoc(
+        docId: id,
+        fileName: fileName,
+        mimeType: mimeType.isNotEmpty ? mimeType : 'application/octet-stream',
+        localPath: p,
+        sourceTarget: sourceTarget,
+        isOfficialDocument: isOfficialDocument,
+      );
+      return id;
+    }
+
+    const maxTotalChars = 24000;
+    for (final src in sources) {
+      if (buf.length >= maxTotalChars) break;
+      final srcLow = src.name.toLowerCase();
+      final vaultMsgs = await _vault.loadTargetMessages(src.name);
+      final srcMsgs = vaultMsgs.isNotEmpty
+          ? vaultMsgs
+          : messages
+              .where((m) => m.targetName.toLowerCase() == srcLow)
+              .toList();
+
+      // Lấy 25 tin mới nhất + tối đa 20 tin cũ hơn trong toàn bộ Kho mã hóa khớp từ khóa/tên người
+      final recentStart = srcMsgs.length > 25 ? srcMsgs.length - 25 : 0;
+      final selectedIdx = <int>{};
+      for (var i = recentStart; i < srcMsgs.length; i++) {
+        selectedIdx.add(i);
+      }
+      if (keywords.isNotEmpty && recentStart > 0) {
+        var addedOlder = 0;
+        for (var i = recentStart - 1; i >= 0 && addedOlder < 20; i--) {
+          final m = srcMsgs[i];
+          final hay =
+              '${m.text} ${m.sender} ${m.attachments.map((a) => a.name).join(" ")}'
+                  .toLowerCase();
+          if (keywords.any((kw) => hay.contains(kw))) {
+            selectedIdx.add(i);
+            addedOlder++;
+          }
+        }
+      }
+      final sortedMsgIdx = selectedIdx.toList()..sort();
+      final selectedMsgs = sortedMsgIdx.map((i) => srcMsgs[i]).toList();
+
+      final srcFiles = fileAnalyses
+          .where((f) => f.sourceTarget.toLowerCase() == srcLow)
+          .take(12)
+          .toList();
+      final srcKnowledge = src.knowledgeFiles;
+      if (selectedMsgs.isEmpty && srcFiles.isEmpty && srcKnowledge.isEmpty) {
+        continue;
+      }
+
+      buf.writeln('--- Nguồn: "${src.name}" ---');
+      for (final f in srcFiles) {
+        if (buf.length >= maxTotalChars) break;
+        final docId = registerDoc(
+          fileName: f.fileName,
+          mimeType: f.mimeType,
+          localPath: f.localPath,
+          sourceTarget: src.name,
+          isOfficialDocument: f.isOfficialDocument,
+        );
+        final docTag = docId.isNotEmpty ? ' [$docId]' : '';
+        final officialTag = f.isOfficialDocument ? ' [CÔNG VĂN / VĂN BẢN]' : '';
+        final sum = f.summary.trim();
+        if (sum.isNotEmpty) {
+          buf.writeln('- Tài liệu$docTag$officialTag "${f.fileName}": $sum');
+        }
+        if (f.keyPoints.isNotEmpty && buf.length < maxTotalChars) {
+          buf.writeln('  Ý chính: ${f.keyPoints.take(6).join(" | ")}');
+        }
+        if (f.extractedText.trim().isNotEmpty && buf.length < maxTotalChars) {
+          final snippet = _extractRelevantTextSnippet(
+            f.extractedText,
+            keywords,
+            maxChars: 2200,
+          );
+          if (snippet.isNotEmpty) {
+            buf.writeln('  Trích nội dung chi tiết "${f.fileName}": $snippet');
+          }
+        }
+      }
+      for (final kf in srcKnowledge) {
+        if (buf.length >= maxTotalChars) break;
+        final docId = registerDoc(
+          fileName: kf.name,
+          mimeType: kf.mimeType,
+          localPath: kf.localPath,
+          sourceTarget: src.name,
+        );
+        final docTag = docId.isNotEmpty ? ' [$docId]' : '';
+        final txt = kf.contentText.trim();
+        if (txt.isEmpty) continue;
+        final excerpt = _extractRelevantTextSnippet(
+          txt,
+          keywords,
+          maxChars: 2500,
+        );
+        buf.writeln('- Kho tài liệu$docTag "${kf.name}": $excerpt');
+      }
+      for (final m in selectedMsgs) {
+        if (buf.length >= maxTotalChars) break;
+        for (final att in m.attachments) {
+          if (att.localPath.trim().isNotEmpty) {
+            registerDoc(
+              fileName: att.name,
+              mimeType: att.mimeType,
+              localPath: att.localPath,
+              sourceTarget: src.name,
+            );
+          }
+        }
+        final roleTag = (!m.isSelf && m.senderRole.trim().isNotEmpty)
+            ? ' [${m.senderRole.trim()}]'
+            : '';
+        final atts = m.attachments.isNotEmpty
+            ? ' (File: ${m.attachments.map((a) => a.name).join(", ")})'
+            : '';
+        buf.writeln('[${m.timeLabel}] ${m.sender}$roleTag: ${m.text}$atts');
+      }
+    }
+
+    if (shareableFiles.isNotEmpty) {
+      buf.writeln('\nDANH SÁCH FILE / CÔNG VĂN CÓ SẴN ĐỂ GỬI KÈM (chỉ điền vào attachFileIds khi thực sự cần thiết):');
+      for (final doc in shareableFiles.values) {
+        final official = doc.isOfficialDocument ? ' [Công văn]' : '';
+        buf.writeln('- [${doc.docId}] ${doc.fileName}$official (từ "${doc.sourceTarget}")');
+      }
+    }
+
+    var out = buf.toString().trim();
+    if (out.length > maxTotalChars) {
+      out = out.substring(0, maxTotalChars);
+    }
+    return _SharedSourceBundle(
+      contextText: out,
+      shareableFiles: shareableFiles,
+    );
+  }
+
+  Future<void> _scheduleWakeForSharedSource(MonitoredTarget source) async {
+    if (!_pendingWakeSharedSources.any((s) => s.id == source.id)) {
+      _pendingWakeSharedSources.add(source);
+    }
+    if (settings.pauseZaloWebForPhoneNotif || _webController == null) {
+      _restoreWebPausedAfterWake = true;
+      statusLog =
+          'Đánh thức nhanh Zalo Web để tải công văn mới từ nguồn "${source.name}"...';
+      notifyListeners();
+      await setPauseZaloWebForPhoneNotif(false);
+      _armWakeRepauseTimer(seconds: 22);
+    } else {
+      await _runPendingWakeJobs();
+    }
+  }
+
+  void _armWakeRepauseTimer({int seconds = 18}) {
+    _wakeRepauseTimer?.cancel();
+    if (!_restoreWebPausedAfterWake) return;
+    _wakeRepauseTimer = Timer(Duration(seconds: seconds), () async {
+      if (!_restoreWebPausedAfterWake) return;
+      _restoreWebPausedAfterWake = false;
+      if (_pendingLearnTargetId.isEmpty &&
+          settings.autoPauseZaloWeb &&
+          currentTabIndex != 0) {
+        await setPauseZaloWebForPhoneNotif(true);
+        statusLog = 'Đã đồng bộ xong công văn và tự ngắt Zalo Web để giữ thông báo ĐT.';
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<void> _runPendingWakeJobs() async {
+    final wc = _webController;
+    if (wc == null) return;
+    if (_pendingWakeSharedSources.isNotEmpty) {
+      final batch = List<MonitoredTarget>.from(_pendingWakeSharedSources);
+      _pendingWakeSharedSources.clear();
+      try {
+        await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+        final payload = batch
+            .where((t) => t.zaloId.trim().isNotEmpty)
+            .map((t) => {
+                  'zaloId': t.zaloId.trim(),
+                  'name': t.name,
+                  'isGroup': t.isGroup,
+                })
+            .toList();
+        if (payload.isNotEmpty) {
+          await wc.evaluateJavascript(
+            source: ZaloJsBridge.buildScanMonitoredBackgroundCall(payload),
+          );
+        }
+      } catch (_) {}
+    }
+    if (_pendingWakeFileJobs.isNotEmpty) {
+      final jobs = List<_PendingWakeFileJob>.from(_pendingWakeFileJobs);
+      _pendingWakeFileJobs.clear();
+      for (final job in jobs) {
+        await _executeSendDocsNow(job.target, job.docs);
+      }
+    }
+    if (_restoreWebPausedAfterWake) {
+      _armWakeRepauseTimer(seconds: 12);
+    }
+  }
+
+  Future<void> _executeSendDocsNow(
+    MonitoredTarget target,
+    List<_ShareableDoc> docs,
+  ) async {
+    final wc = _webController;
+    if (wc == null || docs.isEmpty) return;
+    for (final doc in docs) {
+      try {
+        final file = File(doc.localPath);
+        if (!await file.exists()) {
+          unawaited(logError(
+            'Không tìm thấy tệp công văn để gửi kèm',
+            'Tệp "${doc.fileName}" không còn trên bộ nhớ máy.',
+            targetName: target.name,
+          ));
+          continue;
+        }
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty || bytes.length > 15 * 1024 * 1024) {
+          unawaited(logError(
+            'Tệp quá lớn để tự động gửi kèm',
+            'Tệp "${doc.fileName}" vượt quá giới hạn 15MB (${(bytes.length / (1024 * 1024)).toStringAsFixed(1)}MB).',
+            targetName: target.name,
+          ));
+          continue;
+        }
+        final b64 = base64Encode(bytes);
+        await wc.evaluateJavascript(
+          source: ZaloJsBridge.buildSendFileCall(
+            zaloId: target.zaloId.trim(),
+            targetName: target.name,
+            fileName: doc.fileName,
+            mimeType: doc.mimeType,
+            base64Data: b64,
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 1800));
+      } catch (e) {
+        unawaited(logError(
+          'Lỗi khi chuẩn bị gửi kèm tệp',
+          'Tệp "${doc.fileName}": $e',
+          targetName: target.name,
+        ));
+      }
+    }
+  }
+
+  Future<void> _sendAttachedFilesForReplies(
+    MonitoredTarget target,
+    List<AiReplyItem> replies,
+    Map<String, _ShareableDoc> shareableFiles,
+  ) async {
+    if (!target.allowShareAttachments) return;
+    final docs = <_ShareableDoc>[];
+    final seenIds = <String>{};
+    for (final r in replies) {
+      for (final id in r.attachFileIds) {
+        final doc = shareableFiles[id];
+        if (doc != null && seenIds.add(id)) {
+          docs.add(doc);
+          if (docs.length >= 2) break;
+        }
+      }
+      if (docs.length >= 2) break;
+    }
+    if (docs.isEmpty) return;
+
+    // Nếu Zalo Web đang ngắt (nhường thông báo ĐT), tự đánh thức nhanh để gửi file rồi tự ngắt lại
+    if (settings.pauseZaloWebForPhoneNotif || _webController == null) {
+      _pendingWakeFileJobs.add(_PendingWakeFileJob(target: target, docs: docs));
+      _restoreWebPausedAfterWake = true;
+      statusLog =
+          'Đánh thức nhanh Zalo Web để gửi kèm ${docs.length} công văn tới "${target.name}"...';
+      notifyListeners();
+      await setPauseZaloWebForPhoneNotif(false);
+      _armWakeRepauseTimer(seconds: 25);
+      return;
+    }
+
+    // Đợi tin nhắn chữ gửi xong trước khi gửi file đính kèm
+    await Future.delayed(const Duration(milliseconds: 1600));
+    await _executeSendDocsNow(target, docs);
+  }
+
+  Future<void> toggleGlobalAutoReplyPaused() async {
+    final next = !settings.globalAutoReplyPaused;
+    await updateSettings(settings.copyWith(globalAutoReplyPaused: next));
+    statusLog = next
+        ? 'Đã TẠM DỪNG toàn bộ Tự trả lời.'
+        : 'Đã BẬT LẠI Tự trả lời cho các nhóm đã cấu hình.';
+    notifyListeners();
+  }
+
+  Future<void> refreshVaultStats() async {
+    vaultStats = await _vault.getStats();
+    notifyListeners();
+  }
+
+  Future<String> cleanOldCachedFiles({int olderThanDays = 30}) async {
+    final res = await _vault.cleanOldCachedFiles(olderThanDays: olderThanDays);
+    final deleted = res['deletedCount'] ?? 0;
+    final freedBytes = res['freedBytes'] ?? 0;
+    await refreshVaultStats();
+    if (deleted == 0) {
+      return 'Không có tệp gốc nào cũ hơn $olderThanDays ngày cần dọn.';
+    }
+    final mb = (freedBytes / (1024 * 1024)).toStringAsFixed(2);
+    return 'Đã dọn $deleted tệp gốc cũ hơn $olderThanDays ngày (giải phóng $mb MB). Toàn bộ tin nhắn mã hóa & tóm tắt vẫn được giữ nguyên.';
+  }
+
+  Future<void> updateTargetAllowShareAttachments(
+      String targetId, bool value) async {
+    targets = targets
+        .map((t) =>
+            t.id == targetId ? t.copyWith(allowShareAttachments: value) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> updateTargetSharedSource(String targetId, bool value) async {
+    targets = targets.map((t) {
+      if (t.id != targetId) return t;
+      return t.copyWith(
+        isSharedSource: value,
+        isMonitored: value ? true : t.isMonitored,
+      );
+    }).toList();
+    await _storage.saveTargets(targets);
+    statusLog = value
+        ? 'Đã bật trích xuất làm Nguồn tin chung (tự bật theo dõi để cập nhật liên tục).'
+        : 'Đã tắt Nguồn tin chung.';
+    notifyListeners();
+  }
+
+  Future<void> updateTargetCanUseSharedSources(
+      String targetId, bool value) async {
+    targets = targets
+        .map((t) =>
+            t.id == targetId ? t.copyWith(canUseSharedSources: value) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> toggleAllowedSharedSourceForTarget(
+      String targetId, String sourceId) async {
+    targets = targets.map((t) {
+      if (t.id != targetId) return t;
+      final list = List<String>.from(t.allowedSharedSourceIds);
+      if (list.contains(sourceId)) {
+        list.remove(sourceId);
+      } else {
+        list.add(sourceId);
+      }
+      return t.copyWith(allowedSharedSourceIds: list);
+    }).toList();
     await _storage.saveTargets(targets);
     notifyListeners();
   }
