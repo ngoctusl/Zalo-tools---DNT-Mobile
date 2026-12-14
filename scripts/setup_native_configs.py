@@ -1050,8 +1050,12 @@ class MainActivity : FlutterActivity() {{
     listener_kt = f"""package {pkg_name}
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Person
 import android.app.RemoteInput
+import androidx.core.app.NotificationCompat
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -1186,12 +1190,12 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             if (cleanText.isEmpty()) return false
             val now = System.currentTimeMillis()
             var cached = if (key.isNotEmpty()) replyByKey[key] else null
-            if (cached == null && title.isNotEmpty()) {{
+            if (cached == null && key.isEmpty() && title.isNotEmpty()) {{
                 val norm = normalizeTitle(title)
                 cached = replyByTitle[norm]
                 if (cached == null && norm.length >= 2) {{
                     for ((k, v) in replyByTitle.entries) {{
-                        if (now - v.timestamp <= REPLY_TTL_MS && (k == norm || k.startsWith("$norm:") || k.endsWith("@ $norm") || norm.startsWith("$k:"))) {{
+                        if (now - v.timestamp <= REPLY_TTL_MS && (k == norm || k.startsWith("$norm (") || k.endsWith("@ $norm"))) {{
                             cached = v
                             break
                         }}
@@ -1218,6 +1222,71 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }} catch (_: Exception) {{
                 false
             }}
+        }}
+
+        private const val AUTO_REPLY_CHANNEL_ID = "zalo_dnt_auto_reply_v1"
+
+        private fun conversationNotificationId(targetName: String): Int {{
+            val key = targetName.trim().lowercase()
+            var h = 0
+            for (ch in key) {{
+                h = ((h * 31) + ch.code) and 0x7fffffff
+            }}
+            return 700000 + (h % 20000)
+        }}
+
+        private fun showAutoReplyNotification(
+            context: Context,
+            targetName: String,
+            incomingSummary: String,
+            replyText: String,
+            usedApiName: String
+        ) {{
+            try {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(AUTO_REPLY_CHANNEL_ID) == null) {{
+                    val ch = NotificationChannel(
+                        AUTO_REPLY_CHANNEL_ID,
+                        "Tin nhắn & Phản hồi AI Zalo",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {{
+                        description = "Hiển thị gọn gàng cả tin nhắn đến và nội dung AI đã tự động trả lời"
+                        setSound(null, null)
+                        enableVibration(false)
+                    }}
+                    nm.createNotificationChannel(ch)
+                }}
+                val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                }} else {{
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }}
+                val pi = if (openIntent != null) PendingIntent.getActivity(context, 0, openIntent, piFlags) else null
+
+                val title = "🤖 Đã trả lời • $targetName"
+                val bigBody = if (incomingSummary.isNotBlank()) {{
+                    "📩 Tin đến: $incomingSummary\\n💬 AI đã trả lời: $replyText"
+                }} else {{
+                    "💬 AI đã trả lời: $replyText"
+                }}
+                val notif = NotificationCompat.Builder(context, AUTO_REPLY_CHANNEL_ID)
+                    .setSmallIcon(context.applicationInfo.icon)
+                    .setContentTitle(title)
+                    .setContentText("💬 $replyText")
+                    .setSubText(usedApiName)
+                    .setStyle(
+                        NotificationCompat.BigTextStyle()
+                            .setBigContentTitle(title)
+                            .bigText(bigBody)
+                            .setSummaryText("$targetName • Đã tự trả lời")
+                    )
+                    .setAutoCancel(true)
+                    .setSilent(true)
+                    .apply {{ if (pi != null) setContentIntent(pi) }}
+                    .build()
+                nm.notify(conversationNotificationId(targetName), notif)
+            }} catch (_: Exception) {{}}
         }}
 
         private fun appendNativeLog(
@@ -1559,7 +1628,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         for (t in targets) {{
             if (!t.isMonitored) continue
             val tn = normalizeTitle(t.name)
-            if (tn.length >= 2 && (wanted.startsWith("$tn:") || wanted.startsWith("$tn (") || wanted.startsWith("$tn -") || wanted.endsWith("@ $tn") || wanted.endsWith(": $tn"))) {{
+            if (tn.length >= 2 && (wanted.startsWith("$tn (") || wanted.endsWith("@ $tn"))) {{
                 return t
             }}
         }}
@@ -1761,7 +1830,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     }}
 
     private fun callGeminiNative(apiKey: String, model: String, prompt: String): String? {{
-        val modelsToTry = linkedSetOf(model, "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+        val modelsToTry = linkedSetOf(model, "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash")
         for (m in modelsToTry) {{
             try {{
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$apiKey")
@@ -1829,7 +1898,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         return null
     }}
 
-    private fun scheduleNativeFlush(target: NativeTarget, settingsJson: JSONObject) {{
+    private fun scheduleNativeFlush(target: NativeTarget, settingsJson: JSONObject, delayMs: Long = 2500L) {{
         val tKey = normalizeTitle(target.name)
         debounceTasks.remove(tKey)?.cancel(false)
         val future = worker.schedule({{
@@ -1843,8 +1912,17 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
                 val now = System.currentTimeMillis()
                 val prevReply = lastNativeReplyAt[tKey] ?: 0L
-                // Cooldown thông minh 8 giây cho tin mới khác nhau để không chặn câu hỏi tiếp theo
-                if (now - prevReply < 8000L) return@schedule
+                // Nếu tin mới đến trong khoảng cooldown 4 giây: đẩy lại vào bộ đệm và hẹn chạy tiếp thay vì bỏ qua
+                val cooldownMs = 4000L
+                if (now - prevReply < cooldownMs) {{
+                    val waitMs = (cooldownMs - (now - prevReply) + 400L).coerceIn(500L, 5000L)
+                    synchronized(debounceBuffers) {{
+                        val buf = debounceBuffers.computeIfAbsent(tKey) {{ mutableListOf() }}
+                        buf.addAll(0, batch)
+                    }}
+                    scheduleNativeFlush(target, settingsJson, delayMs = waitMs)
+                    return@schedule
+                }}
 
                 val hist = nativeHistory.computeIfAbsent(tKey) {{ mutableListOf() }}
                 synchronized(hist) {{
@@ -1864,9 +1942,22 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 }}
 
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
-                if (!lockAutoReply || !target.autoReplyEnabled) return@schedule
+                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false)
+                if (!lockAutoReply || globalPaused || !target.autoReplyEnabled) return@schedule
 
-                val aiResult = callAiForReply(settingsJson, target, batch) ?: return@schedule
+                val aiResult = callAiForReply(settingsJson, target, batch)
+                if (aiResult == null) {{
+                    appendNativeLog(
+                        applicationContext,
+                        isError = true,
+                        targetName = target.name,
+                        title = "Lỗi AI trả lời ở màn hình khóa",
+                        content = "Không nhận được phản hồi từ API AI khi xử lý tin nhắn mới.",
+                        triggerSummary = batch.take(3).joinToString(" | ") {{ "${{it.sender}}: ${{it.text}}" }},
+                        usedApiName = "Zalo ĐT"
+                    )
+                    return@schedule
+                }}
                 val replyText = aiResult.first.trim()
                 val apiName = aiResult.second
                 if (replyText.isEmpty() || replyText.equals("NO_REPLY", ignoreCase = true)) return@schedule
@@ -1890,6 +1981,13 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         triggerSummary,
                         "$apiName • Zalo ĐT Nền"
                     )
+                    showAutoReplyNotification(
+                        applicationContext,
+                        target.name,
+                        triggerSummary,
+                        replyText,
+                        "$apiName • Zalo ĐT"
+                    )
                 }} else {{
                     appendNativeLog(
                         applicationContext,
@@ -1912,7 +2010,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     "Zalo ĐT Nền"
                 )
             }}
-        }}, 2500L, TimeUnit.MILLISECONDS)
+        }}, delayMs, TimeUnit.MILLISECONDS)
         debounceTasks[tKey] = future
     }}
 
@@ -2057,10 +2155,15 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             val itemText = (item["text"] as? String) ?: continue
             val lowItem = itemText.lowercase()
             if (selfEchoCache.containsKey("$normTitle|$lowItem")) continue
-            val dedupKey = "$normTitle|$lowItem"
-            val prevTs = recentDedup[dedupKey]
-            if (prevTs != null && now - prevTs < 20000L) continue
-            recentDedup[dedupKey] = now
+            val itemTs = (item["timestamp"] as? Long) ?: sbn.postTime
+            val exactKey = "$normTitle|$lowItem|${{itemTs / 1000L}}"
+            val prevExact = recentDedup[exactKey]
+            if (prevExact != null && now - prevExact < 60000L) continue
+            val burstKey = "$normTitle|$lowItem"
+            val prevBurst = recentDedup[burstKey]
+            if (prevBurst != null && now - prevBurst < 3500L) continue
+            recentDedup[exactKey] = now
+            recentDedup[burstKey] = now
             freshItems.add(item)
         }}
         if (recentDedup.size > 250) {{
@@ -2092,7 +2195,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     }}
                 }}
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
-                if (lockAutoReply && matched.autoReplyEnabled) {{
+                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false)
+                val canQuickReply = hasReplyAction || replyByKey.containsKey(sbn.key) || replyByTitle.containsKey(normTitle)
+                if (lockAutoReply && !globalPaused && matched.autoReplyEnabled && canQuickReply) {{
                     handledByNative = true
                 }}
                 scheduleNativeFlush(matched, settingsJson)

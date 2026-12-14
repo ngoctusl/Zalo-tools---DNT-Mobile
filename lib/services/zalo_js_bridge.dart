@@ -1710,7 +1710,38 @@ class ZaloJsBridge {
     }
   }
 
-  window.__zaloWatchSendReply = async function(replyText, quoteId, quoteText, zaloId) {
+  async function ensureActiveConversationMatches(targetName, zaloId) {
+    var wanted = (targetName || '').toString().trim();
+    if (!wanted) return true;
+    var activeNow = getActiveChatFullName();
+    if (activeNow && titlesMatch(activeNow, wanted, false) >= 85) {
+      return true;
+    }
+    if (window.__zaloWatchOpenConversation) {
+      try {
+        await window.__zaloWatchOpenConversation(wanted, (zaloId || '').toString().trim());
+      } catch (e) {}
+      await new Promise(function(r) { setTimeout(r, 850); });
+    }
+    var activeAfter = getActiveChatFullName();
+    if (activeAfter && titlesMatch(activeAfter, wanted, false) >= 85) {
+      return true;
+    }
+    postToFlutter({
+      type: 'reply_sent',
+      ok: false,
+      error: 'target_mismatch',
+      expected: wanted,
+      actual: activeAfter || ''
+    });
+    return false;
+  }
+
+  window.__zaloWatchSendReply = async function(replyText, quoteId, quoteText, zaloId, targetName) {
+    if (targetName) {
+      var matched = await ensureActiveConversationMatches(targetName, zaloId || '');
+      if (!matched) return false;
+    }
     if (zaloId) {
       var okRam = await sendViaZaloChatController(zaloId, replyText, quoteText || '');
       if (okRam) return true;
@@ -1726,9 +1757,10 @@ class ZaloJsBridge {
         postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'empty_data' });
         return false;
       }
-      if (window.__zaloWatchOpenConversation) {
-        await window.__zaloWatchOpenConversation(targetName || '', zaloId || '');
-        await new Promise(function(r) { setTimeout(r, 750); });
+      var matchedFileTarget = await ensureActiveConversationMatches(targetName || '', zaloId || '');
+      if (!matchedFileTarget) {
+        postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'target_mismatch' });
+        return false;
       }
       var binStr = atob(base64Data);
       var len = binStr.length;
@@ -1856,6 +1888,16 @@ class ZaloJsBridge {
       if (idx >= items.length) return;
       var cur = items[idx++];
       var zid = (cur.zaloId || '').toString().trim();
+      var tName = (cur.targetName || '').toString().trim();
+      if (tName) {
+        var matched = await ensureActiveConversationMatches(tName, zid);
+        if (!matched) {
+          if (idx < items.length) {
+            setTimeout(next, 600);
+          }
+          return;
+        }
+      }
       var wantDomQuote = !!(cur.quoteMessageId && findMessageBubbleForQuote(cur.quoteMessageId, cur.quoteMessageText || ''));
       if (zid && !wantDomQuote) {
         var sentRam = await sendViaZaloChatController(zid, cur.replyText || '', cur.quoteMessageText || '');

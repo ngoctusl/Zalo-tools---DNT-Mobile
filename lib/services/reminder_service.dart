@@ -330,6 +330,17 @@ class ReminderService {
     );
   }
 
+  /// ID thông báo cố định theo từng hội thoại (khớp 100% với Native Kotlin)
+  /// để cập nhật gọn trên cùng 1 thẻ thông báo khi AI trả lời xong, tránh lặp nhiều thẻ.
+  static int conversationNotificationId(String targetName) {
+    final key = targetName.trim().toLowerCase();
+    var h = 0;
+    for (var i = 0; i < key.length; i++) {
+      h = ((h * 31) + key.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return 700000 + (h % 20000);
+  }
+
   /// Thông báo tức thời kèm đọc giọng nói Tiếng Việt ngay lập tức
   Future<void> notifyInstantVoice({
     required String title,
@@ -342,18 +353,21 @@ class ReminderService {
   }) async {
     await initialize();
     _speechRate = speechRate.clamp(0.25, 0.85);
-    final notifId = 900000 + (DateTime.now().millisecondsSinceEpoch % 50000);
+    final notifId = conversationNotificationId(
+      sourceTarget.trim().isNotEmpty ? sourceTarget : title,
+    );
+    final formattedBody = body.trim().startsWith('📩') ? body.trim() : '📩 ${body.trim()}';
     final details = _buildDetails(
       title: '💬 $title',
-      body: body,
-      summaryText: '$sourceTarget • Thông báo tức thời',
+      body: formattedBody,
+      summaryText: '$sourceTarget • Tin nhắn mới',
       mode: ReminderAlertMode.voiceVi,
     );
     try {
       await _plugin.show(
         notifId,
         '💬 $title',
-        body,
+        formattedBody,
         details,
         payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
       );
@@ -366,6 +380,65 @@ class ReminderService {
         speechRate: _speechRate,
         volume: voiceVolume,
       );
+    }
+  }
+
+  /// Hiển thị / cập nhật thông báo hợp nhất (Tin đến + AI đã trả lời) trên điện thoại
+  Future<void> showAutoReplyNotification({
+    required String targetName,
+    required String replyText,
+    String incomingSummary = '',
+    String usedApiName = '',
+  }) async {
+    final cleanTarget = targetName.trim();
+    final cleanReply = replyText.trim();
+    if (cleanTarget.isEmpty || cleanReply.isEmpty) return;
+    await initialize();
+    final notifId = conversationNotificationId(cleanTarget);
+    final cleanIncoming = incomingSummary.trim();
+    final title = '🤖 Đã trả lời • $cleanTarget';
+    final compactLine = '💬 $cleanReply';
+    final bigBody = cleanIncoming.isNotEmpty
+        ? '📩 Tin đến: $cleanIncoming\n💬 AI đã trả lời: $cleanReply'
+        : '💬 AI đã trả lời: $cleanReply';
+    final summary = usedApiName.trim().isNotEmpty
+        ? '$cleanTarget • $usedApiName'
+        : '$cleanTarget • Đã tự trả lời';
+
+    final androidDetails = AndroidNotificationDetails(
+      'zalo_dnt_auto_reply_v1',
+      'Tin nhắn & Phản hồi AI Zalo',
+      channelDescription:
+          'Hiển thị gọn gàng cả tin nhắn đến và nội dung AI đã tự động trả lời',
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      playSound: false,
+      enableVibration: false,
+      autoCancel: true,
+      styleInformation: BigTextStyleInformation(
+        bigBody,
+        contentTitle: title,
+        summaryText: summary,
+      ),
+    );
+    const iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: false,
+      presentSound: false,
+    );
+    try {
+      await _plugin.show(
+        notifId,
+        title,
+        compactLine,
+        NotificationDetails(android: androidDetails, iOS: iosDetails),
+        payload: jsonEncode({
+          'target': cleanTarget,
+          'snippet': cleanReply,
+        }),
+      );
+    } catch (e) {
+      debugPrint('showAutoReplyNotification error: $e');
     }
   }
 

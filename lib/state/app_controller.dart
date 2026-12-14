@@ -322,6 +322,7 @@ class AppController extends ChangeNotifier {
     required String replyText,
     String triggerSummary = '',
     String usedApiName = '',
+    bool showPhoneNotification = true,
   }) async {
     final entry = AppNotificationLog(
       id: '${DateTime.now().microsecondsSinceEpoch}_rep',
@@ -348,6 +349,14 @@ class AppController extends ChangeNotifier {
         notificationLogs.map((n) => n.copyWith(isRead: true)).toList();
     await _storage.saveNotificationLogs(notificationLogs);
     notifyListeners();
+    if (showPhoneNotification) {
+      unawaited(_reminderService.showAutoReplyNotification(
+        targetName: targetName,
+        replyText: replyText,
+        incomingSummary: triggerSummary,
+        usedApiName: usedApiName,
+      ));
+    }
   }
 
   Future<void> deleteNotificationLog(String id) async {
@@ -555,6 +564,7 @@ class AppController extends ChangeNotifier {
           replyText: content,
           triggerSummary: triggerSummary,
           usedApiName: usedApi,
+          showPhoneNotification: false,
         );
       }
     }
@@ -2367,6 +2377,7 @@ class AppController extends ChangeNotifier {
                     'quoteMessageId': r.quoteMessageId.trim(),
                     'quoteMessageText': r.quoteMessageText.trim(),
                     'zaloId': target.zaloId.trim(),
+                    'targetName': targetName,
                   })
               .toList();
           await _webController?.evaluateJavascript(
