@@ -51,7 +51,8 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       if (_controller.settings.autoPauseZaloWeb &&
-          !_controller.settings.pauseZaloWebForPhoneNotif) {
+          !_controller.settings.pauseZaloWebForPhoneNotif &&
+          !_controller.isBackgroundWakeActive) {
         _controller.setPauseZaloWebForPhoneNotif(true);
       }
     }

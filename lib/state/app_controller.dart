@@ -159,7 +159,15 @@ class AppController extends ChangeNotifier {
   final List<MonitoredTarget> _pendingWakeSharedSources = [];
   final List<_PendingWakeFileJob> _pendingWakeFileJobs = [];
   bool _restoreWebPausedAfterWake = false;
+  bool _pendingSilentCatalogSync = false;
+  bool _wakeCatalogLoaded = false;
+  bool _wakeFinalMsgCheckDone = false;
+  DateTime? _lastSilentCatalogWakeAt;
+  DateTime? _webLastUnpausedAt;
   Timer? _wakeRepauseTimer;
+  Timer? _wakeIdlePollTimer;
+
+  bool get isBackgroundWakeActive => _restoreWebPausedAfterWake;
 
   bool isLearningPersona(String targetId) =>
       learningPersonaTargetIds.contains(targetId);
@@ -235,6 +243,25 @@ class AppController extends ChangeNotifier {
     isInitialized = true;
     _restartTimer();
     notifyListeners();
+
+    // Tự động kiểm tra lúc khởi động: nếu thiếu danh bạ RAM hoặc nhiều avatar đã hết hạn, tự đánh thức ngầm 1 nhịp để cập nhật
+    if (settings.pauseZaloWebForPhoneNotif && settings.autoScanEnabled) {
+      final ramCount = targets.where((t) => t.zaloId.trim().isNotEmpty).length;
+      final httpAvatars = targets
+          .where((t) => t.avatarUrl.trim().startsWith('http'))
+          .toList();
+      final expiredCount =
+          httpAvatars.where((t) => _isAvatarUrlExpired(t.avatarUrl)).length;
+      final needsRefresh = ramCount < 15 ||
+          (httpAvatars.isNotEmpty && expiredCount * 3 >= httpAvatars.length);
+      if (needsRefresh) {
+        Future.delayed(const Duration(seconds: 2), () {
+          unawaited(scheduleSilentCatalogWake(
+            reason: 'tự cập nhật danh bạ & ảnh đại diện mới',
+          ));
+        });
+      }
+    }
   }
 
   void setTabIndex(int index) {
@@ -243,7 +270,23 @@ class AppController extends ChangeNotifier {
         !settings.pauseZaloWebForPhoneNotif &&
         _pendingLearnTargetId.isEmpty &&
         !_restoreWebPausedAfterWake) {
-      unawaited(setPauseZaloWebForPhoneNotif(true));
+      final justOpened = _webLastUnpausedAt != null &&
+          DateTime.now().difference(_webLastUnpausedAt!).inSeconds < 10;
+      final isWorking = isSyncingTargets ||
+          isAnalyzing ||
+          isDownloadingFile ||
+          _webDebounceBuffers.isNotEmpty ||
+          justOpened;
+      if (isWorking) {
+        // Đợi tải/phân tích xong hẳn (và quét nốt tin mới) rồi mới tự ngắt
+        _restoreWebPausedAfterWake = true;
+        _wakeCatalogLoaded = !isSyncingTargets && !justOpened;
+        _wakeFinalMsgCheckDone = false;
+        _armWakeSafetyTimeout(seconds: 60);
+        _scheduleWakeCompletionCheck();
+      } else {
+        unawaited(setPauseZaloWebForPhoneNotif(true));
+      }
     }
     currentTabIndex = index;
     if (index == 4 && unreadNotificationCount > 0) {
@@ -558,18 +601,45 @@ class AppController extends ChangeNotifier {
     return added;
   }
 
+  Future<void> scheduleSilentCatalogWake({
+    String reason = 'đồng bộ danh bạ & ảnh đại diện',
+    bool force = false,
+  }) async {
+    final now = DateTime.now();
+    if (!force &&
+        _lastSilentCatalogWakeAt != null &&
+        now.difference(_lastSilentCatalogWakeAt!).inMinutes < 8) {
+      return;
+    }
+    _lastSilentCatalogWakeAt = now;
+    _pendingSilentCatalogSync = true;
+    if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
+      await triggerScanNow();
+      _pendingSilentCatalogSync = false;
+      return;
+    }
+    _restoreWebPausedAfterWake = true;
+    _wakeCatalogLoaded = false;
+    _wakeFinalMsgCheckDone = false;
+    isSyncingTargets = true;
+    loadingMessage = 'Đang tự đánh thức ngầm Zalo Web để $reason...';
+    statusLog = 'Đang tự đánh thức ngầm Zalo Web để $reason (chờ tải xong mới ngắt)...';
+    notifyListeners();
+    await setPauseZaloWebForPhoneNotif(false);
+    _armWakeSafetyTimeout(seconds: 60);
+  }
+
   Future<void> syncTargetsNow({bool openWebIfPaused = false}) async {
     await syncTargetsFromPhoneNotifications();
     if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
       await triggerScanNow();
       return;
     }
-    if (openWebIfPaused) {
-      currentTabIndex = 0;
-      statusLog = 'Đang mở Zalo Web để tải nhanh toàn bộ danh sách hội thoại...';
-      notifyListeners();
-      await setPauseZaloWebForPhoneNotif(false);
-    }
+    // Tự đánh thức ngầm Zalo Web ngay tại tab hiện tại (không bắt người dùng chuyển tab) rồi tự ngắt khi xong
+    await scheduleSilentCatalogWake(
+      reason: 'cập nhật danh sách & ảnh đại diện',
+      force: true,
+    );
   }
 
   Future<void> onWebViewPageReady() async {
@@ -581,8 +651,10 @@ class AppController extends ChangeNotifier {
         }
       });
     }
-    if (_pendingWakeSharedSources.isNotEmpty || _pendingWakeFileJobs.isNotEmpty) {
-      Future.delayed(const Duration(milliseconds: 2200), () {
+    if (_pendingSilentCatalogSync ||
+        _pendingWakeSharedSources.isNotEmpty ||
+        _pendingWakeFileJobs.isNotEmpty) {
+      Future.delayed(const Duration(milliseconds: 2000), () {
         unawaited(_runPendingWakeJobs());
       });
     }
@@ -995,8 +1067,14 @@ class AppController extends ChangeNotifier {
   }
 
   void requestRefreshTargetAvatar(MonitoredTarget t) {
+    if (t.zaloId.trim().isEmpty) return;
     final wc = _webController;
-    if (wc == null || t.zaloId.trim().isEmpty) return;
+    if (wc == null || settings.pauseZaloWebForPhoneNotif) {
+      unawaited(scheduleSilentCatalogWake(
+        reason: 'làm mới ảnh đại diện hết hạn',
+      ));
+      return;
+    }
     final key = t.zaloId.trim();
     final last = _avatarRefreshRequestedAt[key];
     final now = DateTime.now();
@@ -1208,6 +1286,14 @@ class AppController extends ChangeNotifier {
         });
       targets = _sanitizeTargetsList(targets);
       _storage.saveTargets(targets);
+      if (isSyncingTargets) {
+        isSyncingTargets = false;
+        loadingMessage = '';
+      }
+      if (_restoreWebPausedAfterWake) {
+        _wakeCatalogLoaded = true;
+        _scheduleWakeCompletionCheck();
+      }
       notifyListeners();
     }
 
@@ -1295,15 +1381,27 @@ class AppController extends ChangeNotifier {
     return targets[idx].myRoleNote.trim();
   }
 
+  bool _isGroupTargetName(String targetName) {
+    final idx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    if (idx < 0) return true;
+    return targets[idx].isGroup;
+  }
+
   String _buildFileVoiceSummary({
     required String targetName,
     required String fileName,
     required String voiceSummary,
     required String summary,
+    bool isGroup = true,
   }) {
+    final srcPhrase = isGroup ? 'Nhóm $targetName' : targetName;
     var text = voiceSummary.trim().isNotEmpty ? voiceSummary.trim() : summary.trim();
     if (text.isEmpty) {
-      return 'Nhóm $targetName vừa gửi một tài liệu mới.';
+      return isGroup
+          ? '$srcPhrase vừa gửi một tài liệu mới.'
+          : '$srcPhrase vừa gửi cho bạn một tài liệu mới.';
     }
 
     final cleanName = fileName.trim();
@@ -1330,12 +1428,16 @@ class AppController extends ChangeNotifier {
         .trim();
 
     if (text.isEmpty) {
-      return 'Nhóm $targetName vừa gửi một tài liệu mới.';
+      return isGroup
+          ? '$srcPhrase vừa gửi một tài liệu mới.'
+          : '$srcPhrase vừa gửi cho bạn một tài liệu mới.';
     }
     if (!text.toLowerCase().contains(targetName.toLowerCase()) &&
         targetName.isNotEmpty &&
         targetName != 'Phân tích thủ công') {
-      return 'Nhóm $targetName gửi tài liệu: $text';
+      return isGroup
+          ? '$srcPhrase gửi tài liệu: $text'
+          : '$srcPhrase vừa gửi tài liệu: $text';
     }
     return text;
   }
@@ -1351,19 +1453,21 @@ class AppController extends ChangeNotifier {
     MessageImportance importance = MessageImportance.medium,
     String? fallbackSpoken,
   }) async {
+    final matchedIdx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    final matchedTarget = matchedIdx >= 0 ? targets[matchedIdx] : null;
+    final isGrp = matchedTarget?.isGroup ?? true;
+    final srcQuote = isGrp ? 'Nhóm "$targetName"' : '"$targetName"';
     if (settings.strictPersonalFilter &&
         settings.hasUserProfile &&
         !isRelevantToUser &&
         newTasks.isEmpty &&
         newReminders.isEmpty) {
-      statusLog = 'Nhóm "$targetName": tin không liên quan trực tiếp đến bạn (đã bỏ qua báo thức).';
+      statusLog = '$srcQuote: tin không liên quan trực tiếp đến bạn (đã bỏ qua báo thức).';
       notifyListeners();
       return;
     }
-    final matchedIdx = targets.indexWhere(
-      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
-    );
-    final matchedTarget = matchedIdx >= 0 ? targets[matchedIdx] : null;
     final level = alertLevel ?? matchedTarget?.alertLevel ?? MonitorAlertLevel.phoneNotification;
     final targetSpeakEnabled =
         matchedTarget?.speakNotification ?? level.shouldSpeakVoice;
@@ -1382,14 +1486,16 @@ class AppController extends ChangeNotifier {
         matchedTarget?.minNotifyImportance ?? settings.minNotifyImportance;
     if (!threshold.allows(effectiveImportance)) {
       statusLog =
-          'Nhóm "$targetName": tin mức ${effectiveImportance.shortLabel} (dưới ngưỡng "${threshold.shortLabel}", bỏ qua thông báo).';
+          '$srcQuote: tin mức ${effectiveImportance.shortLabel} (dưới ngưỡng "${threshold.shortLabel}", bỏ qua thông báo).';
       notifyListeners();
       return;
     }
 
     final defaultSpoken = (fallbackSpoken != null && fallbackSpoken.trim().isNotEmpty)
         ? fallbackSpoken.trim()
-        : 'Nhóm $targetName vừa có tin nhắn mới. $summary';
+        : (isGrp
+            ? 'Nhóm $targetName vừa có tin nhắn mới. $summary'
+            : '$targetName vừa nhắn tin mới. $summary');
     final spoken = settings.smartVoiceSummaryEnabled &&
             voiceSummary.trim().isNotEmpty
         ? voiceSummary.trim()
@@ -2286,6 +2392,9 @@ class AppController extends ChangeNotifier {
     } finally {
       _analyzingTargetKeys.remove(targetKeyLow);
       isAnalyzing = _analyzingTargetKeys.isNotEmpty;
+      if (_restoreWebPausedAfterWake) {
+        _scheduleWakeCompletionCheck();
+      }
       notifyListeners();
     }
   }
@@ -2345,11 +2454,13 @@ class AppController extends ChangeNotifier {
 
       final payload =
           FileParserService.parseBytes(fileName, bytes, mimeHint: mimeHint);
+      final targetIsGroup = _isGroupTargetName(targetName);
       final res = await _ai.analyzeFile(
         settings: settings,
         payload: payload,
         targetName: targetName,
         myRoleNote: _roleNoteForTarget(targetName),
+        isGroup: targetIsGroup,
       );
 
       final kbTextBuf = StringBuffer();
@@ -2469,6 +2580,7 @@ class AppController extends ChangeNotifier {
         fileName: fileName,
         voiceSummary: res.voiceSummary,
         summary: res.summary,
+        isGroup: targetIsGroup,
       );
       await _dispatchSmartAlerts(
         targetName: targetName,
@@ -2939,35 +3051,132 @@ class AppController extends ChangeNotifier {
     }
     if (settings.pauseZaloWebForPhoneNotif || _webController == null) {
       _restoreWebPausedAfterWake = true;
+      _wakeCatalogLoaded = true;
+      _wakeFinalMsgCheckDone = false;
       statusLog =
           'Đánh thức nhanh Zalo Web để tải công văn mới từ nguồn "${source.name}"...';
       notifyListeners();
       await setPauseZaloWebForPhoneNotif(false);
-      _armWakeRepauseTimer(seconds: 22);
+      _armWakeSafetyTimeout(seconds: 60);
     } else {
       await _runPendingWakeJobs();
     }
   }
 
-  void _armWakeRepauseTimer({int seconds = 18}) {
+  void _armWakeSafetyTimeout({int seconds = 60}) {
     _wakeRepauseTimer?.cancel();
     if (!_restoreWebPausedAfterWake) return;
+    // Chỉ là bảo hiểm tối đa nếu mạng đơ; bình thường sẽ ngắt ngay khi tải xong hoàn toàn
     _wakeRepauseTimer = Timer(Duration(seconds: seconds), () async {
       if (!_restoreWebPausedAfterWake) return;
       _restoreWebPausedAfterWake = false;
+      _pendingSilentCatalogSync = false;
+      isSyncingTargets = false;
+      loadingMessage = '';
       if (_pendingLearnTargetId.isEmpty &&
           settings.autoPauseZaloWeb &&
           currentTabIndex != 0) {
         await setPauseZaloWebForPhoneNotif(true);
-        statusLog = 'Đã đồng bộ xong công văn và tự ngắt Zalo Web để giữ thông báo ĐT.';
+        statusLog = 'Đã hoàn tất phiên đồng bộ ngầm và tự ngắt Zalo Web.';
         notifyListeners();
       }
     });
   }
 
+  void _scheduleWakeCompletionCheck() {
+    _wakeIdlePollTimer?.cancel();
+    if (!_restoreWebPausedAfterWake) return;
+    _wakeIdlePollTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(_tryCompleteWakeAndRepause());
+    });
+  }
+
+  Future<void> _tryCompleteWakeAndRepause() async {
+    if (!_restoreWebPausedAfterWake) return;
+    // Chưa xong nếu còn tác vụ đồng bộ, phân tích AI, tải file, gom tin nhắn hay gửi công văn
+    final stillBusy = _pendingSilentCatalogSync ||
+        _pendingWakeSharedSources.isNotEmpty ||
+        _pendingWakeFileJobs.isNotEmpty ||
+        isSyncingTargets ||
+        _analyzingTargetKeys.isNotEmpty ||
+        isDownloadingFile ||
+        _webDebounceBuffers.isNotEmpty ||
+        _deferredReplyMessages.isNotEmpty ||
+        !_wakeCatalogLoaded;
+    if (stillBusy) {
+      _scheduleWakeCompletionCheck();
+      return;
+    }
+
+    // Quét chốt 1 vòng tất cả hội thoại đang theo dõi qua RAM API để KHÔNG BỎ LỠ tin nhắn mới nào xuất hiện trong lúc Zalo Web đang mở!
+    if (!_wakeFinalMsgCheckDone && _webController != null) {
+      _wakeFinalMsgCheckDone = true;
+      try {
+        final monitoredForBg = targets
+            .where((t) =>
+                (t.isMonitored || t.isSharedSource) && t.zaloId.trim().isNotEmpty)
+            .map((t) => {
+                  'zaloId': t.zaloId.trim(),
+                  'name': t.name,
+                  'isGroup': t.isGroup,
+                })
+            .toList();
+        if (monitoredForBg.isNotEmpty) {
+          await _webController!.evaluateJavascript(
+            source: ZaloJsBridge.buildScanMonitoredBackgroundCall(monitoredForBg),
+          );
+        }
+      } catch (_) {}
+      // Chờ 3 giây để nếu có tin mới vừa đọc ra thì AI/thông báo kịp chạy rồi mới kiểm tra lại
+      _wakeIdlePollTimer?.cancel();
+      _wakeIdlePollTimer = Timer(const Duration(seconds: 3), () {
+        unawaited(_tryCompleteWakeAndRepause());
+      });
+      return;
+    }
+
+    // Mọi thứ đã tải xong, đọc xong & báo tin xong hoàn toàn -> giờ mới tự ngắt Zalo Web!
+    _wakeRepauseTimer?.cancel();
+    _wakeIdlePollTimer?.cancel();
+    _restoreWebPausedAfterWake = false;
+    if (_pendingLearnTargetId.isEmpty &&
+        settings.autoPauseZaloWeb &&
+        currentTabIndex != 0) {
+      await setPauseZaloWebForPhoneNotif(true);
+      statusLog = 'Đã tải xong danh bạ, kiểm tra tin mới và tự ngắt Zalo Web.';
+      notifyListeners();
+    }
+  }
+
   Future<void> _runPendingWakeJobs() async {
     final wc = _webController;
     if (wc == null) return;
+    if (_pendingSilentCatalogSync) {
+      _pendingSilentCatalogSync = false;
+      try {
+        await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+        await wc.evaluateJavascript(
+          source: 'window.__zaloWatchScanConversations(true);',
+        );
+        final monitoredForBg = targets
+            .where((t) =>
+                (t.isMonitored || t.isSharedSource) && t.zaloId.trim().isNotEmpty)
+            .map((t) => {
+                  'zaloId': t.zaloId.trim(),
+                  'name': t.name,
+                  'isGroup': t.isGroup,
+                })
+            .toList();
+        if (monitoredForBg.isNotEmpty) {
+          await wc.evaluateJavascript(
+            source: ZaloJsBridge.buildScanMonitoredBackgroundCall(monitoredForBg),
+          );
+        }
+      } catch (_) {}
+      isSyncingTargets = false;
+      loadingMessage = '';
+      notifyListeners();
+    }
     if (_pendingWakeSharedSources.isNotEmpty) {
       final batch = List<MonitoredTarget>.from(_pendingWakeSharedSources);
       _pendingWakeSharedSources.clear();
@@ -2996,7 +3205,7 @@ class AppController extends ChangeNotifier {
       }
     }
     if (_restoreWebPausedAfterWake) {
-      _armWakeRepauseTimer(seconds: 12);
+      _scheduleWakeCompletionCheck();
     }
   }
 
@@ -3071,11 +3280,13 @@ class AppController extends ChangeNotifier {
     if (settings.pauseZaloWebForPhoneNotif || _webController == null) {
       _pendingWakeFileJobs.add(_PendingWakeFileJob(target: target, docs: docs));
       _restoreWebPausedAfterWake = true;
+      _wakeCatalogLoaded = true;
+      _wakeFinalMsgCheckDone = false;
       statusLog =
           'Đánh thức nhanh Zalo Web để gửi kèm ${docs.length} công văn tới "${target.name}"...';
       notifyListeners();
       await setPauseZaloWebForPhoneNotif(false);
-      _armWakeRepauseTimer(seconds: 25);
+      _armWakeSafetyTimeout(seconds: 60);
       return;
     }
 
@@ -4220,6 +4431,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setPauseZaloWebForPhoneNotif(bool paused) async {
+    if (!paused) {
+      _webLastUnpausedAt = DateTime.now();
+    }
     if (paused) {
       final wc = _webController;
       _webController = null;

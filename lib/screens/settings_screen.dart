@@ -1415,7 +1415,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               border: Border.all(color: AppTheme.border),
                             ),
                             child: const Text(
-                              'Chưa có file nào được tự động tải từ Zalo. Khi các nhóm theo dõi gửi tài liệu/công văn phù hợp, file sẽ xuất hiện gọn tại đây để bạn kiểm soát.',
+                              'Chưa có file nào được tự động tải từ Zalo. Khi các nhóm hoặc người dùng theo dõi gửi tài liệu, công văn hoặc ảnh chụp phù hợp, file sẽ xuất hiện tại đây.',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 color: AppTheme.textSecondary,
@@ -1740,7 +1740,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             fontSize: 13.5, fontWeight: FontWeight.w600),
                       ),
                       subtitle: const Text(
-                        'AI tự trích xuất ngày giờ họp, hạn nộp từ nhóm theo dõi',
+                        'AI tự trích xuất ngày giờ họp, hạn nộp từ nhóm & người dùng theo dõi',
                         style: TextStyle(fontSize: 12),
                       ),
                       value: _autoScheduleReminders,
@@ -1945,12 +1945,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(
-                        'Tự mở nhóm theo dõi có tin mới',
+                        'Tự mở hội thoại thiếu ID khi có tin mới',
                         style: TextStyle(
                             fontSize: 13.5, fontWeight: FontWeight.w600),
                       ),
                       subtitle: const Text(
-                        'Tự chuyển sang nhóm có tin chưa đọc hoặc tin mới thay đổi để phân tích & trả lời',
+                        'Các hội thoại đã đồng bộ danh bạ sẽ đọc ngầm qua API (không mở chat, giữ nguyên bóng chat Zalo ĐT); chỉ mở dự phòng nếu thiếu zaloId.',
                         style: TextStyle(fontSize: 11.5),
                       ),
                       value: _autoOpenUnread,

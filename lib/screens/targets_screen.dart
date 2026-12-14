@@ -31,18 +31,92 @@ class _TargetsScreenState extends State<TargetsScreen> {
     });
   }
 
+  static const List<Color> _zaloAvatarPalette = [
+    Color(0xFF0068FF),
+    Color(0xFF0EA5E9),
+    Color(0xFF10B981),
+    Color(0xFFF59E0B),
+    Color(0xFFEF4444),
+    Color(0xFF8B5CF6),
+    Color(0xFFEC4899),
+    Color(0xFF14B8A6),
+  ];
+
+  bool _isDefaultZaloAvatarUrl(String url) {
+    final low = url.trim().toLowerCase();
+    if (low.isEmpty) return true;
+    return low.contains('default_avatar') ||
+        low.contains('default-avatar') ||
+        low.contains('ava_default') ||
+        low.contains('no-avatar') ||
+        low.contains('no_avatar') ||
+        low.contains('/0/0/0/');
+  }
+
+  String _initialsFromName(String rawName) {
+    final words = rawName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return '?';
+    if (words.length == 1) {
+      final w = words.first;
+      return w.length >= 2 ? w.substring(0, 2).toUpperCase() : w.toUpperCase();
+    }
+    final first = words.first.characters.first;
+    final last = words.last.characters.first;
+    return '$first$last'.toUpperCase();
+  }
+
+  Color _avatarColorForTarget(MonitoredTarget t) {
+    final seed = (t.zaloId.trim().isNotEmpty ? t.zaloId : t.name).codeUnits;
+    var hash = 0;
+    for (final c in seed) {
+      hash = ((hash * 31) + c) & 0x7FFFFFFF;
+    }
+    return _zaloAvatarPalette[hash % _zaloAvatarPalette.length];
+  }
+
   Widget _buildFallbackAvatar(MonitoredTarget t) {
+    final bgColor = _avatarColorForTarget(t);
+    if (t.isGroup) {
+      return Container(
+        width: 46,
+        height: 46,
+        decoration: BoxDecoration(
+          color: bgColor.withOpacity(0.16),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: bgColor.withOpacity(0.32), width: 1),
+        ),
+        child: Icon(
+          Icons.groups_rounded,
+          color: bgColor,
+          size: 23,
+        ),
+      );
+    }
+    final initials = _initialsFromName(t.name);
     return Container(
       width: 46,
       height: 46,
+      alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: t.isMonitored ? AppTheme.primary : const Color(0xFFE2E8F0),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [bgColor, bgColor.withOpacity(0.78)],
+        ),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Icon(
-        t.isGroup ? Icons.groups_rounded : Icons.person_rounded,
-        color: t.isMonitored ? Colors.white : AppTheme.textSecondary,
-        size: 22,
+      child: Text(
+        initials,
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.w700,
+          fontSize: 16,
+          letterSpacing: 0.3,
+        ),
       ),
     );
   }
@@ -105,7 +179,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
   Widget _buildTargetAvatar(MonitoredTarget t) {
     final url = t.avatarUrl.trim();
     Widget imageWidget;
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if ((url.startsWith('http://') || url.startsWith('https://')) && !_isDefaultZaloAvatarUrl(url)) {
       imageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Image.network(
@@ -779,22 +853,14 @@ class _TargetsScreenState extends State<TargetsScreen> {
                   )
                 : const Icon(Icons.refresh_rounded),
             onPressed: c.isSyncingTargets ? null : () async {
-              final added = await c.syncTargetsFromPhoneNotifications();
-              if (!c.settings.pauseZaloWebForPhoneNotif) {
-                await c.triggerScanNow();
-              } else if (context.mounted) {
+              await c.syncTargetsNow();
+              if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
+                  const SnackBar(
                     content: Text(
-                      added > 0
-                          ? 'Đã thêm nhanh $added hội thoại từ thông báo Zalo máy.'
-                          : 'Zalo Web đang ngắt để giữ thông báo ĐT. Bấm "Tải từ Web" nếu muốn lấy toàn bộ danh sách.',
+                      'Đang tự đồng bộ ngầm danh sách & ảnh đại diện (không cần chuyển tab)...',
                     ),
-                    action: SnackBarAction(
-                      label: 'Tải từ Web',
-                      onPressed: () => c.syncTargetsNow(openWebIfPaused: true),
-                    ),
-                    duration: const Duration(seconds: 4),
+                    duration: Duration(seconds: 3),
                   ),
                 );
               }
@@ -1247,7 +1313,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                           .toList();
                                       if (available.isEmpty) {
                                         return const Text(
-                                          'Chưa có nhóm nào bật "Làm nguồn chung". Hãy bật ở nhóm Trường / Chuyên môn trước.',
+                                          'Chưa có hội thoại nào bật "Làm nguồn chung". Hãy bật ở nhóm Trường / Chuyên môn trước.',
                                           style: TextStyle(
                                             fontSize: 11.5,
                                             color: AppTheme.textSecondary,
@@ -1298,9 +1364,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               ],
                             ),
                           ),
-                          if (t.isMonitored) ...[
-                            const SizedBox(height: 8),
-                            DropdownButtonFormField<MonitorAlertLevel>(
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<MonitorAlertLevel>(
                               initialValue: t.alertLevel,
                               isExpanded: true,
                               decoration: const InputDecoration(
@@ -1617,7 +1682,6 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                               ),
                             ),
-                          ],
                           if (t.autoReplyEnabled) ...[
                             const SizedBox(height: 8),
                             SizedBox(
@@ -1699,9 +1763,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               ),
                             ),
                           ],
-                          if (t.isMonitored) ...[
-                            const SizedBox(height: 8),
-                            Container(
+                          const SizedBox(height: 8),
+                          Container(
                               decoration: BoxDecoration(
                                 color: t.aiPersonaNotes.trim().isNotEmpty
                                     ? const Color(0xFFF0F9FF)
@@ -2027,7 +2090,6 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                               ),
                             ),
-                          ],
                           ],
                         ],
                       ),

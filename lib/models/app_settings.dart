@@ -214,7 +214,7 @@ extension AutoSaveZaloFileModeMeta on AutoSaveZaloFileMode {
       case AutoSaveZaloFileMode.relevantAndOfficialDocs:
         return 'File liên quan đến bạn + Công văn, văn bản, danh sách';
       case AutoSaveZaloFileMode.allFiles:
-        return 'Tự lưu tất cả file nhận được từ nhóm theo dõi';
+        return 'Tự lưu tất cả file nhận được từ hội thoại đang theo dõi';
     }
   }
 

@@ -420,7 +420,7 @@ class _FilesScreenState extends State<FilesScreen> {
         icon: Icons.insert_drive_file_rounded,
         title: 'Chưa có tài liệu nào được phân tích',
         message:
-            'Khi nhóm theo dõi gửi PDF, Word, Excel hoặc Ảnh, AI sẽ tự động tải, tóm tắt và cho phép mở xem ngay tại đây.',
+            'Khi nhóm hoặc người dùng theo dõi gửi PDF, Word, Excel hoặc Ảnh, AI sẽ tự động tải, tóm tắt và cho phép mở xem ngay tại đây.',
         action: FilledButton.icon(
           onPressed: _pickAndAnalyzeLocalFile,
           icon: const Icon(Icons.upload_file_rounded, size: 18),

@@ -574,7 +574,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
   "isRelevantToUser": true,
   "importance": "high | medium | low (high = việc gấp, lịch họp, hạn nộp, chỉ đạo trực tiếp hoặc công văn quan trọng; medium = thông báo/công việc thường hoặc trao đổi có thông tin hữu ích; low = trò chuyện xã giao, hỏi thăm, cảm ơn, tin không khẩn cấp)",
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
-  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji, KHÔNG đọc tên file đính kèm hay đuôi .pdf/.docx/.xlsx/.jpg) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ nhóm $targetName và nhấn mạnh nếu có việc gấp",
+  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji, KHÔNG đọc tên file đính kèm hay đuôi .pdf/.docx/.xlsx/.jpg, tự viết rõ từ viết tắt quen thuộc như GV->giáo viên, BGH->ban giám hiệu, Đ/c->đồng chí, ko->không, và KHÔNG tự đoán bừa hay đọc vần chữ viết tắt lạ sau tên người như Mb/Gv mà gọi gọn tự nhiên tên người đó) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ ${isGroup ? 'nhóm $targetName' : 'tin nhắn cá nhân của $targetName (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm, hãy nói tự nhiên kiểu $targetName vừa nhắn...)'} và nhấn mạnh nếu có việc gấp",
   "tasks": [
     {
       "title": "Tên đầu việc ngắn gọn",
@@ -776,6 +776,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     required ParsedFilePayload payload,
     required String targetName,
     String myRoleNote = '',
+    bool isGroup = true,
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -787,14 +788,14 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         _buildPersonalContextSection(settings, targetName, myRoleNote);
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích file đính kèm "${payload.fileName}" được gửi trong nhóm/hội thoại Zalo "$targetName".$roleHint
+Phân tích file đính kèm "${payload.fileName}" được gửi từ ${isGroup ? 'nhóm Zalo "$targetName"' : 'tin nhắn cá nhân Zalo của "$targetName"'}.$roleHint
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
   "isRelevantToUser": true,
   "isOfficialDocument": true,
   "importance": "high | medium | low (high = công văn khẩn, lịch họp, hạn nộp, chỉ đạo quan trọng; medium = tài liệu công việc/thông báo thường; low = ảnh/tệp giải trí, xã giao không quan trọng)",
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu). Đặt isOfficialDocument = true nếu đây là công văn, văn bản hành chính, quyết định, thông báo, kế hoạch, báo cáo, quy định, thời khóa biểu, danh sách hoặc bảng dữ liệu; đặt false nếu chỉ là ảnh thường/trò chuyện không phải tài liệu",
-  "voiceSummary": "Đọc tóm tắt trực tiếp nội dung cốt lõi của tài liệu bằng tiếng Việt tự nhiên (1-3 câu, TUYỆT ĐỐI KHÔNG đọc tên file, KHÔNG đọc mã số file hay đuôi .pdf/.docx/.xlsx/.jpg, KHÔNG markdown hay emoji), bắt đầu tự nhiên như: Nhóm $targetName vừa gửi tài liệu về...",
+  "voiceSummary": "Đọc tóm tắt trực tiếp nội dung cốt lõi của tài liệu bằng tiếng Việt tự nhiên (1-3 câu, TUYỆT ĐỐI KHÔNG đọc tên file, KHÔNG đọc mã số file hay đuôi .pdf/.docx/.xlsx/.jpg, KHÔNG markdown hay emoji, tự viết rõ chữ viết tắt phổ biến sang lời nói tự nhiên và KHÔNG đọc chữ viết tắt lạ sau tên người), bắt đầu tự nhiên như: ${isGroup ? 'Nhóm $targetName vừa gửi tài liệu về...' : '$targetName vừa gửi cho bạn tài liệu về... (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm)'}",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
   "reminders": [
