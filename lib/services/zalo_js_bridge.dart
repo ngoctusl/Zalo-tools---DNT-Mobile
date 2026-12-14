@@ -822,12 +822,15 @@ class ZaloJsBridge {
           try {
             var obj = JSON.parse(trimmed);
             if (obj && typeof obj === 'object') {
+              var href = normalizeImgSrc(obj.href || obj.url || obj.hdUrl || obj.thumb || '');
               if (typeof obj.title === 'string' && obj.title.trim()) {
                 var fname = normalizeTitle(obj.title);
-                var href = normalizeImgSrc(obj.href || obj.url || obj.thumb || '');
                 if (fname && !isNoiseFileName(fname)) {
                   attachments.push({ name: fname, url: href, mimeType: '', sizeLabel: '' });
                 }
+              } else if (href && href.indexOf('http') === 0) {
+                var imgId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
+                attachments.push({ name: 'anh_' + imgId + '.jpg', url: href, mimeType: 'image/jpeg', sizeLabel: '' });
               }
               if (typeof obj.description === 'string' && obj.description.trim()) {
                 text = normalizeTitle(obj.description);
@@ -842,12 +845,15 @@ class ZaloJsBridge {
           text = trimmed;
         }
       } else if (rawMsg && typeof rawMsg === 'object') {
+        var h2 = normalizeImgSrc(rawMsg.href || rawMsg.url || rawMsg.hdUrl || rawMsg.thumb || '');
         if (typeof rawMsg.title === 'string' && rawMsg.title.trim()) {
           var f2 = normalizeTitle(rawMsg.title);
-          var h2 = normalizeImgSrc(rawMsg.href || rawMsg.url || rawMsg.thumb || '');
           if (f2 && !isNoiseFileName(f2)) {
             attachments.push({ name: f2, url: h2, mimeType: '', sizeLabel: '' });
           }
+        } else if (h2 && h2.indexOf('http') === 0) {
+          var imgId2 = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
+          attachments.push({ name: 'anh_' + imgId2 + '.jpg', url: h2, mimeType: 'image/jpeg', sizeLabel: '' });
         }
         if (typeof rawMsg.description === 'string') {
           text = normalizeTitle(rawMsg.description);
@@ -996,6 +1002,7 @@ class ZaloJsBridge {
         var rowUidEl = el.querySelector('img[data-ava-uid], [data-ava-uid]');
         var rowUid = rowUidEl ? (rowUidEl.getAttribute('data-ava-uid') || '').trim() : '';
         var memInfo = (rowUid && memCatalog.byId[rowUid]) || memCatalog.byName[key] || null;
+        if (memCatalog.items.length > 0 && !rowUid && !memInfo) return;
         var isGroup = memInfo
           ? !!memInfo.isGroup
           : (!!el.querySelector('[class*="group"], .fa-users, [data-id*="Group"]') || name.indexOf(',') !== -1);

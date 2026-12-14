@@ -885,7 +885,7 @@ class AppController extends ChangeNotifier {
 
   bool _isCorruptedTargetName(String rawName, {String preview = ''}) {
     final n = rawName.trim();
-    if (n.length < 2 || n.length > 120) return true;
+    if (n.length < 2 || n.length > 100) return true;
     if (n.endsWith(':')) return true;
     final low = n.toLowerCase();
     if (low.startsWith('bạn:') || low.startsWith('tôi:')) return true;
@@ -894,10 +894,43 @@ class AppController extends ChangeNotifier {
         .hasMatch(n)) {
       return true;
     }
+    const exactJunk = {
+      'sticker',
+      'hình ảnh',
+      'video',
+      'tập tin',
+      'âm thanh',
+      'danh thiếp',
+      'vị trí',
+      'bản đồ',
+      'tin nhắn từ người lạ',
+      'tin nhắn đã được thu hồi',
+      'cuộc gọi nhỡ',
+      'cuộc gọi đến',
+      'cuộc gọi đi',
+      'chưa đọc',
+      'tất cả',
+      'phân loại',
+      'đã gửi 1 ảnh',
+      'đã gửi 1 tệp',
+      'đã gửi 1 tập tin',
+      'đã thu hồi tin nhắn',
+    };
+    if (exactJunk.contains(low)) return true;
+    if (low.contains('bị chặn khỏi cộng đồng') ||
+        low.contains('tin nhắn đã được thu hồi') ||
+        low.contains('đã rời khỏi nhóm') ||
+        low.contains('đã tham gia nhóm') ||
+        low.contains('đã gửi một ') ||
+        low.contains('đã gửi ảnh') ||
+        low.contains('đã gửi tập tin') ||
+        low.startsWith('[hình ảnh]') ||
+        low.startsWith('[sticker]') ||
+        low.startsWith('[file]')) {
+      return true;
+    }
     final cleanPreview = preview.trim();
-    if (cleanPreview.isNotEmpty &&
-        n.contains(':') &&
-        low == cleanPreview.toLowerCase()) {
+    if (cleanPreview.isNotEmpty && low == cleanPreview.toLowerCase()) {
       return true;
     }
     if (n.contains(': ') &&
@@ -912,15 +945,24 @@ class AppController extends ChangeNotifier {
   }
 
   List<MonitoredTarget> _sanitizeTargetsList(List<MonitoredTarget> rawList) {
+    final hasRamCatalog =
+        rawList.where((t) => t.zaloId.trim().isNotEmpty).length >= 15;
     final out = <MonitoredTarget>[];
     final seen = <String>{};
     for (final t in rawList) {
       final keepImportant = t.isMonitored ||
+          t.isSharedSource ||
+          t.canUseSharedSources ||
           t.knowledgeFiles.isNotEmpty ||
           t.aiPersonaNotes.trim().isNotEmpty;
-      if (!keepImportant &&
-          _isCorruptedTargetName(t.name, preview: t.lastMessagePreview)) {
-        continue;
+      if (!keepImportant) {
+        if (_isCorruptedTargetName(t.name, preview: t.lastMessagePreview)) {
+          continue;
+        }
+        // Khi đã đồng bộ danh bạ thật từ Zalo RAM API, tự dọn sạch mọi dòng rác cũ không có zaloId
+        if (hasRamCatalog && t.zaloId.trim().isEmpty) {
+          continue;
+        }
       }
       final key = t.name.trim().toLowerCase();
       if (key.isEmpty || !seen.add(key)) continue;
@@ -1164,6 +1206,7 @@ class AppController extends ChangeNotifier {
           }
           return a.name.toLowerCase().compareTo(b.name.toLowerCase());
         });
+      targets = _sanitizeTargetsList(targets);
       _storage.saveTargets(targets);
       notifyListeners();
     }
