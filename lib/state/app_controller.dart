@@ -50,6 +50,34 @@ class AppController extends ChangeNotifier {
 
   bool isInitialized = false;
   bool isAnalyzing = false;
+  bool isSyncingTargets = false;
+  bool isDownloadingFile = false;
+  String loadingMessage = '';
+
+  bool get isBusyLoading =>
+      isSyncingTargets ||
+      isDownloadingFile ||
+      isAnalyzing ||
+      isImportingKnowledge ||
+      isAskingAi ||
+      learningPersonaTargetIds.isNotEmpty;
+
+  String get activeLoadingLabel {
+    if (loadingMessage.trim().isNotEmpty) return loadingMessage.trim();
+    if (isDownloadingFile) return 'Đang tải tệp đính kèm...';
+    if (isImportingKnowledge) return 'Đang nạp tài liệu vào Bộ não AI...';
+    if (isSyncingTargets) return 'Đang tải danh sách hội thoại & ảnh đại diện...';
+    if (isAskingAi) return 'AI đang trả lời câu hỏi...';
+    if (learningPersonaTargetIds.isNotEmpty) {
+      return 'AI đang học phong cách giao tiếp...';
+    }
+    if (isAnalyzing) {
+      return statusLog.trim().isNotEmpty
+          ? statusLog.trim()
+          : 'AI đang phân tích dữ liệu...';
+    }
+    return '';
+  }
   String activeChatTitle = '';
   String statusLog = 'Sẵn sàng kết nối Zalo Web.';
   int currentTabIndex = 0;
@@ -87,6 +115,11 @@ class AppController extends ChangeNotifier {
   Future<void> init() async {
     settings = await _storage.loadSettings();
     targets = await _storage.loadTargets();
+    final cleanedTargets = _sanitizeTargetsList(targets);
+    if (cleanedTargets.length != targets.length) {
+      targets = cleanedTargets;
+      await _storage.saveTargets(targets);
+    }
     for (final t in targets) {
       if (t.lastMessagePreview.trim().isNotEmpty) {
         _lastSeenPreviewByTarget[t.name.toLowerCase()] =
@@ -303,19 +336,32 @@ class AppController extends ChangeNotifier {
     final wc = _webController;
     if (wc == null) return;
     if (!silent) {
+      isSyncingTargets = true;
+      loadingMessage = 'Đang tải danh sách hội thoại & ảnh đại diện...';
       statusLog = 'Đang quét hội thoại và tin nhắn Zalo Web...';
       notifyListeners();
     }
     try {
       await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
-      await wc.evaluateJavascript(
-          source: 'window.__zaloWatchScanConversations();');
+      if (!silent) {
+        await wc.evaluateJavascript(
+            source: 'window.__zaloWatchScrollAndScanConversations();');
+      } else {
+        await wc.evaluateJavascript(
+            source: 'window.__zaloWatchScanConversations();');
+      }
       await wc.evaluateJavascript(
           source: 'window.__zaloWatchScanActiveChat();');
     } catch (e) {
       if (!silent) {
         statusLog = 'Lỗi quét Zalo Web: $e';
         unawaited(logError('Lỗi quét Zalo Web', '$e'));
+        notifyListeners();
+      }
+    } finally {
+      if (!silent) {
+        isSyncingTargets = false;
+        loadingMessage = '';
         notifyListeners();
       }
     }
@@ -405,8 +451,8 @@ class AppController extends ChangeNotifier {
     final updated = List<MonitoredTarget>.from(targets);
     for (final item in active) {
       final name = (item['name'] ?? '').toString().trim();
-      if (name.isEmpty) continue;
       final preview = (item['preview'] ?? '').toString().trim();
+      if (_isCorruptedTargetName(name, preview: preview)) continue;
       final isGroup = item['isGroup'] == true;
       final norm = _normalizeTargetTitle(name);
       final idx = updated.indexWhere((t) => _normalizeTargetTitle(t.name) == norm);
@@ -574,29 +620,43 @@ class AppController extends ChangeNotifier {
     required String sender,
     String? mimeHint,
   }) async {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      try {
-        final bytes = await _downloadWithSessionCookies(url);
-        if (bytes != null && bytes.isNotEmpty) {
-          await analyzeFileBytes(
-            fileName: fileName,
-            bytes: bytes,
-            targetName: targetName,
-            sender: sender,
-            mimeHint: mimeHint,
-          );
-          return;
-        }
-      } catch (_) {}
+    isDownloadingFile = true;
+    loadingMessage = 'Đang tải tệp "$fileName"...';
+    notifyListeners();
+    try {
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        try {
+          final bytes = await _downloadWithSessionCookies(url);
+          if (bytes != null && bytes.isNotEmpty) {
+            isDownloadingFile = false;
+            loadingMessage = '';
+            notifyListeners();
+            await analyzeFileBytes(
+              fileName: fileName,
+              bytes: bytes,
+              targetName: targetName,
+              sender: sender,
+              mimeHint: mimeHint,
+            );
+            return;
+          }
+        } catch (_) {}
+      }
+      await _webController?.evaluateJavascript(
+        source: ZaloJsBridge.buildFetchFileCall(
+          url: url,
+          fileName: fileName,
+          targetName: targetName,
+          sender: sender,
+        ),
+      );
+    } finally {
+      if (isDownloadingFile) {
+        isDownloadingFile = false;
+        loadingMessage = '';
+        notifyListeners();
+      }
     }
-    await _webController?.evaluateJavascript(
-      source: ZaloJsBridge.buildFetchFileCall(
-        url: url,
-        fileName: fileName,
-        targetName: targetName,
-        sender: sender,
-      ),
-    );
   }
 
   Future<void> handleJsMessage(String rawJson) async {
@@ -608,8 +668,9 @@ class AppController extends ChangeNotifier {
         _mergeDetectedConversations(data['items'] as List<dynamic>? ?? []);
       } else if (type == 'active_chat') {
         final targetName = (data['targetName'] as String? ?? '').trim();
+        final avatarUrl = (data['avatarUrl'] as String? ?? '').trim();
         final rawMsgs = data['messages'] as List<dynamic>? ?? [];
-        await _processActiveChat(targetName, rawMsgs);
+        await _processActiveChat(targetName, rawMsgs, avatarUrl: avatarUrl);
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
       } else if (type == 'reply_sent') {
@@ -709,48 +770,123 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool _isCorruptedTargetName(String rawName, {String preview = ''}) {
+    final n = rawName.trim();
+    if (n.length < 2 || n.length > 120) return true;
+    if (n.endsWith(':')) return true;
+    final low = n.toLowerCase();
+    if (low.startsWith('bạn:') || low.startsWith('tôi:')) return true;
+    if (RegExp(r'^\d{1,2}:\d{2}$').hasMatch(n)) return true;
+    if (RegExp(r'^\d+\s*(phút|giờ|ngày|tuần|giây)$', caseSensitive: false)
+        .hasMatch(n)) {
+      return true;
+    }
+    final cleanPreview = preview.trim();
+    if (cleanPreview.isNotEmpty &&
+        n.contains(':') &&
+        low == cleanPreview.toLowerCase()) {
+      return true;
+    }
+    if (n.contains(': ') &&
+        (n.endsWith('...') ||
+            n.endsWith('…') ||
+            RegExp(r'\.(pdf|docx?|xlsx?|pptx?|jpg|jpeg|png|webp|zip|rar)\b',
+                    caseSensitive: false)
+                .hasMatch(n))) {
+      return true;
+    }
+    return false;
+  }
+
+  List<MonitoredTarget> _sanitizeTargetsList(List<MonitoredTarget> rawList) {
+    final out = <MonitoredTarget>[];
+    final seen = <String>{};
+    for (final t in rawList) {
+      final keepImportant = t.isMonitored ||
+          t.knowledgeFiles.isNotEmpty ||
+          t.aiPersonaNotes.trim().isNotEmpty;
+      if (!keepImportant &&
+          _isCorruptedTargetName(t.name, preview: t.lastMessagePreview)) {
+        continue;
+      }
+      final key = t.name.trim().toLowerCase();
+      if (key.isEmpty || !seen.add(key)) continue;
+      out.add(t);
+    }
+    return out;
+  }
+
+  bool _isAvatarUrlExpired(String url) {
+    final trimmed = url.trim();
+    if (!trimmed.startsWith('http')) return false;
+    final match = RegExp(r'[?&]time=(\d{9,11})\b').firstMatch(trimmed);
+    if (match == null) return false;
+    final expSec = int.tryParse(match.group(1) ?? '');
+    if (expSec == null) return false;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return expSec < nowSec - 30;
+  }
+
   void _mergeDetectedConversations(List<dynamic> items) {
     var changed = false;
-    final map = {for (final t in targets) t.name.toLowerCase(): t};
+    final sanitized = _sanitizeTargetsList(targets);
+    if (sanitized.length != targets.length) {
+      changed = true;
+    }
+    final map = {for (final t in sanitized) t.name.toLowerCase(): t};
 
     for (final raw in items) {
       if (raw is! Map<String, dynamic>) continue;
       final name = (raw['name'] as String? ?? '').trim();
-      if (name.isEmpty) continue;
-      final key = name.toLowerCase();
       final preview = raw['lastMessagePreview'] as String? ?? '';
+      if (_isCorruptedTargetName(name, preview: preview)) continue;
+      final key = name.toLowerCase();
+      final fromCatalog = raw['fromCatalog'] as bool? ?? false;
+      final isGroupAccurate = raw['isGroupAccurate'] as bool? ?? false;
       final unread = (raw['unreadCount'] as num?)?.toInt() ?? 0;
       final isGroup = raw['isGroup'] as bool? ?? true;
-      final avatarUrl = (raw['avatarUrl'] as String? ?? '').trim();
+      final rawAvatar = (raw['avatarUrl'] as String? ?? '').trim();
+      final avatarUrl = _isAvatarUrlExpired(rawAvatar) ? '' : rawAvatar;
 
       if (map.containsKey(key)) {
         final existing = map[key]!;
-        final cleanPreview = preview.trim();
-        final prevKnown = _lastSeenPreviewByTarget[key] ?? existing.lastMessagePreview.trim();
-        final isFromSelfPreview = cleanPreview.toLowerCase().startsWith('bạn:') ||
-            cleanPreview.toLowerCase().startsWith('tôi:');
-        final previewChanged = cleanPreview.isNotEmpty &&
-            prevKnown.isNotEmpty &&
-            cleanPreview != prevKnown &&
-            !isFromSelfPreview;
+        final nextPreview = fromCatalog ? existing.lastMessagePreview : preview;
+        final nextUnread = fromCatalog ? existing.unreadCount : unread;
 
-        if (cleanPreview.isNotEmpty) {
-          _lastSeenPreviewByTarget[key] = cleanPreview;
+        if (!fromCatalog) {
+          final cleanPreview = preview.trim();
+          final prevKnown = _lastSeenPreviewByTarget[key] ?? existing.lastMessagePreview.trim();
+          final isFromSelfPreview = cleanPreview.toLowerCase().startsWith('bạn:') ||
+              cleanPreview.toLowerCase().startsWith('tôi:');
+          final previewChanged = cleanPreview.isNotEmpty &&
+              prevKnown.isNotEmpty &&
+              cleanPreview != prevKnown &&
+              !isFromSelfPreview;
+
+          if (cleanPreview.isNotEmpty) {
+            _lastSeenPreviewByTarget[key] = cleanPreview;
+          }
+
+          if (existing.isMonitored && (unread > 0 || previewChanged)) {
+            _pendingAutoOpenKeys.add(key);
+          }
         }
 
-        if (existing.isMonitored && (unread > 0 || previewChanged)) {
-          _pendingAutoOpenKeys.add(key);
-        }
+        final existingExpired = _isAvatarUrlExpired(existing.avatarUrl);
+        final nextAvatar = avatarUrl.isNotEmpty
+            ? avatarUrl
+            : (existingExpired ? '' : existing.avatarUrl);
+        final nextIsGroup = isGroupAccurate ? isGroup : existing.isGroup;
 
-        final nextAvatar =
-            avatarUrl.isNotEmpty ? avatarUrl : existing.avatarUrl;
-        if (existing.lastMessagePreview != preview ||
-            existing.unreadCount != unread ||
-            existing.avatarUrl != nextAvatar) {
+        if (existing.lastMessagePreview != nextPreview ||
+            existing.unreadCount != nextUnread ||
+            existing.avatarUrl != nextAvatar ||
+            existing.isGroup != nextIsGroup) {
           map[key] = existing.copyWith(
-            lastMessagePreview: preview,
-            unreadCount: unread,
+            lastMessagePreview: nextPreview,
+            unreadCount: nextUnread,
             avatarUrl: nextAvatar,
+            isGroup: nextIsGroup,
           );
           changed = true;
         }
@@ -1324,7 +1460,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _processActiveChat(
-      String rawTargetName, List<dynamic> rawMsgs) async {
+      String rawTargetName, List<dynamic> rawMsgs, {String avatarUrl = ''}) async {
     var targetName = rawTargetName;
     activeChatTitle = targetName;
     if (targetName.isEmpty) {
@@ -1335,6 +1471,14 @@ class AppController extends ChangeNotifier {
     var targetIndex = targets.indexWhere(
       (t) => t.name.toLowerCase() == targetName.toLowerCase(),
     );
+    if (targetIndex >= 0 &&
+        avatarUrl.isNotEmpty &&
+        targets[targetIndex].avatarUrl != avatarUrl) {
+      targets[targetIndex] =
+          targets[targetIndex].copyWith(avatarUrl: avatarUrl);
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
     if (targetIndex == -1 &&
         (targetName.endsWith('...') || targetName.endsWith('…'))) {
       final prefix = targetName

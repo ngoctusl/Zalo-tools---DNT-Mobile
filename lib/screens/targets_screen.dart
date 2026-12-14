@@ -58,6 +58,25 @@ class _TargetsScreenState extends State<TargetsScreen> {
           width: 46,
           height: 46,
           fit: BoxFit.cover,
+          headers: const {
+            'Referer': 'https://chat.zalo.me/',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          },
+          loadingBuilder: (ctx, child, progress) {
+            if (progress == null) return child;
+            return Container(
+              width: 46,
+              height: 46,
+              color: AppTheme.primarySoft,
+              alignment: Alignment.center,
+              child: const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 1.8),
+              ),
+            );
+          },
           errorBuilder: (_, __, ___) => _buildFallbackAvatar(t),
         ),
       );
@@ -628,9 +647,15 @@ class _TargetsScreenState extends State<TargetsScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Đồng bộ nhanh danh sách từ Zalo ĐT & Zalo Web',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () async {
+            tooltip: 'Đồng bộ nhanh danh sách & ảnh đại diện từ Zalo',
+            icon: c.isSyncingTargets
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+            onPressed: c.isSyncingTargets ? null : () async {
               final added = await c.syncTargetsFromPhoneNotifications();
               if (!c.settings.pauseZaloWebForPhoneNotif) {
                 await c.triggerScanNow();

@@ -159,16 +159,79 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
           final unreadNotifs = _controller.unreadNotificationCount;
           final missingPerms = _controller.permissions.missingCount;
 
+          final isBusy = _controller.isBusyLoading;
+          final loadingText = _controller.activeLoadingLabel;
+
           return Scaffold(
-            body: IndexedStack(
-              index: _controller.currentTabIndex,
+            body: Column(
               children: [
-                ZaloWebScreen(controller: _controller),
-                TargetsScreen(controller: _controller),
-                TasksScreen(controller: _controller),
-                FilesScreen(controller: _controller),
-                NotificationsScreen(controller: _controller),
-                SettingsScreen(controller: _controller),
+                Expanded(
+                  child: IndexedStack(
+                    index: _controller.currentTabIndex,
+                    children: [
+                      ZaloWebScreen(controller: _controller),
+                      TargetsScreen(controller: _controller),
+                      TasksScreen(controller: _controller),
+                      FilesScreen(controller: _controller),
+                      NotificationsScreen(controller: _controller),
+                      SettingsScreen(controller: _controller),
+                    ],
+                  ),
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  child: isBusy
+                      ? Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: AppTheme.primarySoft,
+                            border: const Border(
+                              top: BorderSide(color: AppTheme.border, width: 1),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const LinearProgressIndicator(
+                                minHeight: 2.2,
+                                backgroundColor: Colors.transparent,
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 6),
+                                child: Row(
+                                  children: [
+                                    const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 9),
+                                    Expanded(
+                                      child: Text(
+                                        loadingText.isNotEmpty
+                                            ? loadingText
+                                            : 'Đang tải...',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppTheme.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
             bottomNavigationBar: Container(
