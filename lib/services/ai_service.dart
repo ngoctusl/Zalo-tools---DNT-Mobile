@@ -478,6 +478,8 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     List<ZaloMessage> unansweredMessages = const [],
     List<ZaloMessage> contextMessages = const [],
     List<FileAnalysis> contextFiles = const [],
+    bool isGroup = true,
+    int memberCount = 0,
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -485,9 +487,13 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     }
 
     final transcript = messages
-        .map((m) =>
-            '[${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}'
-            '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}')
+        .map((m) {
+          final roleTag = (!m.isSelf && m.senderRole.trim().isNotEmpty)
+              ? ' [${m.senderRole.trim()}]'
+              : '';
+          return '[${m.timeLabel}] ${m.isSelf ? "Tôi" : "${m.sender}$roleTag"}: ${m.text}'
+              '${m.attachments.isNotEmpty ? " (File: ${m.attachments.map((a) => a.name).join(", ")})" : ""}';
+        })
         .join('\n');
 
     final nowCtx = _currentTimeContext();
@@ -538,14 +544,16 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     final unansweredSection = (generateAutoReply && unansweredForReply.isNotEmpty)
         ? '\nDanh sách tin nhắn CHƯA ĐƯỢC TÔI TRẢ LỜI (chỉ xem xét trả lời các tin này, TUYỆT ĐỐI KHÔNG trả lời lại các tin cũ mà Tôi đã trả lời trước đó):\n' +
             unansweredForReply
-                .map((m) =>
-                    '- [ID: ${m.id}] [${m.timeLabel}] ${m.sender}: ${m.text}')
+                .map((m) {
+                  final rTag = m.senderRole.trim().isNotEmpty ? ' [${m.senderRole.trim()}]' : '';
+                  return '- [ID: ${m.id}] [${m.timeLabel}] ${m.sender}$rTag: ${m.text}';
+                })
                 .join('\n')
         : '';
 
     final prompt = '''
 Thời gian hiện tại: $nowCtx.
-Phân tích đoạn hội thoại Zalo từ nhóm/người dùng: "$targetName".$roleSection$knowledgeSection$contextSection$unansweredSection
+Phân tích đoạn hội thoại Zalo từ ${isGroup ? (memberCount > 0 ? "nhóm ($memberCount thành viên)" : "nhóm") : "cá nhân"}: "$targetName" (chú ý ưu tiên chỉ đạo/yêu cầu từ [Trưởng nhóm]/[Phó nhóm] nếu có).$roleSection$knowledgeSection$contextSection$unansweredSection
 Nội dung tin nhắn mới cần xử lý:
 $transcript
 

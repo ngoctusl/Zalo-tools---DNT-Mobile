@@ -69,8 +69,13 @@ extension AutoReplyModeMeta on AutoReplyMode {
 
 class MonitoredTarget {
   final String id;
+  final String zaloId;
   final String name;
+  final String aliasName;
   final String avatarUrl;
+  final List<String> avatarUrls;
+  final int memberCount;
+  final bool isPinned;
   final bool isGroup;
   final bool isMonitored;
   final MonitorAlertLevel alertLevel;
@@ -92,8 +97,13 @@ class MonitoredTarget {
 
   const MonitoredTarget({
     required this.id,
+    this.zaloId = '',
     required this.name,
+    this.aliasName = '',
     this.avatarUrl = '',
+    this.avatarUrls = const [],
+    this.memberCount = 0,
+    this.isPinned = false,
     this.isGroup = true,
     this.isMonitored = false,
     this.alertLevel = MonitorAlertLevel.phoneNotification,
@@ -117,8 +127,13 @@ class MonitoredTarget {
 
   MonitoredTarget copyWith({
     String? id,
+    String? zaloId,
     String? name,
+    String? aliasName,
     String? avatarUrl,
+    List<String>? avatarUrls,
+    int? memberCount,
+    bool? isPinned,
     bool? isGroup,
     bool? isMonitored,
     MonitorAlertLevel? alertLevel,
@@ -142,8 +157,13 @@ class MonitoredTarget {
   }) {
     return MonitoredTarget(
       id: id ?? this.id,
+      zaloId: zaloId ?? this.zaloId,
       name: name ?? this.name,
+      aliasName: aliasName ?? this.aliasName,
       avatarUrl: avatarUrl ?? this.avatarUrl,
+      avatarUrls: avatarUrls ?? this.avatarUrls,
+      memberCount: memberCount ?? this.memberCount,
+      isPinned: isPinned ?? this.isPinned,
       isGroup: isGroup ?? this.isGroup,
       isMonitored: isMonitored ?? this.isMonitored,
       alertLevel: alertLevel ?? this.alertLevel,
@@ -171,8 +191,13 @@ class MonitoredTarget {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'zaloId': zaloId,
         'name': name,
+        'aliasName': aliasName,
         'avatarUrl': avatarUrl,
+        'avatarUrls': avatarUrls,
+        'memberCount': memberCount,
+        'isPinned': isPinned,
         'isGroup': isGroup,
         'isMonitored': isMonitored,
         'alertLevel': alertLevel.name,
@@ -212,10 +237,19 @@ class MonitoredTarget {
           .map(KnowledgeFile.fromJson)
           .toList();
     }
+    final rawAvatarUrls = json['avatarUrls'];
+    final parsedAvatarUrls = rawAvatarUrls is List
+        ? rawAvatarUrls.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
     return MonitoredTarget(
       id: json['id'] as String? ?? '',
+      zaloId: json['zaloId'] as String? ?? '',
       name: json['name'] as String? ?? '',
+      aliasName: json['aliasName'] as String? ?? '',
       avatarUrl: json['avatarUrl'] as String? ?? '',
+      avatarUrls: parsedAvatarUrls,
+      memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
+      isPinned: json['isPinned'] as bool? ?? false,
       isGroup: json['isGroup'] as bool? ?? true,
       isMonitored: json['isMonitored'] as bool? ?? false,
       alertLevel: level,

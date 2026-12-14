@@ -47,6 +47,61 @@ class _TargetsScreenState extends State<TargetsScreen> {
     );
   }
 
+  Widget _buildMiniAvatarCell(String u) {
+    return Image.network(
+      u,
+      fit: BoxFit.cover,
+      cacheWidth: 64,
+      headers: const {
+        'Referer': 'https://chat.zalo.me/',
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      },
+      errorBuilder: (_, __, ___) => Container(
+        color: AppTheme.primarySoft,
+        child: const Icon(Icons.person_rounded, size: 12, color: AppTheme.primary),
+      ),
+    );
+  }
+
+  Widget _buildGroupCollageAvatar(List<String> urls) {
+    final cells = urls.take(4).toList();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        width: 46,
+        height: 46,
+        child: Column(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(child: _buildMiniAvatarCell(cells[0])),
+                  const SizedBox(width: 1),
+                  Expanded(child: _buildMiniAvatarCell(cells[1])),
+                ],
+              ),
+            ),
+            if (cells.length >= 3) ...[
+              const SizedBox(height: 1),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(child: _buildMiniAvatarCell(cells[2])),
+                    if (cells.length >= 4) ...[
+                      const SizedBox(width: 1),
+                      Expanded(child: _buildMiniAvatarCell(cells[3])),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTargetAvatar(MonitoredTarget t) {
     final url = t.avatarUrl.trim();
     Widget imageWidget;
@@ -57,11 +112,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
           url,
           width: 46,
           height: 46,
+          cacheWidth: 96,
           fit: BoxFit.cover,
           headers: const {
             'Referer': 'https://chat.zalo.me/',
             'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
           },
           loadingBuilder: (ctx, child, progress) {
             if (progress == null) return child;
@@ -77,9 +133,14 @@ class _TargetsScreenState extends State<TargetsScreen> {
               ),
             );
           },
-          errorBuilder: (_, __, ___) => _buildFallbackAvatar(t),
+          errorBuilder: (_, __, ___) {
+            widget.controller.requestRefreshTargetAvatar(t);
+            return _buildFallbackAvatar(t);
+          },
         ),
       );
+    } else if (t.isGroup && t.avatarUrls.length >= 2) {
+      imageWidget = _buildGroupCollageAvatar(t.avatarUrls);
     } else if (url.startsWith('data:image/')) {
       final commaIdx = url.indexOf(',');
       if (commaIdx > 0) {
@@ -126,7 +187,13 @@ class _TargetsScreenState extends State<TargetsScreen> {
       if (t.lastMessagePreview.trim().isNotEmpty) {
         return t.lastMessagePreview.trim();
       }
-      return 'Chưa theo dõi';
+      if (t.isGroup && t.memberCount > 0) {
+        return 'Nhóm • ${t.memberCount} thành viên';
+      }
+      if (!t.isGroup && t.aliasName.trim().isNotEmpty) {
+        return 'Tên Zalo: ${t.aliasName.trim()}';
+      }
+      return t.isGroup ? 'Nhóm chat' : 'Cá nhân';
     }
     final parts = <String>[t.alertLevel.shortLabel];
     if (t.minNotifyImportance != null) {
@@ -580,6 +647,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
             t.isMonitored &&
             t.alertLevel == MonitorAlertLevel.phoneNotification)
         .length;
+    final groupCount = c.targets.where((t) => t.isGroup).length;
+    final personalCount = c.targets.where((t) => !t.isGroup).length;
     final hasFilesCount =
         c.targets.where((t) => t.knowledgeFiles.isNotEmpty).length;
     final learnedCount =
@@ -589,6 +658,12 @@ class _TargetsScreenState extends State<TargetsScreen> {
       switch (_filterMode) {
         case 'monitored':
           if (!t.isMonitored) return false;
+          break;
+        case 'group':
+          if (!t.isGroup) return false;
+          break;
+        case 'personal':
+          if (t.isGroup) return false;
           break;
         case 'auto_reply':
           if (!t.isMonitored || !t.autoReplyEnabled) return false;
@@ -622,8 +697,10 @@ class _TargetsScreenState extends State<TargetsScreen> {
         default:
           break;
       }
-      if (_searchQuery.trim().isNotEmpty &&
-          !t.name.toLowerCase().contains(_searchQuery.trim().toLowerCase())) {
+      final q = _searchQuery.trim().toLowerCase();
+      if (q.isNotEmpty &&
+          !t.name.toLowerCase().contains(q) &&
+          !t.aliasName.toLowerCase().contains(q)) {
         return false;
       }
       return true;
@@ -735,6 +812,20 @@ class _TargetsScreenState extends State<TargetsScreen> {
                         ),
                         const SizedBox(width: 8),
                         ChoiceChip(
+                          label: Text('Nhóm chat ($groupCount)'),
+                          selected: _filterMode == 'group',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'group'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text('Cá nhân ($personalCount)'),
+                          selected: _filterMode == 'personal',
+                          onSelected: (_) =>
+                              setState(() => _filterMode = 'personal'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
                           label: Text('Tự động trả lời ($autoReplyCount)'),
                           selected: _filterMode == 'auto_reply',
                           onSelected: (_) =>
@@ -799,6 +890,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
           else
             Expanded(
               child: ListView.builder(
+                cacheExtent: 600,
                 padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
                 itemCount: filtered.length,
                 itemBuilder: (context, index) {
@@ -879,15 +971,29 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                                 CrossAxisAlignment.start,
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              Text(
-                                                t.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: 15,
-                                                  color: AppTheme.textPrimary,
-                                                ),
+                                              Row(
+                                                children: [
+                                                  if (t.isPinned) ...[
+                                                    const Icon(
+                                                      Icons.push_pin_rounded,
+                                                      size: 13,
+                                                      color: AppTheme.primary,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                  ],
+                                                  Expanded(
+                                                    child: Text(
+                                                      t.name,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontWeight: FontWeight.w700,
+                                                        fontSize: 15,
+                                                        color: AppTheme.textPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                               const SizedBox(height: 3),
                                               Row(

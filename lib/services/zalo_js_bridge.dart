@@ -69,10 +69,41 @@ class ZaloJsBridge {
     return false;
   }
 
-  function detectAdminRole(node) {
+  function extractSenderUidFromNode(node) {
+    try {
+      var scope = node ? (node.closest('.chat-item') || node) : null;
+      if (!scope) return '';
+      var avaImg = scope.querySelector('img[data-ava-uid], [data-ava-uid]');
+      if (avaImg) {
+        var uid = (avaImg.getAttribute('data-ava-uid') || '').trim();
+        if (uid) return uid;
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function detectAdminRole(node, activeGroupId) {
     if (!node) return { isAdmin: false, role: '' };
     try {
       var scope = node.closest('.chat-item') || node;
+      var senderUid = extractSenderUidFromNode(scope);
+      if (activeGroupId && senderUid) {
+        var mgrs = getZaloWebpackManagers();
+        var gm = mgrs && mgrs.groupMgr;
+        if (gm) {
+          try {
+            if (typeof gm.isGroupOwner === 'function' && gm.isGroupOwner(activeGroupId, senderUid)) {
+              return { isAdmin: true, role: 'Trưởng nhóm' };
+            }
+            if (typeof gm.getGroupOwnerId === 'function' && String(gm.getGroupOwnerId(activeGroupId) || '') === senderUid) {
+              return { isAdmin: true, role: 'Trưởng nhóm' };
+            }
+            if (typeof gm.isGroupAdmin === 'function' && gm.isGroupAdmin(activeGroupId, senderUid)) {
+              return { isAdmin: true, role: 'Phó nhóm' };
+            }
+          } catch (e) {}
+        }
+      }
       var keyEl = scope.querySelector(
         '.fa-key, [class*="key-icon"], [class*="key_icon"], [class*="admin-key"], [class*="leader"], [class*="deputy"], [class*="owner"], [data-id*="Key"], [title*="Trưởng nhóm"], [title*="Phó nhóm"], [aria-label*="Trưởng nhóm"], [aria-label*="Phó nhóm"]'
       );
@@ -383,19 +414,34 @@ class ZaloJsBridge {
       var groupMgr = mods.find(function(x) {
         return typeof x.getGroupsListSync === 'function' && typeof x.getAvatarGroup === 'function';
       }) || null;
-      if (friendMgr || groupMgr) {
-        window.__zaloWatchWpManagers = { friendMgr: friendMgr, groupMgr: groupMgr };
+      var convMgr = mods.find(function(x) {
+        return typeof x.getConversations === 'function' && typeof x.getConversation === 'function';
+      }) || null;
+      if (friendMgr || groupMgr || convMgr) {
+        window.__zaloWatchWpManagers = {
+          friendMgr: friendMgr,
+          groupMgr: groupMgr,
+          convMgr: convMgr
+        };
         return window.__zaloWatchWpManagers;
       }
     } catch (e) {}
     return null;
   }
 
-  function pickMemberAvatarForGroup(g, friendMgr, friendAvatarById) {
+  function pickMemberAvatarsForGroup(g, friendMgr, friendAvatarById) {
+    var urls = [];
+    var seenUrl = {};
+    function addUrl(raw) {
+      var u = normalizeImgSrc(raw || '');
+      if (!u || isAvatarUrlExpired(u) || seenUrl[u]) return;
+      seenUrl[u] = true;
+      urls.push(u);
+    }
     try {
       var candidateIds = [];
       if (Array.isArray(g.memberIds)) {
-        for (var i = 0; i < g.memberIds.length && candidateIds.length < 6; i++) {
+        for (var i = 0; i < g.memberIds.length && candidateIds.length < 10; i++) {
           if (g.memberIds[i]) candidateIds.push(String(g.memberIds[i]));
         }
       }
@@ -403,11 +449,10 @@ class ZaloJsBridge {
         try {
           var parsed = JSON.parse(g.topMember);
           if (Array.isArray(parsed)) {
-            for (var j = 0; j < parsed.length && candidateIds.length < 8; j++) {
+            for (var j = 0; j < parsed.length && candidateIds.length < 12; j++) {
               var it = parsed[j];
               if (it && typeof it === 'object') {
-                var directAva = normalizeImgSrc(it.avatar || it.avt || '');
-                if (directAva && !isAvatarUrlExpired(directAva)) return directAva;
+                addUrl(it.avatar || it.avt || '');
                 if (it.id || it.uid || it.userId) candidateIds.push(String(it.id || it.uid || it.userId));
               } else if (it) {
                 candidateIds.push(String(it));
@@ -416,11 +461,10 @@ class ZaloJsBridge {
           }
         } catch (e) {}
       } else if (Array.isArray(g.topMember)) {
-        for (var k = 0; k < g.topMember.length && candidateIds.length < 8; k++) {
+        for (var k = 0; k < g.topMember.length && candidateIds.length < 12; k++) {
           var tm = g.topMember[k];
           if (tm && typeof tm === 'object') {
-            var directAva2 = normalizeImgSrc(tm.avatar || tm.avt || '');
-            if (directAva2 && !isAvatarUrlExpired(directAva2)) return directAva2;
+            addUrl(tm.avatar || tm.avt || '');
             if (tm.id || tm.uid || tm.userId) candidateIds.push(String(tm.id || tm.uid || tm.userId));
           } else if (tm) {
             candidateIds.push(String(tm));
@@ -428,30 +472,52 @@ class ZaloJsBridge {
         }
       }
       if (g.creatorId) candidateIds.push(String(g.creatorId));
-      for (var c = 0; c < candidateIds.length; c++) {
+      for (var c = 0; c < candidateIds.length && urls.length < 4; c++) {
         var uid = candidateIds[c];
-        var fromMap = friendAvatarById[uid] || '';
-        if (fromMap && !isAvatarUrlExpired(fromMap)) return fromMap;
-        if (friendMgr && typeof friendMgr.getAvatar === 'function') {
-          try {
-            var fromFn = normalizeImgSrc(friendMgr.getAvatar(uid) || '');
-            if (fromFn && !isAvatarUrlExpired(fromFn)) return fromFn;
-          } catch (e) {}
+        if (friendAvatarById[uid]) addUrl(friendAvatarById[uid]);
+        if (urls.length < 4 && friendMgr && typeof friendMgr.getAvatar === 'function') {
+          try { addUrl(friendMgr.getAvatar(uid)); } catch (e) {}
         }
       }
     } catch (e) {}
-    return '';
+    return urls.slice(0, 4);
   }
 
-  function extractMemoryCatalog() {
+  async function extractMemoryCatalog() {
     var byName = {};
+    var byId = {};
     var items = [];
+    var convMetaById = {};
     try {
       var mgrs = getZaloWebpackManagers();
-      if (!mgrs) return { byName: byName, items: items };
+      if (!mgrs) return { byName: byName, byId: byId, items: items };
       var friendMgr = mgrs.friendMgr;
       var groupMgr = mgrs.groupMgr;
+      var convMgr = mgrs.convMgr;
       var friendAvatarById = {};
+
+      if (convMgr && typeof convMgr.getConversations === 'function') {
+        try {
+          var rawConvs = await convMgr.getConversations();
+          var cArr = Array.isArray(rawConvs) ? rawConvs : Object.keys(rawConvs || {}).map(function(k) { return rawConvs[k]; });
+          for (var ci = 0; ci < cArr.length; ci++) {
+            var cv = cArr[ci];
+            if (!cv || typeof cv !== 'object') continue;
+            var cid = String(cv.userId || cv.id || cv.convId || '');
+            if (!cid) continue;
+            var unreadNum = parseInt(cv.unreadCount || cv.unread || cv.numUnread || 0, 10) || 0;
+            var pinnedFlag = !!(cv.pinned && cv.pinned > 0) || !!cv.isPinned;
+            convMetaById[cid] = {
+              isGroup: !!cv.isGroup,
+              unreadCount: unreadNum,
+              isPinned: pinnedFlag,
+              displayName: normalizeTitle(cv.displayName || cv.zaloName || cv.username || ''),
+              zaloName: normalizeTitle(cv.zaloName || ''),
+              avatar: normalizeImgSrc(cv.avatar || '')
+            };
+          }
+        } catch (e) {}
+      }
 
       if (friendMgr && typeof friendMgr.getFriendsSync === 'function') {
         var rawFriends = friendMgr.getFriendsSync() || [];
@@ -462,6 +528,7 @@ class ZaloJsBridge {
           var uid = String(f.userId || f.uid || f.id || '');
           var dName = normalizeTitle(f.displayName || f.zaloName || f.username || '');
           var zName = normalizeTitle(f.zaloName || '');
+          var alias = (zName && zName.toLowerCase() !== dName.toLowerCase()) ? zName : '';
           var ava = normalizeImgSrc(f.avatar || f.avt || '');
           if ((!ava || isAvatarUrlExpired(ava)) && uid && typeof friendMgr.getAvatar === 'function') {
             try {
@@ -471,20 +538,38 @@ class ZaloJsBridge {
           }
           if (uid && ava) friendAvatarById[uid] = ava;
           if (!dName || !isValidConversationName(dName, '')) continue;
-          var info = { name: dName, avatarUrl: ava, isGroup: false, isGroupAccurate: true };
+          var cm = convMetaById[uid] || {};
+          var info = {
+            zaloId: uid,
+            name: dName,
+            aliasName: alias,
+            avatarUrl: ava,
+            avatarUrls: [],
+            memberCount: 0,
+            isPinned: !!cm.isPinned,
+            unreadCount: cm.unreadCount || 0,
+            isGroup: false,
+            isGroupAccurate: true
+          };
+          if (uid) byId[uid] = info;
           byName[dName.toLowerCase()] = info;
-          if (zName && zName.toLowerCase() !== dName.toLowerCase()) {
-            if (!byName[zName.toLowerCase()]) byName[zName.toLowerCase()] = info;
+          if (alias && !byName[alias.toLowerCase()]) {
+            byName[alias.toLowerCase()] = info;
           }
           items.push({
             id: dName,
+            zaloId: uid,
             name: dName,
+            aliasName: alias,
             avatarUrl: ava,
+            avatarUrls: [],
+            memberCount: 0,
+            isPinned: !!cm.isPinned,
             isGroup: false,
             isGroupAccurate: true,
             fromCatalog: true,
             lastMessagePreview: '',
-            unreadCount: 0
+            unreadCount: cm.unreadCount || 0
           });
         }
       }
@@ -505,26 +590,174 @@ class ZaloJsBridge {
               if (freshGAva && !isAvatarUrlExpired(freshGAva)) gAva = freshGAva;
             } catch (e) {}
           }
+          var gAvaList = [];
           if (!gAva || isAvatarUrlExpired(gAva)) {
-            gAva = pickMemberAvatarForGroup(g, friendMgr, friendAvatarById);
+            gAva = '';
+            gAvaList = pickMemberAvatarsForGroup(g, friendMgr, friendAvatarById);
+            if (gAvaList.length === 1) {
+              gAva = gAvaList[0];
+              gAvaList = [];
+            }
           }
-          var gInfo = { name: gName, avatarUrl: gAva, isGroup: true, isGroupAccurate: true };
+          var memCnt = parseInt(g.totalMember || (Array.isArray(g.memberIds) ? g.memberIds.length : 0) || 0, 10) || 0;
+          var gcm = convMetaById[gid] || {};
+          var gInfo = {
+            zaloId: gid,
+            name: gName,
+            aliasName: '',
+            avatarUrl: gAva,
+            avatarUrls: gAvaList,
+            memberCount: memCnt,
+            isPinned: !!gcm.isPinned,
+            unreadCount: gcm.unreadCount || 0,
+            isGroup: true,
+            isGroupAccurate: true
+          };
+          if (gid) byId[gid] = gInfo;
           byName[gName.toLowerCase()] = gInfo;
           items.push({
             id: gName,
+            zaloId: gid,
             name: gName,
+            aliasName: '',
             avatarUrl: gAva,
+            avatarUrls: gAvaList,
+            memberCount: memCnt,
+            isPinned: !!gcm.isPinned,
             isGroup: true,
             isGroupAccurate: true,
             fromCatalog: true,
             lastMessagePreview: '',
-            unreadCount: 0
+            unreadCount: gcm.unreadCount || 0
+          });
+        }
+      }
+
+      // Bổ sung người chưa kết bạn (noneFriends) từng có hội thoại trong convMgr
+      var unknownUids = Object.keys(convMetaById).filter(function(cid) {
+        return !byId[cid] && !convMetaById[cid].isGroup;
+      });
+      if (unknownUids.length > 0 && friendMgr) {
+        var extraProfiles = [];
+        try {
+          if (typeof friendMgr.getProfileFriendsSync === 'function') {
+            var resP = friendMgr.getProfileFriendsSync(unknownUids) || [];
+            extraProfiles = Array.isArray(resP) ? resP : Object.keys(resP).map(function(k) { return resP[k]; });
+          }
+        } catch (e) {}
+        var resolvedMap = {};
+        for (var ep = 0; ep < extraProfiles.length; ep++) {
+          var prof = extraProfiles[ep];
+          if (prof && typeof prof === 'object') {
+            var pUid = String(prof.userId || prof.uid || prof.id || '');
+            if (pUid) resolvedMap[pUid] = prof;
+          }
+        }
+        for (var uIdx = 0; uIdx < unknownUids.length; uIdx++) {
+          var nUid = unknownUids[uIdx];
+          var nf = resolvedMap[nUid] || null;
+          if (!nf && typeof friendMgr.getProfileFriendByIdSync === 'function') {
+            try { nf = friendMgr.getProfileFriendByIdSync(nUid); } catch (e) {}
+          }
+          var ncmPre = convMetaById[nUid] || {};
+          var nfName = normalizeTitle(
+            ncmPre.displayName ||
+            (nf && (nf.displayName || nf.zaloName || nf.username)) ||
+            (typeof friendMgr.getDName === 'function' ? friendMgr.getDName(nUid) : '') || ''
+          );
+          if (!nfName || !isValidConversationName(nfName, '')) continue;
+          var nfZName = normalizeTitle((nf && nf.zaloName) || '');
+          var nfAlias = (nfZName && nfZName.toLowerCase() !== nfName.toLowerCase()) ? nfZName : '';
+          var nfAva = normalizeImgSrc(ncmPre.avatar || (nf && (nf.avatar || nf.avt)) || '');
+          if ((!nfAva || isAvatarUrlExpired(nfAva)) && typeof friendMgr.getAvatar === 'function') {
+            try {
+              var freshNfAva = normalizeImgSrc(friendMgr.getAvatar(nUid) || '');
+              if (freshNfAva && !isAvatarUrlExpired(freshNfAva)) nfAva = freshNfAva;
+            } catch (e) {}
+          }
+          var ncm = convMetaById[nUid] || {};
+          var nfInfo = {
+            zaloId: nUid,
+            name: nfName,
+            aliasName: nfAlias,
+            avatarUrl: nfAva,
+            avatarUrls: [],
+            memberCount: 0,
+            isPinned: !!ncm.isPinned,
+            unreadCount: ncm.unreadCount || 0,
+            isGroup: false,
+            isGroupAccurate: true
+          };
+          byId[nUid] = nfInfo;
+          if (!byName[nfName.toLowerCase()]) byName[nfName.toLowerCase()] = nfInfo;
+          items.push({
+            id: nfName,
+            zaloId: nUid,
+            name: nfName,
+            aliasName: nfAlias,
+            avatarUrl: nfAva,
+            avatarUrls: [],
+            memberCount: 0,
+            isPinned: !!ncm.isPinned,
+            isGroup: false,
+            isGroupAccurate: true,
+            fromCatalog: true,
+            lastMessagePreview: '',
+            unreadCount: ncm.unreadCount || 0
           });
         }
       }
     } catch (e) {}
-    return { byName: byName, items: items };
+    return { byName: byName, byId: byId, items: items };
   }
+
+  window.__zaloWatchRefreshAvatarById = function(zaloId, isGroup, targetName) {
+    try {
+      var mgrs = getZaloWebpackManagers();
+      if (!mgrs) return false;
+      var friendMgr = mgrs.friendMgr;
+      var groupMgr = mgrs.groupMgr;
+      var freshUrl = '';
+      var freshUrls = [];
+      if (isGroup && groupMgr && zaloId) {
+        if (typeof groupMgr.getAvatarGroup === 'function') {
+          var ga = normalizeImgSrc(groupMgr.getAvatarGroup(zaloId) || '');
+          if (ga && !isAvatarUrlExpired(ga)) freshUrl = ga;
+        }
+        if (!freshUrl && typeof groupMgr.getGroupByIdSync === 'function') {
+          var gObj = groupMgr.getGroupByIdSync(zaloId);
+          if (gObj) {
+            var ga2 = normalizeImgSrc(gObj.avatar || gObj.avt || '');
+            if (ga2 && !isAvatarUrlExpired(ga2)) {
+              freshUrl = ga2;
+            } else {
+              freshUrls = pickMemberAvatarsForGroup(gObj, friendMgr, {});
+              if (freshUrls.length === 1) {
+                freshUrl = freshUrls[0];
+                freshUrls = [];
+              }
+            }
+          }
+        }
+      } else if (friendMgr && zaloId) {
+        if (typeof friendMgr.getAvatar === 'function') {
+          var fa = normalizeImgSrc(friendMgr.getAvatar(zaloId) || '');
+          if (fa && !isAvatarUrlExpired(fa)) freshUrl = fa;
+        }
+      }
+      if (freshUrl || freshUrls.length > 0) {
+        postToFlutter({
+          type: 'avatar_refreshed',
+          zaloId: zaloId || '',
+          targetName: targetName || '',
+          avatarUrl: freshUrl,
+          avatarUrls: freshUrls
+        });
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  };
 
   window.__zaloWatchLastCatalogPushTs = 0;
 
@@ -564,10 +797,166 @@ class ZaloJsBridge {
     return true;
   }
 
-  window.__zaloWatchScanConversations = function(forceFullCatalog) {
+  function formatHHMMFromMs(ms) {
+    try {
+      var n = Number(ms);
+      if (!n || isNaN(n)) return '';
+      if (n < 100000000000) n = n * 1000;
+      var dt = new Date(n);
+      var hh = String(dt.getHours()).padStart(2, '0');
+      var mm = String(dt.getMinutes()).padStart(2, '0');
+      return hh + ':' + mm;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function parseZaloRamMessageTextAndAtts(m) {
+    var rawMsg = m ? m.message : '';
+    var text = '';
+    var attachments = [];
+    try {
+      if (typeof rawMsg === 'string') {
+        var trimmed = rawMsg.trim();
+        if (trimmed.indexOf('{') === 0) {
+          try {
+            var obj = JSON.parse(trimmed);
+            if (obj && typeof obj === 'object') {
+              if (typeof obj.title === 'string' && obj.title.trim()) {
+                var fname = normalizeTitle(obj.title);
+                var href = normalizeImgSrc(obj.href || obj.url || obj.thumb || '');
+                if (fname && !isNoiseFileName(fname)) {
+                  attachments.push({ name: fname, url: href, mimeType: '', sizeLabel: '' });
+                }
+              }
+              if (typeof obj.description === 'string' && obj.description.trim()) {
+                text = normalizeTitle(obj.description);
+              } else if (typeof obj.title === 'string' && attachments.length === 0) {
+                text = normalizeTitle(obj.title);
+              }
+            }
+          } catch (e) {
+            text = trimmed;
+          }
+        } else {
+          text = trimmed;
+        }
+      } else if (rawMsg && typeof rawMsg === 'object') {
+        if (typeof rawMsg.title === 'string' && rawMsg.title.trim()) {
+          var f2 = normalizeTitle(rawMsg.title);
+          var h2 = normalizeImgSrc(rawMsg.href || rawMsg.url || rawMsg.thumb || '');
+          if (f2 && !isNoiseFileName(f2)) {
+            attachments.push({ name: f2, url: h2, mimeType: '', sizeLabel: '' });
+          }
+        }
+        if (typeof rawMsg.description === 'string') {
+          text = normalizeTitle(rawMsg.description);
+        }
+      }
+    } catch (e) {}
+    return { text: text, attachments: attachments };
+  }
+
+  window.__zaloWatchScanMonitoredInBackground = async function(monitoredList) {
+    try {
+      if (!Array.isArray(monitoredList) || monitoredList.length === 0) return 0;
+      var mgrs = getZaloWebpackManagers();
+      if (!mgrs || !mgrs.convMgr || typeof mgrs.convMgr.getAllMessagesOfConversation !== 'function') {
+        return 0;
+      }
+      var convMgr = mgrs.convMgr;
+      var friendMgr = mgrs.friendMgr;
+      var groupMgr = mgrs.groupMgr;
+      var myUid = '';
+      try {
+        if (friendMgr && typeof friendMgr.getUidMe === 'function') {
+          myUid = String(friendMgr.getUidMe() || '');
+        }
+      } catch (e) {}
+
+      var scanned = 0;
+      var maxTargets = Math.min(monitoredList.length, 20);
+      for (var i = 0; i < maxTargets; i++) {
+        var item = monitoredList[i];
+        if (!item || !item.zaloId || !item.name) continue;
+        var zid = String(item.zaloId);
+        var tName = normalizeTitle(item.name);
+        var isGrp = !!item.isGroup;
+        var rawMsgs = null;
+        try {
+          rawMsgs = await convMgr.getAllMessagesOfConversation(zid);
+        } catch (e) {
+          continue;
+        }
+        var mArr = Array.isArray(rawMsgs) ? rawMsgs : Object.keys(rawMsgs || {}).map(function(k) { return rawMsgs[k]; });
+        if (mArr.length === 0) continue;
+        mArr.sort(function(a, b) {
+          var ta = Number((a && (a.localDttm || a.sendDttm || a.serverTime)) || 0);
+          var tb = Number((b && (b.localDttm || b.sendDttm || b.serverTime)) || 0);
+          return ta - tb;
+        });
+        var recent = mArr.slice(Math.max(0, mArr.length - 30));
+        var outMsgs = [];
+        for (var j = 0; j < recent.length; j++) {
+          var m = recent[j];
+          if (!m || typeof m !== 'object') continue;
+          var parsed = parseZaloRamMessageTextAndAtts(m);
+          if (!parsed.text && parsed.attachments.length === 0) continue;
+          var fromUid = String(m.fromUid || '');
+          var isSelf = (myUid && fromUid === myUid) || fromUid === '0' || fromUid === '-1';
+          var senderName = isSelf ? 'Tôi' : normalizeTitle(m.dName || '');
+          if (!senderName && fromUid && friendMgr && typeof friendMgr.getDName === 'function') {
+            try { senderName = normalizeTitle(friendMgr.getDName(fromUid) || ''); } catch (e) {}
+          }
+          if (!senderName) senderName = tName;
+
+          var isGroupAdmin = false;
+          var senderRole = '';
+          if (isGrp && !isSelf && fromUid && groupMgr) {
+            try {
+              if (typeof groupMgr.isGroupOwner === 'function' && groupMgr.isGroupOwner(zid, fromUid)) {
+                isGroupAdmin = true;
+                senderRole = 'Trưởng nhóm';
+              } else if (typeof groupMgr.isGroupAdmin === 'function' && groupMgr.isGroupAdmin(zid, fromUid)) {
+                isGroupAdmin = true;
+                senderRole = 'Phó nhóm';
+              }
+            } catch (e) {}
+          }
+          var msgId = String(m.msgId || m.cliMsgId || ('ram_' + simpleHash(zid + '|' + fromUid + '|' + parsed.text.slice(0, 50))));
+          var timeLabel = formatHHMMFromMs(m.localDttm || m.sendDttm || m.serverTime);
+          outMsgs.push({
+            id: msgId,
+            targetName: tName,
+            sender: senderName,
+            text: parsed.text,
+            timeLabel: timeLabel,
+            isSelf: isSelf,
+            isGroupAdmin: isGroupAdmin,
+            senderRole: senderRole,
+            attachments: parsed.attachments
+          });
+        }
+        if (outMsgs.length > 0) {
+          scanned++;
+          postToFlutter({
+            type: 'background_chat',
+            targetName: tName,
+            zaloId: zid,
+            messages: outMsgs
+          });
+        }
+      }
+      return scanned;
+    } catch (e) {
+      return 0;
+    }
+  };
+
+  window.__zaloWatchScanConversations = async function(forceFullCatalog) {
     try {
       tryAutoClickActivateDialog();
-      var memCatalog = extractMemoryCatalog();
+      var memCatalog = await extractMemoryCatalog();
       var rawItems = Array.from(document.querySelectorAll(
         '#conversationListId .msg-item, #conversationListId [role="listitem"], .conv-item, [data-id^="div_Tab_"]'
       ));
@@ -604,25 +993,36 @@ class ZaloJsBridge {
         var badgeEl = el.querySelector('.conv-unread, .unread-count, [class*="unread"], [class*="badge"]');
         var unread = badgeEl ? parseInt((badgeEl.innerText || '0').replace(/\D/g, ''), 10) || 0 : 0;
 
-        var memInfo = memCatalog.byName[key] || null;
+        var rowUidEl = el.querySelector('img[data-ava-uid], [data-ava-uid]');
+        var rowUid = rowUidEl ? (rowUidEl.getAttribute('data-ava-uid') || '').trim() : '';
+        var memInfo = (rowUid && memCatalog.byId[rowUid]) || memCatalog.byName[key] || null;
         var isGroup = memInfo
           ? !!memInfo.isGroup
           : (!!el.querySelector('[class*="group"], .fa-users, [data-id*="Group"]') || name.indexOf(',') !== -1);
         var isGroupAccurate = !!memInfo;
         var avatarUrl = extractAvatarUrl(el);
+        var avatarUrls = (memInfo && Array.isArray(memInfo.avatarUrls)) ? memInfo.avatarUrls : [];
         if ((!avatarUrl || isAvatarUrlExpired(avatarUrl)) && memInfo && memInfo.avatarUrl) {
           avatarUrl = memInfo.avatarUrl;
+        }
+        if (avatarUrls.length >= 2 && isGroup && memInfo && !memInfo.avatarUrl) {
+          avatarUrl = '';
         }
 
         results.push({
           id: name,
-          name: name,
+          zaloId: (memInfo && memInfo.zaloId) || rowUid || '',
+          name: (memInfo && memInfo.name) || name,
+          aliasName: (memInfo && memInfo.aliasName) || '',
           avatarUrl: avatarUrl,
+          avatarUrls: avatarUrls,
+          memberCount: (memInfo && memInfo.memberCount) || 0,
+          isPinned: !!(memInfo && memInfo.isPinned),
           isGroup: isGroup,
           isGroupAccurate: isGroupAccurate,
           fromCatalog: false,
           lastMessagePreview: preview,
-          unreadCount: unread
+          unreadCount: Math.max(unread, (memInfo && memInfo.unreadCount) || 0)
         });
       });
 
@@ -649,7 +1049,41 @@ class ZaloJsBridge {
     }
   };
 
+  function resolveActiveGroupId(targetName) {
+    try {
+      var headerEl = document.querySelector('#header, .chat-header, header');
+      if (headerEl) {
+        var uidEl = headerEl.querySelector('img[data-ava-uid], [data-ava-uid]');
+        if (uidEl) {
+          var u = (uidEl.getAttribute('data-ava-uid') || '').trim();
+          if (u) return u;
+        }
+      }
+      var mgrs = getZaloWebpackManagers();
+      if (mgrs && mgrs.groupMgr && typeof mgrs.groupMgr.getGroupsListSync === 'function' && targetName) {
+        var low = targetName.toLowerCase();
+        var gs = mgrs.groupMgr.getGroupsListSync() || [];
+        var gArr = Array.isArray(gs) ? gs : Object.keys(gs).map(function(k) { return gs[k]; });
+        for (var i = 0; i < gArr.length; i++) {
+          var g = gArr[i];
+          if (g && normalizeTitle(g.displayName || g.name || '').toLowerCase() === low) {
+            return String(g.userId || g.groupId || g.id || '');
+          }
+        }
+      }
+    } catch (e) {}
+    return '';
+  }
+
   function collectActiveChatMessages(targetName) {
+      var activeGroupId = resolveActiveGroupId(targetName);
+      var myUid = '';
+      try {
+        var mgrsMe = getZaloWebpackManagers();
+        if (mgrsMe && mgrsMe.friendMgr && typeof mgrsMe.friendMgr.getUidMe === 'function') {
+          myUid = String(mgrsMe.friendMgr.getUidMe() || '');
+        }
+      } catch (e) {}
       var rawNodes = Array.from(document.querySelectorAll(
         '[id^="bb_msg_"], [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"], .chat-item'
       ));
@@ -673,14 +1107,16 @@ class ZaloJsBridge {
 
       for (var i = startIdx; i < msgNodes.length; i++) {
         var node = msgNodes[i];
-        var isSelf = node.classList.contains('me') ||
+        var senderUid = extractSenderUidFromNode(node);
+        var isSelf = (myUid && senderUid && senderUid === myUid) ||
+                     node.classList.contains('me') ||
                      (node.getAttribute('data-id') || '').indexOf('SentMsg') !== -1 ||
                      !!node.closest('.me') ||
                      !!node.querySelector('[data-id^="div_SentMsg_"]');
 
         var senderEl = node.querySelector('.message-sender-name, .chat-sender, [class*="sender-name"]');
         var rawSender = senderEl ? normalizeTitle(senderEl.innerText || '') : '';
-        var roleInfo = detectAdminRole(node);
+        var roleInfo = detectAdminRole(node, activeGroupId);
 
         var sender = '';
         var isGroupAdmin = false;
@@ -1160,23 +1596,145 @@ class ZaloJsBridge {
     }
   }
 
-  window.__zaloWatchSendReply = function(replyText, quoteId, quoteText) {
+  function getZaloMsgTextConst() {
+    try {
+      if (typeof window.__zaloWatchMsgTextConst === 'number') {
+        return window.__zaloWatchMsgTextConst;
+      }
+      if (window.webpackJsonp && typeof window.webpackJsonp.push === 'function') {
+        var req = null;
+        var mid = '__zwc_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+        var mm = {};
+        mm[mid] = function(m, e, r) { req = r; };
+        window.webpackJsonp.push([[mid], mm, [[mid]]]);
+        if (req && req.c) {
+          var ks = Object.keys(req.c);
+          for (var i = 0; i < ks.length; i++) {
+            var ex = req.c[ks[i]] && req.c[ks[i]].exports;
+            if (ex && typeof ex === 'object' && ('MSG_TEXT' in ex) && ('GROUPID_PREFIX' in ex)) {
+              window.__zaloWatchMsgTextConst = ex.MSG_TEXT;
+              return ex.MSG_TEXT;
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    return 1;
+  }
+
+  function getZaloChatController() {
+    try {
+      if (window.__zaloWatchChatCtrl && typeof window.__zaloWatchChatCtrl._processSendMessage === 'function') {
+        return window.__zaloWatchChatCtrl;
+      }
+      var seed = document.querySelector('img.a-child, #conversationListId, #richInput');
+      if (!seed) return null;
+      var fk = Object.keys(seed).find(function(k) {
+        return k.indexOf('__reactFiber$') === 0 || k.indexOf('__reactInternalInstance$') === 0;
+      });
+      if (!fk) return null;
+      var top = seed[fk];
+      while (top && top.return) top = top.return;
+      var seen = new Set();
+      var q = [top];
+      while (q.length > 0 && seen.size < 2500) {
+        var c = q.shift();
+        if (!c || typeof c !== 'object' || seen.has(c)) continue;
+        seen.add(c);
+        var sn = c.stateNode;
+        if (sn && typeof sn === 'object') {
+          if (typeof sn._sendMessage === 'function' && typeof sn._processSendMessage === 'function') {
+            window.__zaloWatchChatCtrl = sn;
+            return sn;
+          }
+          if (sn.chatController && typeof sn.chatController._processSendMessage === 'function') {
+            window.__zaloWatchChatCtrl = sn.chatController;
+            return sn.chatController;
+          }
+          var sks = Object.keys(sn);
+          for (var i = 0; i < sks.length; i++) {
+            var cand = sn[sks[i]];
+            if (cand && typeof cand === 'object' && typeof cand._processSendMessage === 'function') {
+              window.__zaloWatchChatCtrl = cand;
+              return cand;
+            }
+          }
+        }
+        if (c.child) q.push(c.child);
+        if (c.sibling) q.push(c.sibling);
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  async function sendViaZaloChatController(zaloId, replyText, quoteText) {
+    try {
+      var cleanId = (zaloId || '').toString().trim();
+      var baseText = (replyText || '').trim();
+      if (!cleanId || !baseText) return false;
+      var chatCtrl = getZaloChatController();
+      if (!chatCtrl || typeof chatCtrl._processSendMessage !== 'function') return false;
+      var mgrs = getZaloWebpackManagers();
+      var convInfo = { userId: cleanId };
+      if (mgrs && mgrs.convMgr && typeof mgrs.convMgr.getConversation === 'function') {
+        try {
+          var fetched = await mgrs.convMgr.getConversation(cleanId);
+          if (fetched && typeof fetched === 'object') convInfo = fetched;
+        } catch (e) {}
+      }
+      var finalText = baseText;
+      if (quoteText && quoteText.trim()) {
+        var sq = quoteText.trim();
+        if (sq.length > 45) sq = sq.slice(0, 45) + '...';
+        finalText = '↩ "' + sq + '": ' + baseText;
+      }
+      var msgType = getZaloMsgTextConst();
+      chatCtrl._processSendMessage(msgType, finalText, [], false, false, convInfo, false);
+      postToFlutter({
+        type: 'reply_sent',
+        ok: true,
+        via: 'ram_api',
+        text: finalText,
+        quoteText: quoteText || ''
+      });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.__zaloWatchSendReply = async function(replyText, quoteId, quoteText, zaloId) {
+    if (zaloId) {
+      var okRam = await sendViaZaloChatController(zaloId, replyText, quoteText || '');
+      if (okRam) return true;
+    }
     return sendSingleReplyNow(replyText, quoteId || '', quoteText || '', null);
   };
 
   window.__zaloWatchSendReplyQueue = function(items) {
     if (!Array.isArray(items) || items.length === 0) return false;
     var idx = 0;
-    function next() {
+    async function next() {
       if (idx >= items.length) return;
       var cur = items[idx++];
+      var zid = (cur.zaloId || '').toString().trim();
+      var wantDomQuote = !!(cur.quoteMessageId && findMessageBubbleForQuote(cur.quoteMessageId, cur.quoteMessageText || ''));
+      if (zid && !wantDomQuote) {
+        var sentRam = await sendViaZaloChatController(zid, cur.replyText || '', cur.quoteMessageText || '');
+        if (sentRam) {
+          if (idx < items.length) {
+            setTimeout(next, 1600);
+          }
+          return;
+        }
+      }
       sendSingleReplyNow(
         cur.replyText || '',
         cur.quoteMessageId || '',
         cur.quoteMessageText || '',
         function(ok) {
-          if (ok && idx < items.length) {
-            setTimeout(next, 500);
+          if (idx < items.length) {
+            setTimeout(next, ok ? 1400 : 1600);
           }
         }
       );
@@ -1398,10 +1956,24 @@ class ZaloJsBridge {
     }
   };
 
-  window.__zaloWatchOpenConversation = async function(targetName) {
+  function findNodeByZaloId(zaloId, selector) {
+    if (!zaloId) return null;
+    try {
+      var safeId = String(zaloId).replace(/"/g, '');
+      var ava = document.querySelector('#conversationListId img[data-ava-uid="' + safeId + '"], #conversationListId [data-ava-uid="' + safeId + '"]');
+      if (ava) {
+        var row = ava.closest(selector);
+        if (row && row.offsetParent !== null) return row;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  window.__zaloWatchOpenConversation = async function(targetName, zaloId) {
     try {
       var wanted = normalizeTitle(targetName);
-      if (!wanted) return false;
+      var wantedId = (zaloId || '').toString().trim();
+      if (!wanted && !wantedId) return false;
 
       var listSelector = '.conv-item, [data-id^="div_Tab_"], #conversationListId [role="listitem"], [id^="conv-item"], .msg-item';
       var searchInputSelector = '#contact-search-input, input[data-id="txt_Main_Search"], input[placeholder*="Tìm kiếm"], input[placeholder*="Search"], .search-input input';
@@ -1420,8 +1992,8 @@ class ZaloJsBridge {
         await new Promise(function(r) { setTimeout(r, 500); });
       }
 
-      // Bước 1: Tìm trong danh sách hội thoại đang hiển thị
-      var chosen = findExactNodeInList(wanted, listSelector, false);
+      // Bước 1: Ưu tiên khớp theo zaloId (data-ava-uid) rồi mới khớp theo tên
+      var chosen = findNodeByZaloId(wantedId, listSelector) || findExactNodeInList(wanted, listSelector, false);
       if (chosen) {
         clickZaloItem(chosen);
         postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'list' });
@@ -1546,16 +2118,31 @@ class ZaloJsBridge {
     String replyText, {
     String quoteMessageId = '',
     String quoteMessageText = '',
+    String zaloId = '',
   }) {
-    return 'window.__zaloWatchSendReply(${jsonEncode(replyText)}, ${jsonEncode(quoteMessageId)}, ${jsonEncode(quoteMessageText)});';
+    return 'window.__zaloWatchSendReply(${jsonEncode(replyText)}, ${jsonEncode(quoteMessageId)}, ${jsonEncode(quoteMessageText)}, ${jsonEncode(zaloId)});';
   }
 
   static String buildSendRepliesQueueCall(List<Map<String, String>> items) {
     return 'window.__zaloWatchSendReplyQueue(${jsonEncode(items)});';
   }
 
-  static String buildOpenConversationCall(String targetName) {
-    return 'window.__zaloWatchOpenConversation(${jsonEncode(targetName)});';
+  static String buildOpenConversationCall(String targetName, {String zaloId = ''}) {
+    return 'window.__zaloWatchOpenConversation(${jsonEncode(targetName)}, ${jsonEncode(zaloId)});';
+  }
+
+  static String buildRefreshAvatarCall({
+    required String zaloId,
+    required bool isGroup,
+    required String targetName,
+  }) {
+    return 'window.__zaloWatchRefreshAvatarById(${jsonEncode(zaloId)}, $isGroup, ${jsonEncode(targetName)});';
+  }
+
+  static String buildScanMonitoredBackgroundCall(
+    List<Map<String, dynamic>> monitoredTargets,
+  ) {
+    return 'window.__zaloWatchScanMonitoredInBackground(${jsonEncode(monitoredTargets)});';
   }
 
   static String buildHighlightMessageCall(List<String> snippets) {

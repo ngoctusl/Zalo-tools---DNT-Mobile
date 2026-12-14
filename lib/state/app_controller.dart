@@ -94,6 +94,8 @@ class AppController extends ChangeNotifier {
   final Map<String, Timer> _phoneDebounceTimers = {};
   final Map<String, PhoneZaloNotifEvent> _phoneLatestEventByTarget = {};
   final Map<String, DateTime> _recentlySentReplies = {};
+  final Map<String, Timer> _deferredReplyTimers = {};
+  final Map<String, List<ZaloMessage>> _deferredReplyMessages = {};
   final Set<String> _analyzingTargetKeys = {};
   final Set<String> _pendingAutoOpenKeys = {};
   String _pendingWebReplyTarget = '';
@@ -352,6 +354,19 @@ class AppController extends ChangeNotifier {
       }
       await wc.evaluateJavascript(
           source: 'window.__zaloWatchScanActiveChat();');
+      final monitoredForBg = targets
+          .where((t) => t.isMonitored && t.zaloId.trim().isNotEmpty)
+          .map((t) => {
+                'zaloId': t.zaloId.trim(),
+                'name': t.name,
+                'isGroup': t.isGroup,
+              })
+          .toList();
+      if (monitoredForBg.isNotEmpty) {
+        await wc.evaluateJavascript(
+          source: ZaloJsBridge.buildScanMonitoredBackgroundCall(monitoredForBg),
+        );
+      }
     } catch (e) {
       if (!silent) {
         statusLog = 'Lỗi quét Zalo Web: $e';
@@ -410,7 +425,7 @@ class AppController extends ChangeNotifier {
     }
 
     await wc.evaluateJavascript(
-      source: ZaloJsBridge.buildOpenConversationCall(cleanTarget),
+      source: ZaloJsBridge.buildOpenConversationCall(cleanTarget, zaloId: _findZaloIdForName(cleanTarget)),
     );
     statusLog = 'Đang chuyển tới "$cleanTarget" và định vị thông báo...';
     notifyListeners();
@@ -530,7 +545,7 @@ class AppController extends ChangeNotifier {
       try {
         await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
         await wc.evaluateJavascript(
-          source: ZaloJsBridge.buildOpenConversationCall(target),
+          source: ZaloJsBridge.buildOpenConversationCall(target, zaloId: _findZaloIdForName(target)),
         );
       } catch (_) {}
     });
@@ -666,11 +681,21 @@ class AppController extends ChangeNotifier {
 
       if (type == 'conversations') {
         _mergeDetectedConversations(data['items'] as List<dynamic>? ?? []);
+      } else if (type == 'avatar_refreshed') {
+        _handleAvatarRefreshed(data);
       } else if (type == 'active_chat') {
         final targetName = (data['targetName'] as String? ?? '').trim();
         final avatarUrl = (data['avatarUrl'] as String? ?? '').trim();
         final rawMsgs = data['messages'] as List<dynamic>? ?? [];
         await _processActiveChat(targetName, rawMsgs, avatarUrl: avatarUrl);
+      } else if (type == 'background_chat') {
+        final targetName = (data['targetName'] as String? ?? '').trim();
+        final rawMsgs = data['messages'] as List<dynamic>? ?? [];
+        await _processActiveChat(
+          targetName,
+          rawMsgs,
+          isBackgroundRamScan: true,
+        );
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
       } else if (type == 'reply_sent') {
@@ -684,9 +709,12 @@ class AppController extends ChangeNotifier {
           final triggerSummary = quoteTxt.isNotEmpty
               ? 'Trả lời tin: "$quoteTxt"'
               : _pendingWebReplyTrigger;
+          final viaTag = (data['via'] ?? '').toString() == 'ram_api' ? ' • Zalo API' : '';
           final usedApi = _pendingWebReplyApi.isNotEmpty
-              ? _pendingWebReplyApi
-              : 'Zalo Web';
+              ? (_pendingWebReplyApi.contains('Zalo Web') && viaTag.isNotEmpty
+                  ? _pendingWebReplyApi.replaceAll('Zalo Web', 'Zalo API')
+                  : _pendingWebReplyApi)
+              : (viaTag.isNotEmpty ? 'Zalo API' : 'Zalo Web');
           final idx = targets.indexWhere(
             (t) => t.name.toLowerCase() == targetName.toLowerCase(),
           );
@@ -816,6 +844,8 @@ class AppController extends ChangeNotifier {
     return out;
   }
 
+  final Map<String, DateTime> _avatarRefreshRequestedAt = {};
+
   bool _isAvatarUrlExpired(String url) {
     final trimmed = url.trim();
     if (!trimmed.startsWith('http')) return false;
@@ -827,13 +857,74 @@ class AppController extends ChangeNotifier {
     return expSec < nowSec - 30;
   }
 
+  String _findZaloIdForName(String name) {
+    final low = name.trim().toLowerCase();
+    for (final t in targets) {
+      if (t.name.trim().toLowerCase() == low && t.zaloId.isNotEmpty) {
+        return t.zaloId;
+      }
+    }
+    return '';
+  }
+
+  void requestRefreshTargetAvatar(MonitoredTarget t) {
+    final wc = _webController;
+    if (wc == null || t.zaloId.trim().isEmpty) return;
+    final key = t.zaloId.trim();
+    final last = _avatarRefreshRequestedAt[key];
+    final now = DateTime.now();
+    if (last != null && now.difference(last).inSeconds < 120) return;
+    _avatarRefreshRequestedAt[key] = now;
+    unawaited(wc.evaluateJavascript(
+      source: ZaloJsBridge.buildRefreshAvatarCall(
+        zaloId: t.zaloId,
+        isGroup: t.isGroup,
+        targetName: t.name,
+      ),
+    ));
+  }
+
+  void _handleAvatarRefreshed(Map<String, dynamic> data) {
+    final zaloId = (data['zaloId'] as String? ?? '').trim();
+    final targetName = (data['targetName'] as String? ?? '').trim().toLowerCase();
+    final freshUrl = (data['avatarUrl'] as String? ?? '').trim();
+    final rawUrls = data['avatarUrls'];
+    final freshUrls = rawUrls is List
+        ? rawUrls.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    if (freshUrl.isEmpty && freshUrls.isEmpty) return;
+    final idx = targets.indexWhere((t) =>
+        (zaloId.isNotEmpty && t.zaloId == zaloId) ||
+        (targetName.isNotEmpty && t.name.toLowerCase() == targetName));
+    if (idx < 0) return;
+    final cur = targets[idx];
+    if (cur.avatarUrl == freshUrl &&
+        cur.avatarUrls.join('|') == freshUrls.join('|')) {
+      return;
+    }
+    targets[idx] = cur.copyWith(
+      avatarUrl: freshUrl,
+      avatarUrls: freshUrls,
+    );
+    _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
   void _mergeDetectedConversations(List<dynamic> items) {
     var changed = false;
     final sanitized = _sanitizeTargetsList(targets);
     if (sanitized.length != targets.length) {
       changed = true;
     }
-    final map = {for (final t in sanitized) t.name.toLowerCase(): t};
+    final map = <String, MonitoredTarget>{};
+    final keyByZaloId = <String, String>{};
+    for (final t in sanitized) {
+      final k = t.name.toLowerCase();
+      map[k] = t;
+      if (t.zaloId.trim().isNotEmpty) {
+        keyByZaloId[t.zaloId.trim()] = k;
+      }
+    }
 
     for (final raw in items) {
       if (raw is! Map<String, dynamic>) continue;
@@ -841,21 +932,42 @@ class AppController extends ChangeNotifier {
       final preview = raw['lastMessagePreview'] as String? ?? '';
       if (_isCorruptedTargetName(name, preview: preview)) continue;
       final key = name.toLowerCase();
+      final zaloId = (raw['zaloId'] as String? ?? '').trim();
+      final aliasName = (raw['aliasName'] as String? ?? '').trim();
       final fromCatalog = raw['fromCatalog'] as bool? ?? false;
       final isGroupAccurate = raw['isGroupAccurate'] as bool? ?? false;
       final unread = (raw['unreadCount'] as num?)?.toInt() ?? 0;
       final isGroup = raw['isGroup'] as bool? ?? true;
+      final memberCount = (raw['memberCount'] as num?)?.toInt() ?? 0;
+      final isPinned = raw['isPinned'] as bool? ?? false;
       final rawAvatar = (raw['avatarUrl'] as String? ?? '').trim();
       final avatarUrl = _isAvatarUrlExpired(rawAvatar) ? '' : rawAvatar;
+      final rawAvatarUrls = raw['avatarUrls'];
+      final avatarUrls = rawAvatarUrls is List
+          ? rawAvatarUrls
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty && !_isAvatarUrlExpired(e))
+              .toList()
+          : const <String>[];
 
-      if (map.containsKey(key)) {
-        final existing = map[key]!;
+      String? existingKey;
+      if (zaloId.isNotEmpty && keyByZaloId.containsKey(zaloId)) {
+        existingKey = keyByZaloId[zaloId];
+      } else if (map.containsKey(key)) {
+        existingKey = key;
+      }
+
+      if (existingKey != null && map.containsKey(existingKey)) {
+        final existing = map[existingKey]!;
         final nextPreview = fromCatalog ? existing.lastMessagePreview : preview;
-        final nextUnread = fromCatalog ? existing.unreadCount : unread;
+        final nextUnread = fromCatalog
+            ? (unread > existing.unreadCount ? unread : existing.unreadCount)
+            : unread;
 
         if (!fromCatalog) {
           final cleanPreview = preview.trim();
-          final prevKnown = _lastSeenPreviewByTarget[key] ?? existing.lastMessagePreview.trim();
+          final prevKnown =
+              _lastSeenPreviewByTarget[key] ?? existing.lastMessagePreview.trim();
           final isFromSelfPreview = cleanPreview.toLowerCase().startsWith('bạn:') ||
               cleanPreview.toLowerCase().startsWith('tôi:');
           final previewChanged = cleanPreview.isNotEmpty &&
@@ -870,35 +982,78 @@ class AppController extends ChangeNotifier {
           if (existing.isMonitored && (unread > 0 || previewChanged)) {
             _pendingAutoOpenKeys.add(key);
           }
+        } else if (existing.isMonitored && unread > existing.unreadCount && unread > 0) {
+          _pendingAutoOpenKeys.add(key);
         }
 
         final existingExpired = _isAvatarUrlExpired(existing.avatarUrl);
         final nextAvatar = avatarUrl.isNotEmpty
             ? avatarUrl
-            : (existingExpired ? '' : existing.avatarUrl);
+            : (avatarUrls.length >= 2 && isGroup
+                ? ''
+                : (existingExpired ? '' : existing.avatarUrl));
+        final nextAvatarUrls = avatarUrls.isNotEmpty
+            ? avatarUrls
+            : (nextAvatar.isNotEmpty ? const <String>[] : existing.avatarUrls);
         final nextIsGroup = isGroupAccurate ? isGroup : existing.isGroup;
+        final nextZaloId = zaloId.isNotEmpty ? zaloId : existing.zaloId;
+        final nextAlias = aliasName.isNotEmpty ? aliasName : existing.aliasName;
+        final nextMemberCount = memberCount > 0 ? memberCount : existing.memberCount;
+        final nextPinned = isPinned || existing.isPinned;
+        final nextName = (zaloId.isNotEmpty && name.isNotEmpty) ? name : existing.name;
 
-        if (existing.lastMessagePreview != nextPreview ||
+        final avatarUrlsChanged =
+            existing.avatarUrls.join('|') != nextAvatarUrls.join('|');
+        if (existing.name != nextName ||
+            existing.zaloId != nextZaloId ||
+            existing.aliasName != nextAlias ||
+            existing.lastMessagePreview != nextPreview ||
             existing.unreadCount != nextUnread ||
             existing.avatarUrl != nextAvatar ||
+            avatarUrlsChanged ||
+            existing.memberCount != nextMemberCount ||
+            existing.isPinned != nextPinned ||
             existing.isGroup != nextIsGroup) {
-          map[key] = existing.copyWith(
+          final updated = existing.copyWith(
+            name: nextName,
+            zaloId: nextZaloId,
+            aliasName: nextAlias,
             lastMessagePreview: nextPreview,
             unreadCount: nextUnread,
             avatarUrl: nextAvatar,
+            avatarUrls: nextAvatarUrls,
+            memberCount: nextMemberCount,
+            isPinned: nextPinned,
             isGroup: nextIsGroup,
           );
+          if (existingKey != nextName.toLowerCase()) {
+            map.remove(existingKey);
+          }
+          final newMapKey = nextName.toLowerCase();
+          map[newMapKey] = updated;
+          if (nextZaloId.isNotEmpty) {
+            keyByZaloId[nextZaloId] = newMapKey;
+          }
           changed = true;
         }
       } else {
-        map[key] = MonitoredTarget(
+        final created = MonitoredTarget(
           id: raw['id'] as String? ?? name,
+          zaloId: zaloId,
           name: name,
+          aliasName: aliasName,
           avatarUrl: avatarUrl,
+          avatarUrls: avatarUrls,
+          memberCount: memberCount,
+          isPinned: isPinned,
           isGroup: isGroup,
           lastMessagePreview: preview,
           unreadCount: unread,
         );
+        map[key] = created;
+        if (zaloId.isNotEmpty) {
+          keyByZaloId[zaloId] = key;
+        }
         changed = true;
       }
     }
@@ -909,7 +1064,20 @@ class AppController extends ChangeNotifier {
           if (a.isMonitored != b.isMonitored) {
             return a.isMonitored ? -1 : 1;
           }
-          return b.unreadCount.compareTo(a.unreadCount);
+          final aHasUnread = a.unreadCount > 0;
+          final bHasUnread = b.unreadCount > 0;
+          if (aHasUnread != bHasUnread) {
+            return aHasUnread ? -1 : 1;
+          }
+          if (a.isPinned != b.isPinned) {
+            return a.isPinned ? -1 : 1;
+          }
+          final aHasPreview = a.lastMessagePreview.trim().isNotEmpty;
+          final bHasPreview = b.lastMessagePreview.trim().isNotEmpty;
+          if (aHasPreview != bHasPreview) {
+            return aHasPreview ? -1 : 1;
+          }
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
         });
       _storage.saveTargets(targets);
       notifyListeners();
@@ -934,7 +1102,7 @@ class AppController extends ChangeNotifier {
         statusLog = 'Phát hiện tin mới ở "${t.name}", đang mở để đọc...';
         notifyListeners();
         unawaited(_webController!.evaluateJavascript(
-          source: ZaloJsBridge.buildOpenConversationCall(t.name),
+          source: ZaloJsBridge.buildOpenConversationCall(t.name, zaloId: t.zaloId),
         ));
         break;
       }
@@ -1304,12 +1472,28 @@ class AppController extends ChangeNotifier {
     final now = DateTime.now();
     // Nếu Native Kotlin đã đảm nhận tự trả lời nền (màn hình khóa/màn hình chính),
     // Dart chỉ phân tích lịch hẹn/công việc và đồng bộ nhật ký để tránh trả lời trùng 2 lần.
-    final canAutoReply = !latestEv.handledByNative &&
+    final effectivePhoneCooldown = target.autoReplyMode == AutoReplyMode.always
+        ? settings.autoReplyCooldownSeconds.clamp(3, 5)
+        : settings.autoReplyCooldownSeconds;
+    final secsSinceLastPhoneReply = target.lastAutoReplyAt == null
+        ? 9999
+        : now.difference(target.lastAutoReplyAt!).inSeconds;
+    if (!latestEv.handledByNative &&
         settings.lockScreenAutoReplyEnabled &&
         target.autoReplyEnabled &&
-        (target.lastAutoReplyAt == null ||
-            now.difference(target.lastAutoReplyAt!).inSeconds >=
-                settings.autoReplyCooldownSeconds);
+        secsSinceLastPhoneReply < effectivePhoneCooldown) {
+      final waitSec = (effectivePhoneCooldown - secsSinceLastPhoneReply).clamp(1, 10);
+      final retryBuf = _phoneDebounceBuffers.putIfAbsent(targetKey, () => <ZaloMessage>[]);
+      retryBuf.insertAll(0, batch);
+      _phoneDebounceTimers[targetKey]?.cancel();
+      _phoneDebounceTimers[targetKey] = Timer(Duration(seconds: waitSec), () {
+        unawaited(_flushPhoneNotifBatch(targetKey));
+      });
+      return;
+    }
+    final canAutoReply = !latestEv.handledByNative &&
+        settings.lockScreenAutoReplyEnabled &&
+        target.autoReplyEnabled;
 
     final batchIds = batch.map((m) => m.id).toSet();
     final loadAllContext = target.contextMessageCount < 0;
@@ -1343,6 +1527,8 @@ class AppController extends ChangeNotifier {
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: target.name,
+        isGroup: target.isGroup,
+        memberCount: target.memberCount,
         messages: batch,
         unansweredMessages: batch,
         generateAutoReply: canAutoReply,
@@ -1460,9 +1646,15 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _processActiveChat(
-      String rawTargetName, List<dynamic> rawMsgs, {String avatarUrl = ''}) async {
+    String rawTargetName,
+    List<dynamic> rawMsgs, {
+    String avatarUrl = '',
+    bool isBackgroundRamScan = false,
+  }) async {
     var targetName = rawTargetName;
-    activeChatTitle = targetName;
+    if (!isBackgroundRamScan) {
+      activeChatTitle = targetName;
+    }
     if (targetName.isEmpty) {
       notifyListeners();
       return;
@@ -1577,6 +1769,17 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    final targetKeyLow = target.name.toLowerCase();
+    final pendingDeferred = _deferredReplyMessages.remove(targetKeyLow);
+    if (pendingDeferred != null && pendingDeferred.isNotEmpty) {
+      final existingIds = unansweredNewIncoming.map((m) => m.id).toSet();
+      for (final dm in pendingDeferred) {
+        if (!existingIds.contains(dm.id)) {
+          unansweredNewIncoming.insert(0, dm);
+        }
+      }
+    }
+
     final batchForAi = newMessages.isNotEmpty
         ? newMessages
         : (target.autoReplyEnabled ? unansweredNewIncoming : <ZaloMessage>[]);
@@ -1614,11 +1817,48 @@ class AppController extends ChangeNotifier {
         allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
     final hasIncomingFromOthers =
         !lastScreenIsSelf && unansweredNewIncoming.isNotEmpty;
+    final effectiveCooldown = target.autoReplyMode == AutoReplyMode.always
+        ? settings.autoReplyCooldownSeconds.clamp(3, 5)
+        : settings.autoReplyCooldownSeconds;
+    final secsSinceReply = target.lastAutoReplyAt == null
+        ? 9999
+        : DateTime.now().difference(target.lastAutoReplyAt!).inSeconds;
+    final inCooldown = target.autoReplyEnabled &&
+        hasIncomingFromOthers &&
+        secsSinceReply < effectiveCooldown;
+
+    if (inCooldown) {
+      final waitSec = (effectiveCooldown - secsSinceReply + 1).clamp(2, 15);
+      final q = _deferredReplyMessages.putIfAbsent(targetKeyLow, () => <ZaloMessage>[]);
+      final qIds = q.map((m) => m.id).toSet();
+      for (final um in unansweredNewIncoming) {
+        if (!qIds.contains(um.id)) q.add(um);
+      }
+      _deferredReplyTimers[targetKeyLow]?.cancel();
+      _deferredReplyTimers[targetKeyLow] = Timer(Duration(seconds: waitSec), () {
+        final wc = _webController;
+        if (wc == null) return;
+        if (target.zaloId.trim().isNotEmpty) {
+          unawaited(wc.evaluateJavascript(
+            source: ZaloJsBridge.buildScanMonitoredBackgroundCall([
+              {
+                'zaloId': target.zaloId.trim(),
+                'name': target.name,
+                'isGroup': target.isGroup,
+              }
+            ]),
+          ));
+        } else {
+          unawaited(wc.evaluateJavascript(
+            source: 'window.__zaloWatchScanActiveChat();',
+          ));
+        }
+      });
+    }
+
     final canAutoReply = target.autoReplyEnabled &&
         hasIncomingFromOthers &&
-        (target.lastAutoReplyAt == null ||
-            DateTime.now().difference(target.lastAutoReplyAt!).inSeconds >=
-                settings.autoReplyCooldownSeconds);
+        !inCooldown;
 
     isAnalyzing = true;
     statusLog =
@@ -1654,6 +1894,8 @@ class AppController extends ChangeNotifier {
       final result = await _ai.analyzeMessages(
         settings: settings,
         targetName: targetName,
+        isGroup: target.isGroup,
+        memberCount: target.memberCount,
         messages: batchForAi,
         unansweredMessages: unansweredNewIncoming,
         generateAutoReply: canAutoReply,
@@ -1725,6 +1967,18 @@ class AppController extends ChangeNotifier {
             usedApiName: '${result.usedApiName} • Zalo ĐT',
           ));
         } else {
+          if (isBackgroundRamScan &&
+              target.zaloId.trim().isEmpty &&
+              activeChatTitle.toLowerCase() != targetName.toLowerCase() &&
+              _webController != null) {
+            await _webController!.evaluateJavascript(
+              source: ZaloJsBridge.buildOpenConversationCall(
+                targetName,
+                zaloId: target.zaloId,
+              ),
+            );
+            await Future.delayed(const Duration(milliseconds: 900));
+          }
           _pendingWebReplyTarget = targetName;
           _pendingWebReplyText = repliesToSend.first.replyText.trim();
           _pendingWebReplyTrigger = triggerPreview;
@@ -1734,6 +1988,7 @@ class AppController extends ChangeNotifier {
                     'replyText': r.replyText.trim(),
                     'quoteMessageId': r.quoteMessageId.trim(),
                     'quoteMessageText': r.quoteMessageText.trim(),
+                    'zaloId': target.zaloId.trim(),
                   })
               .toList();
           await _webController?.evaluateJavascript(
