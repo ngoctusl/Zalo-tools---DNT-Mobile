@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'app_version.dart';
+import 'models/app_settings.dart';
 import 'models/reminder_item.dart';
 import 'screens/files_screen.dart';
 import 'screens/notifications_screen.dart';
@@ -65,267 +66,328 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
     super.dispose();
   }
 
+  ThemeMode _resolveThemeMode(AppThemeMode mode) {
+    switch (mode) {
+      case AppThemeMode.light:
+        return ThemeMode.light;
+      case AppThemeMode.dark:
+        return ThemeMode.dark;
+      case AppThemeMode.system:
+        return ThemeMode.system;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Zalo Tools - DNT',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      home: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          if (!_controller.isInitialized) {
-            return Scaffold(
-              backgroundColor: AppTheme.background,
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 80,
-                      height: 80,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(22),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppTheme.primary.withValues(alpha: 0.28),
-                            blurRadius: 18,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(22),
-                        child: Image.asset(
-                          'assets/icon/app_icon.png',
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    const Text(
-                      'Zalo Tools - DNT',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 9, vertical: 2),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF0068FF), Color(0xFF0EA5E9)],
-                        ),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Text(
-                        'Phiên bản v$kAppVersion',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Đang khởi tạo trợ lý công việc & báo thức...',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppTheme.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final effectiveThemeMode =
+            _resolveThemeMode(_controller.settings.themeMode);
+        final platformBrightness =
+            MediaQuery.maybePlatformBrightnessOf(context) ?? Brightness.light;
+        final resolvedBrightness = effectiveThemeMode == ThemeMode.dark
+            ? Brightness.dark
+            : (effectiveThemeMode == ThemeMode.light
+                ? Brightness.light
+                : platformBrightness);
+        AppTheme.syncBrightness(resolvedBrightness);
 
-          final monitoredCount =
-              _controller.targets.where((t) => t.isMonitored).length;
-          final pendingTasksCount =
-              _controller.tasks.where((t) => !t.isClosed).length +
-                  _controller.reminders
-                      .where((r) => r.status == ReminderStatus.active && r.enabled)
-                      .length;
-          final unreadNotifs = _controller.unreadNotificationCount;
-          final missingPerms = _controller.permissions.missingCount;
-
-          final isBusy = _controller.isBusyLoading;
-          final loadingText = _controller.activeLoadingLabel;
-
-          return Scaffold(
-            body: Column(
-              children: [
-                Expanded(
-                  child: IndexedStack(
-                    index: _controller.currentTabIndex,
-                    children: [
-                      ZaloWebScreen(controller: _controller),
-                      TargetsScreen(controller: _controller),
-                      TasksScreen(controller: _controller),
-                      FilesScreen(controller: _controller),
-                      NotificationsScreen(controller: _controller),
-                      SettingsScreen(controller: _controller),
-                    ],
-                  ),
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOut,
-                  child: isBusy
-                      ? Container(
-                          width: double.infinity,
+        return MaterialApp(
+          title: 'Zalo Tools - DNT',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: effectiveThemeMode,
+          builder: (context, child) {
+            AppTheme.syncBrightness(Theme.of(context).brightness);
+            return child ?? const SizedBox.shrink();
+          },
+          home: Builder(
+            builder: (context) {
+              AppTheme.syncBrightness(Theme.of(context).brightness);
+              if (!_controller.isInitialized) {
+                return Scaffold(
+                  backgroundColor: AppTheme.background,
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 80,
+                          height: 80,
                           decoration: BoxDecoration(
-                            color: AppTheme.primarySoft,
-                            border: const Border(
-                              top: BorderSide(color: AppTheme.border, width: 1),
-                            ),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const LinearProgressIndicator(
-                                minHeight: 2.2,
-                                backgroundColor: Colors.transparent,
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 6),
-                                child: Row(
-                                  children: [
-                                    const SizedBox(
-                                      width: 13,
-                                      height: 13,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 9),
-                                    Expanded(
-                                      child: Text(
-                                        loadingText.isNotEmpty
-                                            ? loadingText
-                                            : 'Đang tải...',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppTheme.primary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                            borderRadius: BorderRadius.circular(22),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppTheme.primary.withValues(alpha: 0.28),
+                                blurRadius: 18,
+                                offset: const Offset(0, 8),
                               ),
                             ],
                           ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ),
-            bottomNavigationBar: Container(
-              decoration: const BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: AppTheme.border, width: 1),
-                ),
-              ),
-              child: NavigationBarTheme(
-                data: NavigationBarThemeData(
-                  labelTextStyle: WidgetStateProperty.resolveWith((states) {
-                    final selected = states.contains(WidgetState.selected);
-                    return TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color:
-                          selected ? AppTheme.primary : AppTheme.textSecondary,
-                    );
-                  }),
-                ),
-                child: NavigationBar(
-                  selectedIndex: _controller.currentTabIndex,
-                  onDestinationSelected: _controller.setTabIndex,
-                  destinations: [
-                    const NavigationDestination(
-                      icon: Icon(Icons.chat_bubble_outline_rounded),
-                      selectedIcon: Icon(Icons.chat_bubble_rounded),
-                      label: 'Zalo Web',
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(22),
+                            child: Image.asset(
+                              'assets/icon/app_icon.png',
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          'Zalo Tools - DNT',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 2),
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF0068FF), Color(0xFF0EA5E9)],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'Phiên bản v$kAppVersion',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Đang khởi tạo trợ lý công việc & báo thức...',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      ],
                     ),
-                    NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: monitoredCount > 0,
-                        label: Text('$monitoredCount'),
-                        child: const Icon(Icons.groups_outlined),
+                  ),
+                );
+              }
+
+              final monitoredCount =
+                  _controller.targets.where((t) => t.isMonitored).length;
+              final pendingTasksCount =
+                  _controller.tasks.where((t) => !t.isClosed).length +
+                      _controller.reminders
+                          .where((r) =>
+                              r.status == ReminderStatus.active && r.enabled)
+                          .length;
+              final unreadNotifs = _controller.unreadNotificationCount;
+              final missingPerms = _controller.permissions.missingCount;
+
+              final isBusy = _controller.isBusyLoading;
+              final loadingText = _controller.activeLoadingLabel;
+
+              return Scaffold(
+                body: Column(
+                  children: [
+                    Expanded(
+                      child: IndexedStack(
+                        index: _controller.currentTabIndex,
+                        children: [
+                          ZaloWebScreen(controller: _controller),
+                          TargetsScreen(controller: _controller),
+                          TasksScreen(controller: _controller),
+                          FilesScreen(controller: _controller),
+                          NotificationsScreen(controller: _controller),
+                          SettingsScreen(controller: _controller),
+                        ],
                       ),
-                      selectedIcon: Badge(
-                        isLabelVisible: monitoredCount > 0,
-                        label: Text('$monitoredCount'),
-                        child: const Icon(Icons.groups_rounded),
-                      ),
-                      label: 'Theo dõi',
                     ),
-                    NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: pendingTasksCount > 0,
-                        label: Text('$pendingTasksCount'),
-                        child: const Icon(Icons.task_alt_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: pendingTasksCount > 0,
-                        label: Text('$pendingTasksCount'),
-                        child: const Icon(Icons.task_alt_rounded),
-                      ),
-                      label: 'Việc & Hẹn',
-                    ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.auto_stories_outlined),
-                      selectedIcon: Icon(Icons.auto_stories_rounded),
-                      label: 'Phân tích',
-                    ),
-                    NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: unreadNotifs > 0,
-                        label: Text('$unreadNotifs'),
-                        child: const Icon(Icons.notifications_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: unreadNotifs > 0,
-                        label: Text('$unreadNotifs'),
-                        child: const Icon(Icons.notifications_rounded),
-                      ),
-                      label: 'Thông báo',
-                    ),
-                    NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: missingPerms > 0,
-                        label: Text('$missingPerms'),
-                        child: const Icon(Icons.tune_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: missingPerms > 0,
-                        label: Text('$missingPerms'),
-                        child: const Icon(Icons.tune_rounded),
-                      ),
-                      label: 'Cài đặt',
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      child: isBusy
+                          ? Container(
+                              width: double.infinity,
+                              decoration: BoxDecoration(
+                                color: AppTheme.primarySoft,
+                                border: Border(
+                                  top: BorderSide(
+                                    color: AppTheme.border,
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const LinearProgressIndicator(
+                                    minHeight: 2.2,
+                                    backgroundColor: Colors.transparent,
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 6),
+                                    child: Row(
+                                      children: [
+                                        const SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 9),
+                                        Expanded(
+                                          child: Text(
+                                            loadingText.isNotEmpty
+                                                ? loadingText
+                                                : 'Đang tải...',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppTheme.primaryAdaptive,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
                   ],
                 ),
-              ),
-            ),
-          );
-        },
-      ),
+                bottomNavigationBar: Container(
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface,
+                    border: Border(
+                      top: BorderSide(color: AppTheme.border, width: 1),
+                    ),
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: NavigationBarTheme(
+                      data: NavigationBarThemeData(
+                        backgroundColor: AppTheme.surface,
+                        indicatorColor: AppTheme.primarySoft,
+                        height: 62,
+                        labelBehavior:
+                            NavigationDestinationLabelBehavior.alwaysShow,
+                        labelTextStyle:
+                            WidgetStateProperty.resolveWith((states) {
+                          final selected =
+                              states.contains(WidgetState.selected);
+                          return TextStyle(
+                            fontSize: 10,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected
+                                ? AppTheme.primaryAdaptive
+                                : AppTheme.textSecondary,
+                            overflow: TextOverflow.ellipsis,
+                          );
+                        }),
+                        iconTheme: WidgetStateProperty.resolveWith((states) {
+                          final selected =
+                              states.contains(WidgetState.selected);
+                          return IconThemeData(
+                            color: selected
+                                ? AppTheme.primaryAdaptive
+                                : AppTheme.textSecondary,
+                            size: 21,
+                          );
+                        }),
+                      ),
+                      child: NavigationBar(
+                        selectedIndex: _controller.currentTabIndex,
+                        onDestinationSelected: _controller.setTabIndex,
+                        destinations: [
+                          const NavigationDestination(
+                            icon: Icon(Icons.chat_bubble_outline_rounded),
+                            selectedIcon: Icon(Icons.chat_bubble_rounded),
+                            label: 'Zalo Web',
+                          ),
+                          NavigationDestination(
+                            icon: Badge(
+                              isLabelVisible: monitoredCount > 0,
+                              label: Text('$monitoredCount'),
+                              child: const Icon(Icons.groups_outlined),
+                            ),
+                            selectedIcon: Badge(
+                              isLabelVisible: monitoredCount > 0,
+                              label: Text('$monitoredCount'),
+                              child: const Icon(Icons.groups_rounded),
+                            ),
+                            label: 'Theo dõi',
+                          ),
+                          NavigationDestination(
+                            icon: Badge(
+                              isLabelVisible: pendingTasksCount > 0,
+                              label: Text('$pendingTasksCount'),
+                              child: const Icon(Icons.task_alt_outlined),
+                            ),
+                            selectedIcon: Badge(
+                              isLabelVisible: pendingTasksCount > 0,
+                              label: Text('$pendingTasksCount'),
+                              child: const Icon(Icons.task_alt_rounded),
+                            ),
+                            label: 'Việc & Hẹn',
+                          ),
+                          const NavigationDestination(
+                            icon: Icon(Icons.auto_stories_outlined),
+                            selectedIcon: Icon(Icons.auto_stories_rounded),
+                            label: 'Phân tích',
+                          ),
+                          NavigationDestination(
+                            icon: Badge(
+                              isLabelVisible: unreadNotifs > 0,
+                              label: Text('$unreadNotifs'),
+                              child: const Icon(Icons.notifications_outlined),
+                            ),
+                            selectedIcon: Badge(
+                              isLabelVisible: unreadNotifs > 0,
+                              label: Text('$unreadNotifs'),
+                              child: const Icon(Icons.notifications_rounded),
+                            ),
+                            label: 'Thông báo',
+                          ),
+                          NavigationDestination(
+                            icon: Badge(
+                              isLabelVisible: missingPerms > 0,
+                              label: Text('$missingPerms'),
+                              child: const Icon(Icons.tune_outlined),
+                            ),
+                            selectedIcon: Badge(
+                              isLabelVisible: missingPerms > 0,
+                              label: Text('$missingPerms'),
+                              child: const Icon(Icons.tune_rounded),
+                            ),
+                            label: 'Cài đặt',
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }

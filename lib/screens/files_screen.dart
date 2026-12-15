@@ -480,7 +480,7 @@ class _FilesScreenState extends State<FilesScreen> {
                               groupName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w800,
                                 color: AppTheme.textPrimary,
@@ -488,7 +488,7 @@ class _FilesScreenState extends State<FilesScreen> {
                             ),
                             Text(
                               '${items.length} tài liệu đã phân tích',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
                                 color: AppTheme.textSecondary,
                               ),
@@ -513,7 +513,7 @@ class _FilesScreenState extends State<FilesScreen> {
                     margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
+                      color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AppTheme.border),
                     ),
@@ -544,7 +544,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                       f.fileName,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontWeight: FontWeight.w700,
                                         fontSize: 13.5,
                                         color: AppTheme.textPrimary,
@@ -552,7 +552,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                     ),
                                     Text(
                                       '${f.sender.isNotEmpty ? "${f.sender} • " : ""}${DateFormat('dd/MM HH:mm').format(f.analyzedAt)}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 11.5,
                                         color: AppTheme.textSecondary,
                                       ),
@@ -583,7 +583,7 @@ class _FilesScreenState extends State<FilesScreen> {
                         const SizedBox(height: 8),
                         Text(
                           f.summary,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
                             height: 1.45,
                             color: AppTheme.textPrimary,
@@ -595,7 +595,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                 padding: const EdgeInsets.only(top: 3),
                                 child: Text(
                                   '• $kp',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12.5,
                                     height: 1.35,
                                     color: AppTheme.textSecondary,
@@ -644,7 +644,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                 style: FilledButton.styleFrom(
                                   backgroundColor: saved
                                       ? const Color(0xFFD1FAE5)
-                                      : const Color(0xFFECFDF5),
+                                      : AppTheme.softTint(const Color(0xFFECFDF5)),
                                   foregroundColor: const Color(0xFF065F46),
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 10, vertical: 6),
@@ -732,7 +732,7 @@ class _FilesScreenState extends State<FilesScreen> {
             color: AppTheme.primarySoft,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Row(
+          child: Row(
             children: [
               Icon(Icons.verified_rounded, size: 16, color: AppTheme.primary),
               SizedBox(width: 8),
@@ -805,7 +805,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                     groupName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w800,
                                       color: AppTheme.textPrimary,
@@ -813,7 +813,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                   ),
                                   Text(
                                     '${groupMsgs.length} tin hữu ích${fileCount > 0 ? " • $fileCount tệp" : ""}',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 12,
                                       color: AppTheme.textSecondary,
                                     ),
@@ -846,7 +846,7 @@ class _FilesScreenState extends State<FilesScreen> {
                           margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                           padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
+                            color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: isAdmin
@@ -872,7 +872,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                               : groupName,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontWeight: FontWeight.w800,
                                             fontSize: 14.5,
                                             color: AppTheme.textPrimary,
@@ -923,7 +923,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                     ),
                                     child: Text(
                                       timeText,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 11,
                                         color: AppTheme.textSecondary,
                                         fontWeight: FontWeight.w600,
@@ -932,7 +932,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                   ),
                                   IconButton(
                                     tooltip: 'Xóa tin này',
-                                    icon: const Icon(Icons.close_rounded,
+                                    icon: Icon(Icons.close_rounded,
                                         size: 16,
                                         color: AppTheme.textSecondary),
                                     visualDensity: VisualDensity.compact,
@@ -952,7 +952,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                   child: Text(
                                     m.text,
                                     softWrap: true,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 13.5,
                                       height: 1.45,
                                       color: AppTheme.textPrimary,
@@ -1084,7 +1084,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                                 const SizedBox(height: 2),
                                                 Text(
                                                   analysis.summary,
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                     fontSize: 12.5,
                                                     height: 1.4,
                                                     color: AppTheme.textPrimary,

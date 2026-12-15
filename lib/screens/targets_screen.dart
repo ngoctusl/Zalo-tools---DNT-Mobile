@@ -418,7 +418,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'AI sẽ dựa vào chú thích này để xưng hô, chọn giọng điệu trả lời tự động và lọc công việc liên quan đến bạn cho chính xác.',
                 style: TextStyle(
                   fontSize: 12.5,
@@ -531,7 +531,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'AI tự học từ tin nhắn của bạn và mọi người trong cuộc trò chuyện. Bạn chỉ cần chỉnh sửa khi muốn điều chỉnh lại cách xưng hô hoặc giọng điệu.',
                 style: TextStyle(
                   fontSize: 12,
@@ -806,7 +806,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
             const Text('Nhóm & Người dùng theo dõi'),
             Text(
               'Đang theo dõi $monitoredCount / ${c.targets.length} hội thoại',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
                 color: AppTheme.textSecondary,
@@ -1112,7 +1112,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                                       t.name,
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(
+                                                      style: TextStyle(
                                                         fontWeight: FontWeight.w700,
                                                         fontSize: 15,
                                                         color: AppTheme.textPrimary,
@@ -1180,7 +1180,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 2),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
+                              color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(color: AppTheme.border),
                             ),
@@ -1232,7 +1232,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                           Container(
                             padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF5F3FF),
+                              color: AppTheme.softTint(const Color(0xFFF5F3FF)),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: AppTheme.primary.withValues(alpha: 0.22),
@@ -1312,7 +1312,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                           .where((s) => s.id != t.id)
                                           .toList();
                                       if (available.isEmpty) {
-                                        return const Text(
+                                        return Text(
                                           'Chưa có hội thoại nào bật "Làm nguồn chung". Hãy bật ở nhóm Trường / Chuyên môn trước.',
                                           style: TextStyle(
                                             fontSize: 11.5,
@@ -1328,7 +1328,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                             t.allowedSharedSourceIds.isEmpty
                                                 ? 'Đang dùng tất cả nguồn chung (${available.length}). Chạm để chọn riêng:'
                                                 : 'Chỉ chia sẻ từ ${t.allowedSharedSourceIds.length} nguồn đã chọn:',
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 11.5,
                                               color: AppTheme.textSecondary,
                                             ),
@@ -1448,8 +1448,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
                               decoration: BoxDecoration(
                                 color: t.speakNotification
-                                    ? const Color(0xFFF5F3FF)
-                                    : const Color(0xFFF8FAFC),
+                                    ? AppTheme.softTint(const Color(0xFFF5F3FF))
+                                    : AppTheme.softTint(const Color(0xFFF8FAFC)),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: t.speakNotification
@@ -1582,8 +1582,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                                 decoration: BoxDecoration(
                                   color: hasRole
-                                      ? const Color(0xFFF0FDFA)
-                                      : const Color(0xFFF8FAFC),
+                                      ? AppTheme.softTint(const Color(0xFFF0FDFA))
+                                      : AppTheme.softTint(const Color(0xFFF8FAFC)),
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
                                     color: hasRole
@@ -1695,7 +1695,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         'Kịch bản: ${t.autoReplyPrompt}',
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 12,
                                           color: AppTheme.textPrimary,
                                         ),
@@ -1715,8 +1715,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                           Container(
                               decoration: BoxDecoration(
                                 color: t.aiPersonaNotes.trim().isNotEmpty
-                                    ? const Color(0xFFF0F9FF)
-                                    : const Color(0xFFF8FAFC),
+                                    ? AppTheme.softTint(const Color(0xFFF0F9FF))
+                                    : AppTheme.softTint(const Color(0xFFF8FAFC)),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: t.aiPersonaNotes.trim().isNotEmpty
@@ -1783,7 +1783,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         ),
                                         child: Text(
                                           t.aiPersonaNotes.trim(),
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 12,
                                             height: 1.4,
                                             color: AppTheme.textPrimary,
@@ -1791,7 +1791,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         ),
                                       )
                                     else
-                                      const Padding(
+                                      Padding(
                                         padding: EdgeInsets.only(bottom: 8),
                                         child: Text(
                                           'Chưa có ghi chú tự học. Bấm "Tự học từ tin nhắn" để AI đọc lại tin nhắn của bạn và mọi người trong nhóm này.',
@@ -1853,8 +1853,8 @@ class _TargetsScreenState extends State<TargetsScreen> {
                             Container(
                               decoration: BoxDecoration(
                                 color: t.knowledgeFiles.isNotEmpty
-                                    ? const Color(0xFFECFDF5)
-                                    : const Color(0xFFF8FAFC),
+                                    ? AppTheme.softTint(const Color(0xFFECFDF5))
+                                    : AppTheme.softTint(const Color(0xFFF8FAFC)),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: t.knowledgeFiles.isNotEmpty
@@ -2003,7 +2003,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                                 children: [
                                                   IconButton(
                                                     tooltip: 'Xem / sửa nội dung chữ',
-                                                    icon: const Icon(
+                                                    icon: Icon(
                                                       Icons.edit_outlined,
                                                       size: 16,
                                                       color: AppTheme.textSecondary,

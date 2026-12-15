@@ -194,7 +194,7 @@ class _AiChatViewState extends State<AiChatView> {
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
         decoration: BoxDecoration(
-          color: msg.isError ? const Color(0xFFFEF2F2) : Colors.white,
+          color: msg.isError ? AppTheme.softTint(const Color(0xFFFEF2F2)) : Colors.white,
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(4),
             topRight: Radius.circular(16),
@@ -236,7 +236,7 @@ class _AiChatViewState extends State<AiChatView> {
                 ),
                 Text(
                   timeStr,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 10.5,
                     color: AppTheme.textSecondary,
                   ),
@@ -439,7 +439,7 @@ class _AiChatViewState extends State<AiChatView> {
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: Colors.white,
             border: Border(bottom: BorderSide(color: AppTheme.border)),
           ),
@@ -492,7 +492,7 @@ class _AiChatViewState extends State<AiChatView> {
                       'Đang kết nối: $totalBrainCount file Bộ não • ${c.fileAnalyses.length} tài liệu • $scopedTaskCount việc • $scopedMsgCount tin nhắn',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
                         color: AppTheme.textSecondary,
                       ),
@@ -525,7 +525,7 @@ class _AiChatViewState extends State<AiChatView> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      const Text(
+                      Text(
                         'Hỏi đáp trực tiếp với Bộ não & Zalo',
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -535,7 +535,7 @@ class _AiChatViewState extends State<AiChatView> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      const Text(
+                      Text(
                         'Hỏi nhanh số liệu từ file Excel/Word/PDF trong Bộ não, tìm công văn cũ, kiểm tra việc gấp hoặc hỏi đáp mọi vấn đề trực tiếp với AI.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -587,7 +587,7 @@ class _AiChatViewState extends State<AiChatView> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: AppTheme.border),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               SizedBox(
@@ -618,7 +618,7 @@ class _AiChatViewState extends State<AiChatView> {
         // Thanh nhập câu hỏi
         Container(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: Colors.white,
             border: Border(top: BorderSide(color: AppTheme.border)),
           ),
@@ -645,7 +645,7 @@ class _AiChatViewState extends State<AiChatView> {
                       ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(22),
-                        borderSide: const BorderSide(color: AppTheme.border),
+                        borderSide: BorderSide(color: AppTheme.border),
                       ),
                     ),
                   ),

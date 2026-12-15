@@ -105,6 +105,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Widget _buildApiSlotDropdown({
+    required String label,
+    required String currentId,
+    required List<AiApiProfile> profiles,
+    required ValueChanged<String> onChanged,
+  }) {
+    final validIds = profiles.map((p) => p.id).toSet();
+    final safeVal = validIds.contains(currentId) ? currentId : '';
+    return DropdownButtonFormField<String>(
+      value: safeVal,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      items: [
+        const DropdownMenuItem<String>(
+          value: '',
+          child: Text('Dùng API chính mặc định', style: TextStyle(fontSize: 13)),
+        ),
+        ...profiles.map(
+          (p) => DropdownMenuItem<String>(
+            value: p.id,
+            child: Text(
+              '${p.name} (${p.provider.displayName})',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+        ),
+      ],
+      onChanged: (v) {
+        if (v != null) onChanged(v);
+      },
+    );
+  }
+
   Future<void> _saveGeneralSettings({bool showToast = true}) async {
     final s = widget.controller.settings;
     final updated = s.copyWith(
@@ -423,7 +462,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }) {
     final isAuto = kf.isAutoDownloaded;
     final accent = isAuto ? const Color(0xFF2563EB) : const Color(0xFF059669);
-    final bg = isAuto ? const Color(0xFFEFF6FF) : const Color(0xFFECFDF5);
+    final bg = isAuto ? AppTheme.softTint(const Color(0xFFEFF6FF)) : AppTheme.softTint(const Color(0xFFECFDF5));
     final border = isAuto ? const Color(0xFFBFDBFE) : const Color(0xFFA7F3D0);
     final originLabel = isAuto
         ? (groupLabel != null && groupLabel.isNotEmpty
@@ -468,7 +507,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       kf.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.w600,
                         fontSize: 12.5,
                         color: AppTheme.textPrimary,
@@ -492,7 +531,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 tooltip: 'Sửa nội dung',
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(
+                icon: Icon(
                   Icons.edit_outlined,
                   color: AppTheme.textSecondary,
                   size: 17,
@@ -679,7 +718,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 13.5,
                     color: AppTheme.textPrimary,
@@ -687,7 +726,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 Text(
                   subtitle,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11.5,
                     color: AppTheme.textSecondary,
                   ),
@@ -771,6 +810,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       appBar: AppBar(
         title: const Text('Cài đặt hệ thống'),
         actions: [
+          IconButton(
+            tooltip:
+                'Đổi giao diện (${widget.controller.settings.themeMode.label})',
+            icon: Icon(
+              widget.controller.settings.themeMode == AppThemeMode.dark
+                  ? Icons.dark_mode_rounded
+                  : (widget.controller.settings.themeMode == AppThemeMode.light
+                      ? Icons.light_mode_rounded
+                      : Icons.brightness_auto_rounded),
+            ),
+            onPressed: () {
+              final cur = widget.controller.settings.themeMode;
+              final next = cur == AppThemeMode.system
+                  ? AppThemeMode.dark
+                  : (cur == AppThemeMode.dark
+                      ? AppThemeMode.light
+                      : AppThemeMode.system);
+              widget.controller.setThemeMode(next);
+            },
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
@@ -788,6 +847,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
         children: [
+          // 0. GIAO DIỆN HIỂN THỊ (SÁNG / TỐI / HỆ THỐNG)
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        AppTheme.isDark
+                            ? Icons.dark_mode_rounded
+                            : Icons.light_mode_rounded,
+                        size: 20,
+                        color: AppTheme.primaryAdaptive,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Giao diện hiển thị',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        widget.controller.settings.themeMode.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.primaryAdaptive,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<AppThemeMode>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment<AppThemeMode>(
+                          value: AppThemeMode.system,
+                          icon: Icon(Icons.brightness_auto_rounded, size: 16),
+                          label: Text('Hệ thống', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        ButtonSegment<AppThemeMode>(
+                          value: AppThemeMode.light,
+                          icon: Icon(Icons.light_mode_rounded, size: 16),
+                          label: Text('Sáng', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        ButtonSegment<AppThemeMode>(
+                          value: AppThemeMode.dark,
+                          icon: Icon(Icons.dark_mode_rounded, size: 16),
+                          label: Text('Tối', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                      selected: {widget.controller.settings.themeMode},
+                      onSelectionChanged: (sel) {
+                        if (sel.isNotEmpty) {
+                          widget.controller.setThemeMode(sel.first);
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
           // 1. QUẢN LÝ AI API
           Card(
             clipBehavior: Clip.antiAlias,
@@ -828,7 +960,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Text(
                             'Hỗ trợ Gemini, Groq, ChatGPT & tự chuyển dự phòng',
                             style: TextStyle(
@@ -859,11 +991,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
+                          color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: AppTheme.border),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Chưa có API nào. Bấm "Thêm" để nhập key Google Gemini, Groq hoặc ChatGPT.',
                           style: TextStyle(
                             fontSize: 12.5,
@@ -884,7 +1016,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           decoration: BoxDecoration(
                             color: isActive
                                 ? AppTheme.primarySoft.withValues(alpha: 0.45)
-                                : const Color(0xFFF8FAFC),
+                                : AppTheme.softTint(const Color(0xFFF8FAFC)),
                             border: Border.all(
                               color:
                                   isActive ? AppTheme.primary : AppTheme.border,
@@ -936,7 +1068,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       '${api.effectiveModel} • $masked',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 11.5,
                                         color: AppTheme.textSecondary,
                                       ),
@@ -979,6 +1111,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: _autoFallback,
                       onChanged: (v) => setState(() => _autoFallback = v),
                     ),
+                    if (s.orderedActiveProfiles.isNotEmpty) ...[
+                      const Divider(height: 18),
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Phân luồng API riêng theo chức năng (Tiết kiệm token)',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1E3A8A),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Gắn API riêng (ví dụ Groq cho trả lời nhanh, Gemini cho đọc ảnh/PDF) để chia tải và giảm tối đa quota mỗi key.',
+                          style: TextStyle(fontSize: 11.5, color: Colors.black54),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _buildApiSlotDropdown(
+                        label: '1. Tự trả lời tin nhắn & Màn hình khóa',
+                        currentId: s.apiIdForAutoReply,
+                        profiles: s.orderedActiveProfiles,
+                        onChanged: (val) => widget.controller.updateSettings(
+                          s.copyWith(apiIdForAutoReply: val),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildApiSlotDropdown(
+                        label: '2. Phân tích tin, tóm tắt & đặt lịch hẹn',
+                        currentId: s.apiIdForMessageAnalysis,
+                        profiles: s.orderedActiveProfiles,
+                        onChanged: (val) => widget.controller.updateSettings(
+                          s.copyWith(apiIdForMessageAnalysis: val),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildApiSlotDropdown(
+                        label: '3. Đọc & phân tích tệp tài liệu / ảnh / PDF',
+                        currentId: s.apiIdForFileAnalysis,
+                        profiles: s.orderedActiveProfiles,
+                        onChanged: (val) => widget.controller.updateSettings(
+                          s.copyWith(apiIdForFileAnalysis: val),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildApiSlotDropdown(
+                        label: '4. Học kịch bản & Hỏi đáp AI thủ công',
+                        currentId: s.apiIdForPersonaAndChat,
+                        profiles: s.orderedActiveProfiles,
+                        onChanged: (val) => widget.controller.updateSettings(
+                          s.copyWith(apiIdForPersonaAndChat: val),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1020,7 +1210,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Áp dụng chung cho mọi nhóm để AI phân biệt đúng thông báo/lời nhắc dành cho bạn và bỏ qua việc giao riêng cho người khác.',
                       style: TextStyle(
                         fontSize: 12,
@@ -1143,7 +1333,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   summarySubtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     color: AppTheme.textSecondary,
                   ),
@@ -1157,7 +1347,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
+                          color: AppTheme.softTint(const Color(0xFFF1F5F9)),
                           borderRadius: BorderRadius.circular(11),
                           border: Border.all(color: AppTheme.border),
                         ),
@@ -1304,11 +1494,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             width: double.infinity,
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
+                              color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: AppTheme.border),
                             ),
-                            child: const Text(
+                            child: Text(
                               'Chưa có tài liệu nào do bạn tải lên. Hỗ trợ PDF, Word, Excel, TXT, CSV, ảnh văn bản.',
                               style: TextStyle(
                                 fontSize: 11.5,
@@ -1357,7 +1547,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text(
+                              Text(
                                 'Chạm để mở file, bấm bút để sửa hoặc xóa:',
                                 style: TextStyle(
                                   fontSize: 11,
@@ -1422,11 +1612,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             width: double.infinity,
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
+                              color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: AppTheme.border),
                             ),
-                            child: const Text(
+                            child: Text(
                               'Chưa có file nào được tự động tải từ Zalo. Khi các nhóm hoặc người dùng theo dõi gửi tài liệu, công văn hoặc ảnh chụp phù hợp, file sẽ xuất hiện tại đây.',
                               style: TextStyle(
                                 fontSize: 11.5,
@@ -1471,7 +1661,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 '${widget.controller.vaultStats.totalMessages} tin đã lưu • ${widget.controller.vaultStats.vaultSizeLabel} (${widget.controller.vaultStats.targetFileCount} hội thoại)',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
                   color: AppTheme.textSecondary,
                 ),
@@ -1485,7 +1675,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'Mọi tin nhắn được nén Gzip & mã hóa phần cứng Android Keystore (AES-256-GCM) theo từng hội thoại, không bị cắt ở mốc 1.000 tin để AI tra cứu sâu cả năm học.\n'
                       '• Kho tin nhắn mã hóa: ${widget.controller.vaultStats.totalMessages} tin / ${widget.controller.vaultStats.vaultSizeLabel}\n'
                       '• Kho tệp gốc đã tải: ${widget.controller.vaultStats.cachedAttachmentCount} tệp / ${widget.controller.vaultStats.attachmentSizeLabel}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         color: AppTheme.textSecondary,
                         height: 1.4,
@@ -1552,7 +1742,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 'Sao lưu & Khôi phục dữ liệu',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 'Xuất/nhập file .json gồm API, Hồ sơ, Bộ não AI & Nhóm theo dõi',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -1566,7 +1756,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Lưu toàn bộ API Key, Hồ sơ cá nhân, Dữ liệu dùng chung/riêng từng nhóm, ghi chú phong cách AI tự học, công việc và lịch hẹn ra 1 file .json để chuyển máy hoặc khôi phục bất cứ lúc nào.',
                       style: TextStyle(
                         fontSize: 12,
@@ -1634,7 +1824,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 alarmSubtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 12.5, color: AppTheme.textSecondary),
               ),
               childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
@@ -1968,7 +2158,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 zaloSummaryParts.join(' • '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 12.5, color: AppTheme.textSecondary),
               ),
               childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
@@ -2254,7 +2444,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 18),
-          const Center(
+          Center(
             child: Text(
               'Zalo Tools - DNT • Phiên bản v$kAppVersion\nZalo: 0345511996',
               textAlign: TextAlign.center,

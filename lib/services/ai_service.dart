@@ -10,6 +10,7 @@ import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import 'file_parser_service.dart';
+import 'local_search_service.dart';
 
 class AiReplyItem {
   final String replyText;
@@ -363,32 +364,53 @@ class AiService {
         globalFiles.where((f) => f.contentText.trim().isNotEmpty).toList();
     if (validTarget.isEmpty && validGlobal.isEmpty) return '';
 
-    const totalBudget = 16000;
-    var used = 0;
-    final buf = StringBuffer();
-    buf.writeln(
-        '\nKHO TRI THỨC / BỘ NÃO DỮ LIỆU CỦA TÔI (BẮT BUỘC ưu tiên tra cứu số liệu, danh sách Excel, bảng biểu, văn bản từ đây để trả lời chính xác nếu có thông tin liên quan):');
-
-    final totalCount = validTarget.length + validGlobal.length;
-    final perFileFair = totalCount > 1 ? (totalBudget ~/ totalCount).clamp(2500, 9000) : totalBudget;
-
-    void appendGroup(String header, List<KnowledgeFile> files) {
-      if (files.isEmpty || used >= totalBudget) return;
-      buf.writeln(header);
-      for (final f in files) {
-        if (used >= totalBudget) break;
-        final remaining = totalBudget - used;
-        if (remaining < 160) break;
-        final fileCap = remaining < perFileFair ? remaining : perFileFair;
-        final slice = _selectRelevantExcerpt(f.contentText, queryText, fileCap);
-        buf.writeln('--- [${f.name}] ---');
-        buf.writeln(slice);
-        used += slice.length + f.name.length + 16;
+    // v2.4.74: Local BM25 + Vietnamese accent-folded chunking.
+    // Strictly skips 0-hit files/chunks so irrelevant files spend 0 prompt tokens.
+    if (queryText.trim().isNotEmpty) {
+      final ranked = LocalSearchService.rankKnowledgeFilesInMemory(
+        targetFiles: validTarget,
+        globalFiles: validGlobal,
+        queryText: queryText,
+        maxChunks: 6,
+        maxTotalChars: 6000,
+      );
+      if (ranked.isEmpty) return '';
+      final buf = StringBuffer();
+      buf.writeln(
+          '\nKHO TRI THỨC / BỘ NÃO DỮ LIỆU LIÊN QUAN (đã lọc cục bộ theo câu hỏi — BẮT BUỘC ưu tiên tra cứu số liệu, danh sách, công văn từ đây để trả lời chính xác):');
+      final targetHits = ranked.where((c) => c.isTargetScope).toList();
+      final globalHits = ranked.where((c) => !c.isTargetScope).toList();
+      if (targetHits.isNotEmpty) {
+        buf.writeln('1) Tài liệu riêng của "$targetName":');
+        for (final c in targetHits) {
+          buf.writeln('--- [${c.fileName}] ---');
+          buf.writeln(c.content);
+        }
       }
+      if (globalHits.isNotEmpty) {
+        buf.writeln('2) Tài liệu chung (Bộ não toàn hệ thống):');
+        for (final c in globalHits) {
+          buf.writeln('--- [${c.fileName}] ---');
+          buf.writeln(c.content);
+        }
+      }
+      return buf.toString();
     }
 
-    appendGroup('1) Tài liệu riêng của "$targetName":', validTarget);
-    appendGroup('2) Tài liệu chung (Bộ não toàn hệ thống):', validGlobal);
+    // Fallback when queryText is empty (generic summary): compact excerpt only.
+    const totalBudget = 3000;
+    var used = 0;
+    final buf = StringBuffer();
+    buf.writeln('\nKHO TRI THỨC / BỘ NÃO DỮ LIỆU CỦA TÔI:');
+    for (final f in [...validTarget, ...validGlobal].take(2)) {
+      if (used >= totalBudget) break;
+      final remaining = totalBudget - used;
+      if (remaining < 200) break;
+      final slice = _selectRelevantExcerpt(f.contentText, queryText, remaining.clamp(200, 1400));
+      buf.writeln('--- [${f.name}] ---');
+      buf.writeln(slice);
+      used += slice.length + f.name.length + 16;
+    }
     return buf.toString();
   }
 
@@ -433,6 +455,7 @@ Dựa vào các tin nhắn trên (đặc biệt cách Tôi và mọi người tr
     final res = await _callTextWithFallback(
       settings: settings,
       userPrompt: prompt,
+      taskSlot: AiTaskSlot.personaAndChat,
     );
     return res.text
         .replaceAll('```', '')
@@ -483,6 +506,7 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     bool isGroup = true,
     int memberCount = 0,
     String sharedSourceContext = '',
+    String sessionSummariesContext = '',
   }) async {
     final profiles = settings.orderedActiveProfiles;
     if (profiles.isEmpty) {
@@ -513,8 +537,13 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
       queryText: transcript,
     );
     final contextBuf = StringBuffer();
+    if (sessionSummariesContext.trim().isNotEmpty) {
+      contextBuf.writeln(
+          '\nTóm tắt các khoảng hội thoại trước đó trong "$targetName" (dùng để nắm bối cảnh nhanh, KHÔNG tạo lại việc/lịch hẹn cũ từ đây):');
+      contextBuf.writeln(sessionSummariesContext.trim());
+    }
     if (contextMessages.isNotEmpty) {
-      const maxHistoryChars = 24000;
+      const maxHistoryChars = 6500;
       final selectedLines = <String>[];
       var usedChars = 0;
       for (var i = contextMessages.length - 1; i >= 0; i--) {
@@ -544,6 +573,7 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
       contextBuf.writeln(
           '\n=== NGUỒN THÔNG TIN CHUNG ĐƯỢC PHÉP CHIA SẺ ===\n'
           '(Người dùng đã cho phép trích xuất thông tin từ các nhóm nguồn dưới đây để trả lời cho "$targetName". Quy tắc tra cứu bắt buộc:\n'
+          '0. Các mục có nhãn [NHÓM CHUNG VỚI ...] là nhóm mà cả Tôi và đối phương đều là thành viên — hãy chủ động đối chiếu thông tin, thông báo, lịch và văn bản từ các nhóm chung đó để trả lời đúng ý cho đối phương.\n'
           '1. Phân biệt rõ đối tượng câu hỏi: nếu hỏi việc chung của trường/cơ quan thì tổng hợp lịch/thông báo chung đúng mốc thời gian; nếu hỏi việc liên quan đến chính người hỏi thì ưu tiên lọc mục có tên hoặc vai trò của người hỏi; nếu hỏi lịch/việc của Tôi thì đối chiếu hồ sơ cá nhân của Tôi.\n'
           '2. Chỉ dùng thông tin có thật trong nguồn, KHÔNG suy diễn thêm và KHÔNG tiết lộ chuyện riêng tư không liên quan.\n'
           '3. Nếu có mục "DANH SÁCH FILE / CÔNG VĂN CÓ SẴN ĐỂ GỬI KÈM" [DOC_x] và câu hỏi thực sự cần văn bản gốc, công văn, lịch công tác chi tiết hoặc biểu mẫu đính kèm, hãy điền mã [DOC_x] (tối đa 2 mã) vào trường attachFileIds của phần tử suggestedReplies tương ứng và nhắc nhẹ trong câu trả lời rằng mình gửi kèm văn bản):');
@@ -621,6 +651,9 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     final callResult = await _callTextWithFallback(
       settings: settings,
       userPrompt: prompt,
+      taskSlot: generateAutoReply
+          ? AiTaskSlot.autoReply
+          : AiTaskSlot.messageAnalysis,
     );
     final decoded = _extractJsonMap(callResult.text);
 
@@ -840,6 +873,7 @@ Yêu cầu soạn 1 câu trả lời Zalo tự nhiên, ngắn gọn, rõ ý bằ
     final callResult = await _callTextWithFallback(
       settings: settings,
       userPrompt: prompt,
+      taskSlot: AiTaskSlot.autoReply,
     );
     final clean = callResult.text
         .trim()
@@ -1277,6 +1311,7 @@ YÊU CẦU TRẢ LỜI:
     final out = await _callTextWithFallback(
       settings: settings,
       userPrompt: prompt,
+      taskSlot: AiTaskSlot.personaAndChat,
     );
 
     final uniqueSources = usedSources.toSet().take(6).toList();
@@ -1290,8 +1325,9 @@ YÊU CẦU TRẢ LỜI:
   Future<_ApiCallOutput> _callTextWithFallback({
     required AppSettings settings,
     required String userPrompt,
+    AiTaskSlot taskSlot = AiTaskSlot.messageAnalysis,
   }) async {
-    final profiles = settings.orderedActiveProfiles;
+    final profiles = settings.orderedProfilesForTask(taskSlot);
     Object? lastError;
     for (final profile in profiles) {
       try {
@@ -1312,8 +1348,9 @@ YÊU CẦU TRẢ LỜI:
     required AppSettings settings,
     required ParsedFilePayload payload,
     required String prompt,
+    AiTaskSlot taskSlot = AiTaskSlot.fileAnalysis,
   }) async {
-    final profiles = settings.orderedActiveProfiles;
+    final profiles = settings.orderedProfilesForTask(taskSlot);
     Object? lastError;
     for (final profile in profiles) {
       try {

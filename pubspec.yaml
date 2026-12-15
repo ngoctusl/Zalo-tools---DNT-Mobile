@@ -1,7 +1,7 @@
 name: zalo_ai_assistant
 description: Ứng dụng đọc, phân tích tin nhắn/file Zalo Web, hỗ trợ nhiều AI API (Gemini, Groq, ChatGPT) và tự động đặt báo thức nhắc việc tiếng Việt.
 publish_to: 'none'
-version: 2.4.71+97
+version: 2.4.74+100
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -18,6 +18,8 @@ dependencies:
   flutter_local_notifications: ^17.2.4
   timezone: ^0.9.4
   flutter_tts: ^4.2.0
+  sqflite: ^2.4.1
+  path: ^1.9.0
 
 dev_dependencies:
   flutter_test:

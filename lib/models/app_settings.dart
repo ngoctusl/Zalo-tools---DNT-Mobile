@@ -365,9 +365,40 @@ class AiApiProfile {
   }
 }
 
+enum AiTaskSlot {
+  autoReply,
+  messageAnalysis,
+  fileAnalysis,
+  personaAndChat,
+}
+
+
+enum AppThemeMode {
+  system,
+  light,
+  dark,
+}
+
+extension AppThemeModeMeta on AppThemeMode {
+  String get label {
+    switch (this) {
+      case AppThemeMode.system:
+        return 'Hệ thống';
+      case AppThemeMode.light:
+        return 'Sáng';
+      case AppThemeMode.dark:
+        return 'Tối';
+    }
+  }
+}
+
 class AppSettings {
   final List<AiApiProfile> apiProfiles;
   final String activeApiId;
+  final String apiIdForAutoReply;
+  final String apiIdForMessageAnalysis;
+  final String apiIdForFileAnalysis;
+  final String apiIdForPersonaAndChat;
   final bool autoFallbackApi;
   final String systemPrompt;
   final bool useDesktopUserAgent;
@@ -400,10 +431,15 @@ class AppSettings {
   final List<KnowledgeFile> globalKnowledgeFiles;
   final AutoSaveZaloFileMode autoSaveZaloFileMode;
   final MessageNotifyThreshold minNotifyImportance;
+  final AppThemeMode themeMode;
 
   const AppSettings({
     this.apiProfiles = const [],
     this.activeApiId = '',
+    this.apiIdForAutoReply = '',
+    this.apiIdForMessageAnalysis = '',
+    this.apiIdForFileAnalysis = '',
+    this.apiIdForPersonaAndChat = '',
     this.autoFallbackApi = true,
     this.systemPrompt =
         'Bạn là trợ lý AI chuyên đọc hiểu tin nhắn và tài liệu Zalo bằng tiếng Việt. '
@@ -440,6 +476,7 @@ class AppSettings {
     this.globalKnowledgeFiles = const [],
     this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
     this.minNotifyImportance = MessageNotifyThreshold.all,
+    this.themeMode = AppThemeMode.system,
   });
 
   AiApiProfile? get activeProfile {
@@ -462,6 +499,37 @@ class AppSettings {
     if (primary == null) return valid;
     if (!autoFallbackApi) return [primary];
     return [primary, ...valid.where((p) => p.id != primary.id)];
+  }
+
+  List<AiApiProfile> orderedProfilesForTask(AiTaskSlot slot) {
+    final base = orderedActiveProfiles;
+    if (base.isEmpty) return const [];
+    String preferredId = '';
+    switch (slot) {
+      case AiTaskSlot.autoReply:
+        preferredId = apiIdForAutoReply.trim();
+        break;
+      case AiTaskSlot.messageAnalysis:
+        preferredId = apiIdForMessageAnalysis.trim();
+        break;
+      case AiTaskSlot.fileAnalysis:
+        preferredId = apiIdForFileAnalysis.trim();
+        break;
+      case AiTaskSlot.personaAndChat:
+        preferredId = apiIdForPersonaAndChat.trim();
+        break;
+    }
+    if (preferredId.isEmpty) return base;
+    AiApiProfile? chosen;
+    for (final p in base) {
+      if (p.id == preferredId) {
+        chosen = p;
+        break;
+      }
+    }
+    if (chosen == null) return base;
+    if (!autoFallbackApi) return [chosen];
+    return [chosen, ...base.where((p) => p.id != chosen!.id)];
   }
 
   bool get hasConfiguredApi => orderedActiveProfiles.isNotEmpty;
@@ -492,6 +560,10 @@ class AppSettings {
   AppSettings copyWith({
     List<AiApiProfile>? apiProfiles,
     String? activeApiId,
+    String? apiIdForAutoReply,
+    String? apiIdForMessageAnalysis,
+    String? apiIdForFileAnalysis,
+    String? apiIdForPersonaAndChat,
     bool? autoFallbackApi,
     String? systemPrompt,
     bool? useDesktopUserAgent,
@@ -524,10 +596,18 @@ class AppSettings {
     List<KnowledgeFile>? globalKnowledgeFiles,
     AutoSaveZaloFileMode? autoSaveZaloFileMode,
     MessageNotifyThreshold? minNotifyImportance,
+    AppThemeMode? themeMode,
   }) {
     return AppSettings(
       apiProfiles: apiProfiles ?? this.apiProfiles,
       activeApiId: activeApiId ?? this.activeApiId,
+      apiIdForAutoReply: apiIdForAutoReply ?? this.apiIdForAutoReply,
+      apiIdForMessageAnalysis:
+          apiIdForMessageAnalysis ?? this.apiIdForMessageAnalysis,
+      apiIdForFileAnalysis:
+          apiIdForFileAnalysis ?? this.apiIdForFileAnalysis,
+      apiIdForPersonaAndChat:
+          apiIdForPersonaAndChat ?? this.apiIdForPersonaAndChat,
       autoFallbackApi: autoFallbackApi ?? this.autoFallbackApi,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       useDesktopUserAgent: useDesktopUserAgent ?? this.useDesktopUserAgent,
@@ -572,12 +652,17 @@ class AppSettings {
       globalKnowledgeFiles: globalKnowledgeFiles ?? this.globalKnowledgeFiles,
       autoSaveZaloFileMode: autoSaveZaloFileMode ?? this.autoSaveZaloFileMode,
       minNotifyImportance: minNotifyImportance ?? this.minNotifyImportance,
+      themeMode: themeMode ?? this.themeMode,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'apiProfiles': apiProfiles.map((e) => e.toJson()).toList(),
         'activeApiId': activeApiId,
+        'apiIdForAutoReply': apiIdForAutoReply,
+        'apiIdForMessageAnalysis': apiIdForMessageAnalysis,
+        'apiIdForFileAnalysis': apiIdForFileAnalysis,
+        'apiIdForPersonaAndChat': apiIdForPersonaAndChat,
         'autoFallbackApi': autoFallbackApi,
         'systemPrompt': systemPrompt,
         'useDesktopUserAgent': useDesktopUserAgent,
@@ -611,6 +696,7 @@ class AppSettings {
             globalKnowledgeFiles.map((e) => e.toJson()).toList(),
         'autoSaveZaloFileMode': autoSaveZaloFileMode.name,
         'minNotifyImportance': minNotifyImportance.name,
+        'themeMode': themeMode.name,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -655,6 +741,11 @@ class AppSettings {
     return AppSettings(
       apiProfiles: profiles,
       activeApiId: activeId,
+      apiIdForAutoReply: json['apiIdForAutoReply'] as String? ?? '',
+      apiIdForMessageAnalysis:
+          json['apiIdForMessageAnalysis'] as String? ?? '',
+      apiIdForFileAnalysis: json['apiIdForFileAnalysis'] as String? ?? '',
+      apiIdForPersonaAndChat: json['apiIdForPersonaAndChat'] as String? ?? '',
       autoFallbackApi: json['autoFallbackApi'] as bool? ?? true,
       systemPrompt:
           json['systemPrompt'] as String? ?? const AppSettings().systemPrompt,
@@ -707,6 +798,10 @@ class AppSettings {
       minNotifyImportance: MessageNotifyThreshold.values.firstWhere(
         (e) => e.name == (json['minNotifyImportance'] as String? ?? ''),
         orElse: () => MessageNotifyThreshold.all,
+      ),
+      themeMode: AppThemeMode.values.firstWhere(
+        (e) => e.name == (json['themeMode'] as String? ?? ''),
+        orElse: () => AppThemeMode.system,
       ),
       globalKnowledgeFiles: (json['globalKnowledgeFiles'] is List)
           ? (json['globalKnowledgeFiles'] as List)

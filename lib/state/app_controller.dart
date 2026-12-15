@@ -18,6 +18,7 @@ import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import '../services/ai_service.dart';
 import '../services/file_parser_service.dart';
+import '../services/local_search_service.dart';
 import '../services/message_filter_service.dart';
 import '../services/permission_service.dart';
 import '../services/phone_zalo_listener_service.dart';
@@ -67,6 +68,7 @@ class _PendingWakeFileJob {
 class AppController extends ChangeNotifier {
   final StorageService _storage = StorageService();
   final VaultService _vault = VaultService();
+  final LocalSearchService _localSearch = LocalSearchService();
   final AiService _ai = AiService();
   final ReminderService _reminderService = ReminderService.instance;
   final PermissionService _permissionService = PermissionService.instance;
@@ -199,6 +201,8 @@ class AppController extends ChangeNotifier {
     );
     messages = vaultHot.isNotEmpty ? vaultHot : cleanLegacy;
     vaultStats = await _vault.getStats();
+    await _localSearch.init();
+    unawaited(_seedLocalSearchIndex());
     tasks = await _storage.loadTasks();
     reminders = await _storage.loadReminders();
     fileAnalyses = await _storage.loadFileAnalyses();
@@ -1185,6 +1189,13 @@ class AppController extends ChangeNotifier {
       final unread = (raw['unreadCount'] as num?)?.toInt() ?? 0;
       final isGroup = raw['isGroup'] as bool? ?? true;
       final memberCount = (raw['memberCount'] as num?)?.toInt() ?? 0;
+      final rawMemberIds = raw['memberIds'];
+      final memberIds = rawMemberIds is List
+          ? rawMemberIds
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const <String>[];
       final isPinned = raw['isPinned'] as bool? ?? false;
       final rawAvatar = (raw['avatarUrl'] as String? ?? '').trim();
       final avatarUrl = _isAvatarUrlExpired(rawAvatar) ? '' : rawAvatar;
@@ -1245,6 +1256,7 @@ class AppController extends ChangeNotifier {
         final nextZaloId = zaloId.isNotEmpty ? zaloId : existing.zaloId;
         final nextAlias = aliasName.isNotEmpty ? aliasName : existing.aliasName;
         final nextMemberCount = memberCount > 0 ? memberCount : existing.memberCount;
+        final nextMemberIds = memberIds.isNotEmpty ? memberIds : existing.memberIds;
         final nextPinned = isPinned || existing.isPinned;
         final nextName = (zaloId.isNotEmpty && name.isNotEmpty) ? name : existing.name;
 
@@ -1258,6 +1270,7 @@ class AppController extends ChangeNotifier {
             existing.avatarUrl != nextAvatar ||
             avatarUrlsChanged ||
             existing.memberCount != nextMemberCount ||
+            existing.memberIds.length != nextMemberIds.length ||
             existing.isPinned != nextPinned ||
             existing.isGroup != nextIsGroup) {
           final updated = existing.copyWith(
@@ -1269,6 +1282,7 @@ class AppController extends ChangeNotifier {
             avatarUrl: nextAvatar,
             avatarUrls: nextAvatarUrls,
             memberCount: nextMemberCount,
+            memberIds: nextMemberIds,
             isPinned: nextPinned,
             isGroup: nextIsGroup,
           );
@@ -1291,6 +1305,7 @@ class AppController extends ChangeNotifier {
           avatarUrl: avatarUrl,
           avatarUrls: avatarUrls,
           memberCount: memberCount,
+          memberIds: memberIds,
           isPinned: isPinned,
           isGroup: isGroup,
           lastMessagePreview: preview,
@@ -1778,14 +1793,20 @@ class AppController extends ChangeNotifier {
     }
     if (newlyBuffered.isEmpty) return;
 
-    // Lưu trọn bộ vào Kho mã hóa không giới hạn + cập nhật cửa sổ nóng RAM
-    unawaited(_vault.appendMessages(newlyBuffered));
-    unawaited(_maybeAutoLearnPersonaFromLocal(target));
-    messages = [...messages, ...newlyBuffered];
-    if (messages.length > 1500) {
-      messages = messages.sublist(messages.length - 1500);
+    // v2.4.74: Chỉ lưu tin nhắn có ý nghĩa vào Vault, RAM và chỉ mục SQLite FTS4
+    // (loại bỏ tin rác như "ok", "dạ", biểu cảm khỏi kho lịch sử lâu dài).
+    final usefulPhoneMsgs =
+        newlyBuffered.where(MessageFilterService.isUsefulMessage).toList();
+    if (usefulPhoneMsgs.isNotEmpty) {
+      unawaited(_vault.appendMessages(usefulPhoneMsgs));
+      unawaited(_localSearch.indexMessages(usefulPhoneMsgs));
+      unawaited(_maybeAutoLearnPersonaFromLocal(target));
+      messages = [...messages, ...usefulPhoneMsgs];
+      if (messages.length > 1500) {
+        messages = messages.sublist(messages.length - 1500);
+      }
+      await _storage.saveMessages(messages);
     }
-    await _storage.saveMessages(messages);
     if (target.isSharedSource && settings.pauseZaloWebForPhoneNotif) {
       final hasFileHint = newlyBuffered.any((m) {
         final low = m.text.toLowerCase();
@@ -1874,21 +1895,26 @@ class AppController extends ChangeNotifier {
         settings.lockScreenAutoReplyEnabled &&
         target.autoReplyEnabled;
 
+    // v2.4.74: Chặn gọi trùng API thứ 2 khi dịch vụ nền Kotlin đã tự trả lời
+    // và tin nhắn chỉ là trao đổi ngắn/xã giao không chứa lịch hẹn hay tài liệu.
+    if (latestEv.handledByNative &&
+        !LocalSearchService.needsDeepAnalysisAfterNativeReply(batch)) {
+      statusLog =
+          'Nền đã trả lời "${target.name}" — bỏ qua lượt phân tích trùng để tiết kiệm API.';
+      notifyListeners();
+      return;
+    }
+
     final batchIds = batch.map((m) => m.id).toSet();
-    const loadAllContext = false;
-    const shouldLoadContext = true;
-    final priorUseful = shouldLoadContext
-        ? messages
-            .where((m) =>
-                m.targetName.toLowerCase() == targetKey &&
-                !batchIds.contains(m.id))
-            .toList()
-        : <ZaloMessage>[];
-    final contextMessages = loadAllContext
-        ? priorUseful
-        : (priorUseful.length > 12
-            ? priorUseful.sublist(priorUseful.length - 12)
-            : priorUseful);
+    final pnQueryText = batch.map((m) => '${m.sender} ${m.text}').join(' ');
+    final contextMessages = await _buildTwoTierContextMessages(
+      targetName: target.name,
+      queryText: pnQueryText,
+      excludeIds: batchIds,
+    );
+    final pnSessionSummaries =
+        (await _localSearch.getRecentSessionSummaries(target.name, limit: 3))
+            .join('\n');
     final groupFiles = shouldLoadContext
         ? fileAnalyses
             .where((f) => f.sourceTarget.toLowerCase() == targetKey)
@@ -1923,6 +1949,18 @@ class AppController extends ChangeNotifier {
         contextMessages: contextMessages,
         contextFiles: contextFiles,
         sharedSourceContext: sharedBundle.contextText,
+        sessionSummariesContext: pnSessionSummaries,
+      );
+      unawaited(
+        _localSearch.saveSessionSummary(
+          targetName: target.name,
+          summary: result.summary,
+          keyPoints: [
+            ...result.tasks.map((t) => t.title),
+            ...result.reminders.map((r) => r.title),
+          ],
+          msgCount: batch.length,
+        ),
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
@@ -1991,6 +2029,7 @@ class AppController extends ChangeNotifier {
             capturedAt: sentAt,
           );
           unawaited(_vault.appendMessages([selfMsg]));
+          unawaited(_localSearch.indexMessages([selfMsg]));
           messages = [...messages, selfMsg];
           if (messages.length > 1500) {
             messages = messages.sublist(messages.length - 1500);
@@ -2252,6 +2291,7 @@ class AppController extends ChangeNotifier {
 
     if (newMessages.isNotEmpty) {
       unawaited(_vault.appendMessages(newMessages));
+      unawaited(_localSearch.indexMessages(newMessages));
       unawaited(_maybeAutoLearnPersonaFromLocal(target));
       messages = [...messages, ...newMessages];
       if (messages.length > 1500) {
@@ -2420,11 +2460,21 @@ class AppController extends ChangeNotifier {
                   !newIdSet.contains(m.id))
               .toList()
           : <ZaloMessage>[];
+      final webQueryText = (unansweredNewIncoming.isNotEmpty
+              ? unansweredNewIncoming
+              : batchForAi)
+          .map((m) => '${m.sender} ${m.text}')
+          .join(' ');
       final contextMessages = loadAllContext
           ? priorUseful
-          : (priorUseful.length > 12
-              ? priorUseful.sublist(priorUseful.length - 12)
-              : priorUseful);
+          : await _buildTwoTierContextMessages(
+              targetName: targetName,
+              queryText: webQueryText,
+              excludeIds: batchForAi.map((m) => m.id).toSet(),
+            );
+      final webSessionSummaries =
+          (await _localSearch.getRecentSessionSummaries(targetName, limit: 3))
+              .join('\n');
       final groupFiles = shouldLoadContext
           ? fileAnalyses
               .where((f) =>
@@ -2456,6 +2506,18 @@ class AppController extends ChangeNotifier {
         contextMessages: contextMessages,
         contextFiles: contextFiles,
         sharedSourceContext: sharedBundle.contextText,
+        sessionSummariesContext: webSessionSummaries,
+      );
+      unawaited(
+        _localSearch.saveSessionSummary(
+          targetName: targetName,
+          summary: result.summary,
+          keyPoints: [
+            ...result.tasks.map((t) => t.title),
+            ...result.reminders.map((r) => r.title),
+          ],
+          msgCount: batchForAi.length,
+        ),
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
@@ -3182,20 +3244,82 @@ class AppController extends ChangeNotifier {
     return '${clean.substring(0, maxChars)}...';
   }
 
+  bool _isMutualGroupWithPerson(MonitoredTarget group, MonitoredTarget person) {
+    if (!group.isGroup || person.isGroup) return false;
+    final pZid = person.zaloId.trim();
+    if (pZid.isNotEmpty && group.memberIds.contains(pZid)) {
+      return true;
+    }
+    final pName = _normalizeTargetTitle(person.name);
+    final pAlias = _normalizeTargetTitle(person.aliasName);
+    if (pName.length < 2 && pAlias.length < 2) return false;
+    final gLow = group.name.toLowerCase();
+    for (final m in messages) {
+      if (m.isSelf || m.targetName.toLowerCase() != gLow) continue;
+      final sNorm = _normalizeTargetTitle(m.sender);
+      if (sNorm.isEmpty) continue;
+      if ((pName.length >= 2 && sNorm == pName) ||
+          (pAlias.length >= 2 && sNorm == pAlias)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _isShortChitchatMessage(String raw) {
+    final clean = raw.trim().toLowerCase();
+    if (clean.isEmpty) return true;
+    if (clean.contains('?')) return false;
+    if (RegExp(
+      r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|nộp|hạn|mấy giờ|khi nào|ở đâu|bao nhiêu|ai |gì|sao|thế nào)',
+      caseSensitive: false,
+    ).hasMatch(clean)) {
+      return false;
+    }
+    if (clean.length <= 12) return true;
+    return RegExp(
+      r'^(ok|oke|okay|ừ|ư|vâng|dạ|cảm ơn|cam on|thanks|thank you|tốt quá|được rồi|ăn cơm chưa|ngủ ngon|chào|hello|hi|haha|hihi|hehe|👍|❤️|🙏)+[!.,\s]*$',
+      caseSensitive: false,
+    ).hasMatch(clean);
+  }
+
   Future<_SharedSourceBundle> _buildSharedSourceBundleForTarget(
     MonitoredTarget target, {
     List<ZaloMessage> incomingMessages = const [],
   }) async {
     final incomingCombined = incomingMessages.map((m) => m.text).join(' ').toLowerCase();
+    if (incomingMessages.isNotEmpty && _isShortChitchatMessage(incomingCombined)) {
+      return const _SharedSourceBundle();
+    }
     final isSchoolOrWorkQuestion = RegExp(
       r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này)',
       caseSensitive: false,
     ).hasMatch(incomingCombined);
     final allowedIds = target.allowedSharedSourceIds.toSet();
+    final mutualGroupIds = <String>{};
+    if (!target.isGroup) {
+      final mutualGroups = targets
+          .where((s) =>
+              s.id != target.id &&
+              s.name.toLowerCase() != target.name.toLowerCase() &&
+              _isMutualGroupWithPerson(s, target))
+          .toList();
+      mutualGroups.sort((a, b) {
+        final scoreA = (a.isSharedSource ? 4 : 0) + (a.isMonitored ? 2 : 0);
+        final scoreB = (b.isSharedSource ? 4 : 0) + (b.isMonitored ? 2 : 0);
+        return scoreB.compareTo(scoreA);
+      });
+      for (final mg in mutualGroups.take(6)) {
+        mutualGroupIds.add(mg.id);
+      }
+    }
     final sources = targets.where((s) {
       if (s.id == target.id ||
           s.name.toLowerCase() == target.name.toLowerCase()) {
         return false;
+      }
+      if (mutualGroupIds.contains(s.id)) {
+        return true;
       }
       if (target.canUseSharedSources && s.isSharedSource) {
         if (allowedIds.isEmpty || allowedIds.contains(s.id)) return true;
@@ -3247,49 +3371,112 @@ class AppController extends ChangeNotifier {
       return id;
     }
 
-    const maxTotalChars = 24000;
+    const maxTotalChars = 7500;
+    final queryText = incomingMessages
+        .map((m) => '${m.sender} ${m.text}')
+        .join(' ')
+        .trim();
+
     for (final src in sources) {
       if (buf.length >= maxTotalChars) break;
       final srcLow = src.name.toLowerCase();
-      final vaultMsgs = await _vault.loadTargetMessages(src.name);
-      final srcMsgs = vaultMsgs.isNotEmpty
-          ? vaultMsgs
-          : messages
-              .where((m) => m.targetName.toLowerCase() == srcLow)
-              .toList();
+      final isMutual = mutualGroupIds.contains(src.id);
 
-      // Lấy 25 tin mới nhất + tối đa 20 tin cũ hơn trong toàn bộ Kho mã hóa khớp từ khóa/tên người
-      final recentStart = srcMsgs.length > 25 ? srcMsgs.length - 25 : 0;
-      final selectedIdx = <int>{};
-      for (var i = recentStart; i < srcMsgs.length; i++) {
-        selectedIdx.add(i);
-      }
-      if (keywords.isNotEmpty && recentStart > 0) {
-        var addedOlder = 0;
-        for (var i = recentStart - 1; i >= 0 && addedOlder < 20; i--) {
-          final m = srcMsgs[i];
-          final hay =
-              '${m.text} ${m.sender} ${m.attachments.map((a) => a.name).join(" ")}'
-                  .toLowerCase();
-          if (keywords.any((kw) => hay.contains(kw))) {
-            selectedIdx.add(i);
-            addedOlder++;
+      // v2.4.74: Tìm kiếm cục bộ bằng SQLite FTS4 + BM25 bỏ dấu tiếng Việt
+      // kèm ±2 tin liền kề thay vì nhồi cứng 25 tin mới + 12 tệp/nhóm.
+      List<ZaloMessage> selectedMsgs = await _localSearch.searchMessagesWithContext(
+        targetName: src.name,
+        query: queryText,
+        topK: 4,
+        neighborWindow: 2,
+      );
+
+      // Fallback BM25 trên Vault/RAM nếu SQLite chưa kịp nạp lịch sử cũ.
+      if (selectedMsgs.isEmpty) {
+        final vaultMsgs = await _vault.loadTargetMessages(src.name);
+        final srcMsgs = (vaultMsgs.isNotEmpty
+                ? vaultMsgs
+                : messages
+                    .where((m) => m.targetName.toLowerCase() == srcLow)
+                    .toList())
+            .where((m) => m.isSelf || MessageFilterService.isUsefulMessage(m))
+            .toList();
+
+        if (srcMsgs.isNotEmpty) {
+          final scoredIdx = <({int idx, double score})>[];
+          if (queryText.isNotEmpty) {
+            for (var i = 0; i < srcMsgs.length; i++) {
+              final m = srcMsgs[i];
+              final hay =
+                  '${m.sender} ${m.text} ${m.attachments.map((a) => a.name).join(" ")}';
+              final s = LocalSearchService.scoreBm25Text(queryText, hay);
+              if (s > 0) scoredIdx.add((idx: i, score: s));
+            }
+          }
+          if (scoredIdx.isNotEmpty) {
+            scoredIdx.sort((a, b) => b.score.compareTo(a.score));
+            final picked = <int>{};
+            for (final hit in scoredIdx.take(4)) {
+              for (var j = (hit.idx - 2).clamp(0, srcMsgs.length - 1);
+                  j <= (hit.idx + 2).clamp(0, srcMsgs.length - 1);
+                  j++) {
+                picked.add(j);
+              }
+            }
+            final sortedIdx = picked.toList()..sort();
+            selectedMsgs = sortedIdx.map((i) => srcMsgs[i]).toList();
+          } else if (!isMutual || isSchoolOrWorkQuestion) {
+            // Không khớp từ khóa: chỉ lấy tối đa 3 tin mới nhất thay vì 25 tin.
+            final start = srcMsgs.length > 3 ? srcMsgs.length - 3 : 0;
+            selectedMsgs = srcMsgs.sublist(start);
           }
         }
       }
-      final sortedMsgIdx = selectedIdx.toList()..sort();
-      final selectedMsgs = sortedMsgIdx.map((i) => srcMsgs[i]).toList();
 
-      final srcFiles = fileAnalyses
+      final srcSessions =
+          await _localSearch.getRecentSessionSummaries(src.name, limit: 2);
+
+      // Chỉ chọn các phân tích tệp có điểm BM25 > 0 (hoặc tối đa 2 tệp mới nhất nếu hỏi chung).
+      final allSrcFiles = fileAnalyses
           .where((f) => f.sourceTarget.toLowerCase() == srcLow)
-          .take(12)
           .toList();
-      final srcKnowledge = src.knowledgeFiles;
-      if (selectedMsgs.isEmpty && srcFiles.isEmpty && srcKnowledge.isEmpty) {
+      final scoredFiles = allSrcFiles
+          .map((f) => (
+                file: f,
+                score: LocalSearchService.scoreBm25Text(
+                  queryText,
+                  '${f.summary} ${f.keyPoints.join(" ")} ${f.extractedText}',
+                  candidateTitle: f.fileName,
+                ),
+              ))
+          .where((e) => e.score > 0)
+          .toList()
+        ..sort((a, b) => b.score.compareTo(a.score));
+      final srcFiles = scoredFiles.isNotEmpty
+          ? scoredFiles.take(4).map((e) => e.file).toList()
+          : (isSchoolOrWorkQuestion ? allSrcFiles.take(2).toList() : <FileAnalysis>[]);
+
+      // Chỉ lấy đoạn kiến thức có điểm BM25 > 0 (bỏ hẳn tệp 0 khớp).
+      final rankedKb = LocalSearchService.rankKnowledgeFilesInMemory(
+        targetFiles: src.knowledgeFiles,
+        globalFiles: const [],
+        queryText: queryText,
+        maxChunks: 3,
+        maxTotalChars: 1800,
+      );
+
+      if (selectedMsgs.isEmpty &&
+          srcFiles.isEmpty &&
+          rankedKb.isEmpty &&
+          srcSessions.isEmpty) {
         continue;
       }
 
-      buf.writeln('--- Nguồn: "${src.name}" ---');
+      final mutualTag = isMutual ? ' [NHÓM CHUNG VỚI ${target.name}]' : '';
+      buf.writeln('--- Nguồn: "${src.name}"$mutualTag ---');
+      if (srcSessions.isNotEmpty) {
+        buf.writeln('Tóm tắt gần đây: ${srcSessions.join(" ; ")}');
+      }
       for (final f in srcFiles) {
         if (buf.length >= maxTotalChars) break;
         final docId = registerDoc(
@@ -3306,36 +3493,34 @@ class AppController extends ChangeNotifier {
           buf.writeln('- Tài liệu$docTag$officialTag "${f.fileName}": $sum');
         }
         if (f.keyPoints.isNotEmpty && buf.length < maxTotalChars) {
-          buf.writeln('  Ý chính: ${f.keyPoints.take(6).join(" | ")}');
+          buf.writeln('  Ý chính: ${f.keyPoints.take(4).join(" | ")}');
         }
         if (f.extractedText.trim().isNotEmpty && buf.length < maxTotalChars) {
           final snippet = _extractRelevantTextSnippet(
             f.extractedText,
             keywords,
-            maxChars: 2200,
+            maxChars: 1100,
           );
           if (snippet.isNotEmpty) {
-            buf.writeln('  Trích nội dung chi tiết "${f.fileName}": $snippet');
+            buf.writeln('  Trích đoạn "${f.fileName}": $snippet');
           }
         }
       }
-      for (final kf in srcKnowledge) {
+      for (final ch in rankedKb) {
         if (buf.length >= maxTotalChars) break;
-        final docId = registerDoc(
-          fileName: kf.name,
-          mimeType: kf.mimeType,
-          localPath: kf.localPath,
-          sourceTarget: src.name,
-        );
+        final matchedKf = src.knowledgeFiles
+            .where((k) => k.name == ch.fileName)
+            .toList();
+        final docId = matchedKf.isNotEmpty
+            ? registerDoc(
+                fileName: matchedKf.first.name,
+                mimeType: matchedKf.first.mimeType,
+                localPath: matchedKf.first.localPath,
+                sourceTarget: src.name,
+              )
+            : '';
         final docTag = docId.isNotEmpty ? ' [$docId]' : '';
-        final txt = kf.contentText.trim();
-        if (txt.isEmpty) continue;
-        final excerpt = _extractRelevantTextSnippet(
-          txt,
-          keywords,
-          maxChars: 2500,
-        );
-        buf.writeln('- Kho tài liệu$docTag "${kf.name}": $excerpt');
+        buf.writeln('- Kho tài liệu$docTag "${ch.fileName}": ${ch.content}');
       }
       for (final m in selectedMsgs) {
         if (buf.length >= maxTotalChars) break;
@@ -4872,5 +5057,68 @@ class AppController extends ChangeNotifier {
     _phoneDebounceTimers.clear();
     _reminderService.dispose();
     super.dispose();
+  }
+
+  Future<void> _seedLocalSearchIndex() async {
+    try {
+      if (messages.isNotEmpty) {
+        await _localSearch.indexMessages(messages);
+      }
+      if (settings.globalKnowledgeFiles.isNotEmpty) {
+        await _localSearch.syncKnowledgeFiles(
+          scopeKey: '__global__',
+          files: settings.globalKnowledgeFiles,
+        );
+      }
+      for (final t in targets) {
+        if (t.knowledgeFiles.isNotEmpty) {
+          await _localSearch.syncKnowledgeFiles(
+            scopeKey: t.name,
+            files: t.knowledgeFiles,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Mô hình ngữ cảnh 2 tầng: giữ 8 tin hữu ích mới nhất để giữ mạch & văn phong,
+  /// ghép thêm tối đa 4 tin cũ khớp BM25 từ SQLite FTS4 khi hỏi chi tiết cũ.
+  Future<List<ZaloMessage>> _buildTwoTierContextMessages({
+    required String targetName,
+    required String queryText,
+    required Set<String> excludeIds,
+  }) async {
+    final targetKey = targetName.toLowerCase();
+    final priorUseful = messages
+        .where((m) =>
+            m.targetName.toLowerCase() == targetKey &&
+            !excludeIds.contains(m.id) &&
+            (m.isSelf || MessageFilterService.isUsefulMessage(m)))
+        .toList();
+    final recent = priorUseful.length > 8
+        ? priorUseful.sublist(priorUseful.length - 8)
+        : priorUseful;
+
+    final byId = <String, ZaloMessage>{for (final m in recent) m.id: m};
+    final bm25Hits = await _localSearch.searchMessagesWithContext(
+      targetName: targetName,
+      query: queryText,
+      topK: 3,
+      neighborWindow: 1,
+      excludeIds: {...excludeIds, ...byId.keys},
+    );
+    for (final m in bm25Hits.take(6)) {
+      byId[m.id] = m;
+    }
+    final merged = byId.values.toList()
+      ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+    return merged;
+  }
+
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    if (settings.themeMode == mode) return;
+    settings = settings.copyWith(themeMode: mode);
+    await _storage.saveSettings(settings);
+    notifyListeners();
   }
 }

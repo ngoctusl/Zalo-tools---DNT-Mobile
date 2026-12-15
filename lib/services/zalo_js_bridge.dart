@@ -599,7 +599,20 @@ class ZaloJsBridge {
               gAvaList = [];
             }
           }
-          var memCnt = parseInt(g.totalMember || (Array.isArray(g.memberIds) ? g.memberIds.length : 0) || 0, 10) || 0;
+          var gMemSet = {};
+          var gMemberIds = [];
+          function addMemId(rawId) {
+            if (!rawId) return;
+            var s = String(rawId).split('_')[0].trim();
+            if (!s || s === '0' || gMemSet[s] || gMemberIds.length >= 500) return;
+            gMemSet[s] = true;
+            gMemberIds.push(s);
+          }
+          if (Array.isArray(g.memberIds)) { for (var mi = 0; mi < g.memberIds.length; mi++) addMemId(g.memberIds[mi]); }
+          if (Array.isArray(g.memVerList)) { for (var mv = 0; mv < g.memVerList.length; mv++) addMemId(g.memVerList[mv]); }
+          if (Array.isArray(g.adminIds)) { for (var ai = 0; ai < g.adminIds.length; ai++) addMemId(g.adminIds[ai]); }
+          if (g.creatorId) addMemId(g.creatorId);
+          var memCnt = parseInt(g.totalMember || gMemberIds.length || 0, 10) || 0;
           var gcm = convMetaById[gid] || {};
           var gInfo = {
             zaloId: gid,
@@ -608,6 +621,7 @@ class ZaloJsBridge {
             avatarUrl: gAva,
             avatarUrls: gAvaList,
             memberCount: memCnt,
+            memberIds: gMemberIds,
             isPinned: !!gcm.isPinned,
             unreadCount: gcm.unreadCount || 0,
             isGroup: true,
@@ -623,6 +637,7 @@ class ZaloJsBridge {
             avatarUrl: gAva,
             avatarUrls: gAvaList,
             memberCount: memCnt,
+            memberIds: gMemberIds,
             isPinned: !!gcm.isPinned,
             isGroup: true,
             isGroupAccurate: true,

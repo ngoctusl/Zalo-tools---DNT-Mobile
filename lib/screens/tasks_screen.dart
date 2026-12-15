@@ -604,7 +604,7 @@ class _TasksScreenState extends State<TasksScreen> {
           Expanded(
             child: RichText(
               text: TextSpan(
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
                   height: 1.35,
                   color: AppTheme.textPrimary,
@@ -612,7 +612,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 children: [
                   TextSpan(
                     text: '$label: ',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontWeight: FontWeight.w600,
                       color: AppTheme.textSecondary,
                     ),
@@ -757,7 +757,7 @@ class _TasksScreenState extends State<TasksScreen> {
       margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
+        color: AppTheme.softTint(const Color(0xFFF8FAFC)),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppTheme.border),
       ),
@@ -789,7 +789,7 @@ class _TasksScreenState extends State<TasksScreen> {
                         padding: const EdgeInsets.only(top: 4, bottom: 2),
                         child: Text(
                           t.description,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12.5,
                             height: 1.4,
                             color: AppTheme.textSecondary,
@@ -870,7 +870,7 @@ class _TasksScreenState extends State<TasksScreen> {
                       children: [
                         Text(
                           DateFormat('dd/MM HH:mm').format(t.createdAt),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
                             color: AppTheme.textSecondary,
                           ),
@@ -1177,7 +1177,7 @@ class _TasksScreenState extends State<TasksScreen> {
                                             groupName,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 15.5,
                                               fontWeight: FontWeight.w800,
                                               color: AppTheme.textPrimary,
@@ -1238,7 +1238,7 @@ class _TasksScreenState extends State<TasksScreen> {
       margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
+        color: AppTheme.softTint(const Color(0xFFF8FAFC)),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppTheme.border),
       ),
@@ -1293,7 +1293,7 @@ class _TasksScreenState extends State<TasksScreen> {
                     const SizedBox(height: 2),
                     Text(
                       'Báo lúc ${DateFormat('HH:mm dd/MM').format(r.triggerAt)}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
                         color: AppTheme.textSecondary,
                       ),
@@ -1320,7 +1320,7 @@ class _TasksScreenState extends State<TasksScreen> {
             const SizedBox(height: 6),
             Text(
               r.description,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
                 color: AppTheme.textSecondary,
               ),
@@ -1596,7 +1596,7 @@ class _TasksScreenState extends State<TasksScreen> {
                                       groupName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 15.5,
                                         fontWeight: FontWeight.w800,
                                         color: AppTheme.textPrimary,
@@ -1604,7 +1604,7 @@ class _TasksScreenState extends State<TasksScreen> {
                                     ),
                                     Text(
                                       '${groupRems.length} lịch hẹn • $activeInGroup đang bật',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 12,
                                         color: AppTheme.textSecondary,
                                       ),

@@ -206,7 +206,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                                   ),
                                 ),
                                 const SizedBox(width: 12),
-                                const Expanded(
+                                Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
@@ -236,7 +236,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                                 width: double.infinity,
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFFFF7ED),
+                                  color: AppTheme.softTint(const Color(0xFFFFF7ED)),
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
                                       color: const Color(0xFFFDBA74)),
@@ -396,8 +396,8 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: const BoxDecoration(
-                color: Color(0xFFF8FAFC),
+              decoration: BoxDecoration(
+                color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                 border: Border(top: BorderSide(color: AppTheme.border)),
               ),
               child: Row(
@@ -419,7 +419,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                           : 'Giữ Zalo Web chạy nền (không tự ngắt)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: AppTheme.textPrimary,
@@ -440,7 +440,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: Colors.white,
               border: Border(top: BorderSide(color: AppTheme.border)),
             ),
@@ -464,7 +464,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                     c.statusLog,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
                       color: AppTheme.textPrimary,
                     ),

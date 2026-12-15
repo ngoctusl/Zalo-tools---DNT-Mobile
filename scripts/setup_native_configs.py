@@ -1655,7 +1655,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     private fun loadActiveProfiles(settingsJson: JSONObject): List<NativeApiProfile> {{
         val out = mutableListOf<NativeApiProfile>()
         val arr = settingsJson.optJSONArray("apiProfiles") ?: return out
-        val primaryId = settingsJson.optString("activeApiId", settingsJson.optString("primaryApiProfileId", ""))
+        val dedicatedAutoReplyId = settingsJson.optString("apiIdForAutoReply", "").trim()
+        val primaryId = if (dedicatedAutoReplyId.isNotEmpty()) dedicatedAutoReplyId else settingsJson.optString("activeApiId", settingsJson.optString("primaryApiProfileId", ""))
         val all = mutableListOf<Pair<Boolean, NativeApiProfile>>()
         for (i in 0 until arr.length()) {{
             val o = arr.optJSONObject(i) ?: continue

@@ -90,7 +90,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             const Text('Thông báo & Nhật ký'),
             Text(
               '$replyCount tin đã trả lời • $errorCount thông báo lỗi',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
                 color: AppTheme.textSecondary,
@@ -180,8 +180,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   final accent =
                       isError ? AppTheme.danger : const Color(0xFF0F766E);
                   final softBg = isError
-                      ? const Color(0xFFFEF2F2)
-                      : const Color(0xFFF0FDFA);
+                      ? AppTheme.softTint(const Color(0xFFFEF2F2))
+                      : AppTheme.softTint(const Color(0xFFF0FDFA));
                   final borderCol = isError
                       ? const Color(0xFFFECACA)
                       : const Color(0xFF99F6E4);
@@ -248,7 +248,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                           : item.title,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontWeight: FontWeight.w700,
                                         fontSize: 15,
                                         color: AppTheme.textPrimary,
@@ -277,7 +277,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                           ),
                                         Text(
                                           dateFmt.format(item.createdAt),
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 11.5,
                                             color: AppTheme.textSecondary,
                                           ),
@@ -306,7 +306,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 vertical: 7,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFF8FAFC),
+                                color: AppTheme.softTint(const Color(0xFFF8FAFC)),
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(color: AppTheme.border),
                               ),
@@ -314,7 +314,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 'Tin nhận: ${item.triggerSummary}',
                                 maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
                                   color: AppTheme.textSecondary,
                                   height: 1.35,

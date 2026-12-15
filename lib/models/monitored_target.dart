@@ -75,6 +75,7 @@ class MonitoredTarget {
   final String avatarUrl;
   final List<String> avatarUrls;
   final int memberCount;
+  final List<String> memberIds;
   final bool isPinned;
   final bool isGroup;
   final bool isSharedSource;
@@ -107,6 +108,7 @@ class MonitoredTarget {
     this.avatarUrl = '',
     this.avatarUrls = const [],
     this.memberCount = 0,
+    this.memberIds = const [],
     this.isPinned = false,
     this.isGroup = true,
     this.isSharedSource = false,
@@ -141,6 +143,7 @@ class MonitoredTarget {
     String? avatarUrl,
     List<String>? avatarUrls,
     int? memberCount,
+    List<String>? memberIds,
     bool? isPinned,
     bool? isGroup,
     bool? isSharedSource,
@@ -175,6 +178,7 @@ class MonitoredTarget {
       avatarUrl: avatarUrl ?? this.avatarUrl,
       avatarUrls: avatarUrls ?? this.avatarUrls,
       memberCount: memberCount ?? this.memberCount,
+      memberIds: memberIds ?? this.memberIds,
       isPinned: isPinned ?? this.isPinned,
       isGroup: isGroup ?? this.isGroup,
       isSharedSource: isSharedSource ?? this.isSharedSource,
@@ -215,6 +219,7 @@ class MonitoredTarget {
         'avatarUrl': avatarUrl,
         'avatarUrls': avatarUrls,
         'memberCount': memberCount,
+        'memberIds': memberIds,
         'isPinned': isPinned,
         'isGroup': isGroup,
         'isSharedSource': isSharedSource,
@@ -271,6 +276,12 @@ class MonitoredTarget {
       avatarUrl: json['avatarUrl'] as String? ?? '',
       avatarUrls: parsedAvatarUrls,
       memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
+      memberIds: json['memberIds'] is List
+          ? (json['memberIds'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const <String>[],
       isPinned: json['isPinned'] as bool? ?? false,
       isGroup: json['isGroup'] as bool? ?? true,
       isSharedSource: json['isSharedSource'] as bool? ?? false,
