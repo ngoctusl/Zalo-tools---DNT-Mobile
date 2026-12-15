@@ -790,12 +790,12 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     String autoReplyInstruction = '',
     String sharedSourceContext = '',
   }) async {
-    final nowCtx = _currentDateTimeContext();
-    final roleSection = _buildUserRoleContext(
-      settings: settings,
-      targetRoleNote: myRoleNote,
+    final nowCtx = _currentTimeContext();
+    final roleSection = _buildPersonalContextSection(
+      settings,
+      targetName,
+      myRoleNote,
       aiPersonaNotes: aiPersonaNotes,
-      targetName: targetName,
     );
     final accText = accompanyingMessages.isEmpty
         ? '(Không có câu hỏi kèm theo trước/sau khi gửi tệp)'
@@ -845,7 +845,7 @@ Yêu cầu soạn 1 câu trả lời Zalo tự nhiên, ngắn gọn, rõ ý bằ
         .trim()
         .replaceAll(RegExp(r'^["\x27]+|["\x27]+$'), '')
         .trim();
-    return (replyText: clean, usedApiName: callResult.usedApiName);
+    return (replyText: clean, usedApiName: callResult.apiName);
   }
 
   Future<AiFileAnalysisResult> analyzeFile({

@@ -3211,7 +3211,7 @@ class AppController extends ChangeNotifier {
 
     final myPendingTasks = tasks.where((t) => !t.isCompleted).take(8).toList();
     final myPendingReminders = reminders
-        .where((r) => !r.isCompleted && !r.isCancelled)
+        .where((r) => r.status == ReminderStatus.active)
         .take(8)
         .toList();
     if (sources.isEmpty && myPendingTasks.isEmpty && myPendingReminders.isEmpty) {
