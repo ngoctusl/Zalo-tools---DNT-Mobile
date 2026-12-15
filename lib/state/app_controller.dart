@@ -822,6 +822,7 @@ class AppController extends ChangeNotifier {
     required String targetName,
     required String sender,
     String? mimeHint,
+    bool allowAutoReply = true,
   }) async {
     isDownloadingFile = true;
     loadingMessage = 'Đang tải tệp "$fileName"...';
@@ -850,10 +851,16 @@ class AppController extends ChangeNotifier {
               targetName: targetName,
               sender: sender,
               mimeHint: mimeHint,
+              allowAutoReply: allowAutoReply,
             );
             return;
           }
         } catch (_) {}
+      }
+      if (!allowAutoReply) {
+        _autoRepliedFileKeys.add(
+          '${targetName.toLowerCase()}::${fileName.toLowerCase()}',
+        );
       }
       await _webController?.evaluateJavascript(
         source: ZaloJsBridge.buildFetchFileCall(
@@ -2265,15 +2272,25 @@ class AppController extends ChangeNotifier {
 
     final target = targets[targetIndex];
     _pendingAutoOpenKeys.remove(target.name.toLowerCase());
+    final now = DateTime.now();
     final allScreenMessages = <ZaloMessage>[];
+    final staleMessageIds = <String>{};
     for (final raw in rawMsgs) {
       if (raw is! Map<String, dynamic>) continue;
       final id = (raw['id'] as String? ?? '').trim();
       if (id.isEmpty) continue;
+      final rawSentMs = raw['sentAtMs'];
+      DateTime msgTime = now;
+      if (rawSentMs is num && rawSentMs > 1000000000000) {
+        msgTime = DateTime.fromMillisecondsSinceEpoch(rawSentMs.toInt());
+        if (now.difference(msgTime).inMinutes > 20) {
+          staleMessageIds.add(id);
+        }
+      }
       final parsedMsg = ZaloMessage.fromJson({
         ...raw,
         'targetName': targetName,
-        'capturedAt': DateTime.now().toIso8601String(),
+        'capturedAt': msgTime.toIso8601String(),
       });
       allScreenMessages.add(MessageFilterService.sanitizeMessage(parsedMsg));
     }
@@ -2284,6 +2301,8 @@ class AppController extends ChangeNotifier {
         lastSelfIndex = i;
       }
     }
+    final lastScreenIsSelf =
+        allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
 
     final newMessages = <ZaloMessage>[];
     final unansweredNewIncoming = <ZaloMessage>[];
@@ -2294,8 +2313,12 @@ class AppController extends ChangeNotifier {
       if (_processedMessageIds.contains(uniqueKey)) continue;
 
       _processedMessageIds.add(uniqueKey);
-      if (i > lastSelfIndex &&
+      final isStaleMsg = staleMessageIds.contains(msg.id);
+      final isEligibleForReply = !lastScreenIsSelf &&
+          i > lastSelfIndex &&
           !msg.isSelf &&
+          !isStaleMsg;
+      if (isEligibleForReply &&
           (msg.text.trim().isNotEmpty || msg.attachments.isNotEmpty)) {
         unansweredNewIncoming.add(msg);
       }
@@ -2308,6 +2331,9 @@ class AppController extends ChangeNotifier {
       }
       _messageSignatures.add(sig);
       newMessages.add(msg);
+
+      // Không tự tải/phân tích/tự trả lời tệp do chính mình gửi
+      if (msg.isSelf) continue;
 
       for (final att in msg.attachments) {
         if (!_isRealAnalyzableAttachment(att)) continue;
@@ -2322,9 +2348,11 @@ class AppController extends ChangeNotifier {
               targetName: targetName,
               sender: msg.sender,
               mimeHint: att.mimeType,
+              allowAutoReply: isEligibleForReply,
             ),
           );
-        } else if (_webController != null &&
+        } else if (isEligibleForReply &&
+            _webController != null &&
             !att.name.toLowerCase().endsWith('.jpg') &&
             !att.name.toLowerCase().endsWith('.png')) {
           unawaited(
@@ -2338,10 +2366,14 @@ class AppController extends ChangeNotifier {
 
     final targetKeyLow = target.name.toLowerCase();
     final pendingDeferred = _deferredReplyMessages.remove(targetKeyLow);
-    if (pendingDeferred != null && pendingDeferred.isNotEmpty) {
+    if (!lastScreenIsSelf &&
+        pendingDeferred != null &&
+        pendingDeferred.isNotEmpty) {
       final existingIds = unansweredNewIncoming.map((m) => m.id).toSet();
       for (final dm in pendingDeferred) {
-        if (!existingIds.contains(dm.id)) {
+        if (!dm.isSelf &&
+            !existingIds.contains(dm.id) &&
+            now.difference(dm.capturedAt).inMinutes <= 20) {
           unansweredNewIncoming.insert(0, dm);
         }
       }
@@ -2723,6 +2755,7 @@ class AppController extends ChangeNotifier {
         targetName: targetName,
         sender: sender,
         mimeHint: mimeHint,
+        allowAutoReply: sender.trim().toLowerCase() != 'tôi',
       );
     } catch (e) {
       statusLog = 'Lỗi giải mã file "$fileName": $e';
@@ -2738,6 +2771,7 @@ class AppController extends ChangeNotifier {
     required String targetName,
     String sender = '',
     String? mimeHint,
+    bool allowAutoReply = true,
   }) async {
     if (!settings.hasConfiguredApi) {
       statusLog =
@@ -2911,7 +2945,10 @@ class AppController extends ChangeNotifier {
       );
       final matchedTargetObj = matchedTargetIdx >= 0 ? targets[matchedTargetIdx] : null;
       final docReplyKey = '${targetName.toLowerCase()}::${fileName.toLowerCase()}';
-      final shouldDraftDocReply = targetName != 'Phân tích thủ công' &&
+      final senderIsSelf = sender.trim().toLowerCase() == 'tôi';
+      final shouldDraftDocReply = allowAutoReply &&
+          !senderIsSelf &&
+          targetName != 'Phân tích thủ công' &&
           matchedTargetObj != null &&
           matchedTargetObj.isMonitored &&
           matchedTargetObj.autoReplyEnabled &&

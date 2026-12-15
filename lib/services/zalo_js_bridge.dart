@@ -863,6 +863,25 @@ class ZaloJsBridge {
     return /\.(pdf|docx?|xlsx?|pptx?|csv|tsv|txt|rtf|md|json|xml|zip|rar|7z|png|jpe?g|webp)$/i.test(clean);
   }
 
+  function resolveMyZaloUid(mgrs) {
+    try {
+      if (mgrs && mgrs.friendMgr && typeof mgrs.friendMgr.getUidMe === 'function') {
+        var u1 = String(mgrs.friendMgr.getUidMe() || '').trim();
+        if (u1 && u1 !== '0') return u1;
+      }
+      if (mgrs && mgrs.convMgr && typeof mgrs.convMgr.getUidMe === 'function') {
+        var u2 = String(mgrs.convMgr.getUidMe() || '').trim();
+        if (u2 && u2 !== '0') return u2;
+      }
+      if (mgrs && mgrs.groupMgr && typeof mgrs.groupMgr.getUidMe === 'function') {
+        var u3 = String(mgrs.groupMgr.getUidMe() || '').trim();
+        if (u3 && u3 !== '0') return u3;
+      }
+      if (window.zalo_uid) return String(window.zalo_uid).trim();
+    } catch (e) {}
+    return '';
+  }
+
   function messageBelongsToConversation(m, zid, isGrp, myUid) {
     if (!m || typeof m !== 'object' || !zid) return false;
     var zStr = String(zid).trim();
@@ -942,12 +961,7 @@ class ZaloJsBridge {
       var convMgr = mgrs.convMgr;
       var friendMgr = mgrs.friendMgr;
       var groupMgr = mgrs.groupMgr;
-      var myUid = '';
-      try {
-        if (friendMgr && typeof friendMgr.getUidMe === 'function') {
-          myUid = String(friendMgr.getUidMe() || '');
-        }
-      } catch (e) {}
+      var myUid = resolveMyZaloUid(mgrs);
 
       var scanned = 0;
       var maxTargets = Math.min(monitoredList.length, 20);
@@ -978,8 +992,18 @@ class ZaloJsBridge {
           if (!m || typeof m !== 'object') continue;
           var parsed = parseZaloRamMessageTextAndAtts(m);
           if (!parsed.text && parsed.attachments.length === 0) continue;
-          var fromUid = String(m.fromUid || '');
-          var isSelf = (myUid && fromUid === myUid) || fromUid === '0' || fromUid === '-1';
+          var fromUid = String(m.fromUid || m.uidFrom || '').trim();
+          var toUid = String(m.toUid || m.idTo || '').trim();
+          var isSelf = Boolean(
+            m.isSelf === true ||
+            m.isOut === true ||
+            m.isMyMsg === true ||
+            m.isMe === true ||
+            (myUid && fromUid && fromUid === myUid) ||
+            fromUid === '0' ||
+            fromUid === '-1' ||
+            (!isGrp && zid && toUid === zid && fromUid !== zid)
+          );
           var senderName = isSelf ? 'Tôi' : normalizeTitle(m.dName || '');
           if (!senderName && fromUid && friendMgr && typeof friendMgr.getDName === 'function') {
             try { senderName = normalizeTitle(friendMgr.getDName(fromUid) || ''); } catch (e) {}
@@ -1000,13 +1024,15 @@ class ZaloJsBridge {
             } catch (e) {}
           }
           var msgId = String(m.msgId || m.cliMsgId || ('ram_' + simpleHash(zid + '|' + fromUid + '|' + parsed.text.slice(0, 50))));
-          var timeLabel = formatHHMMFromMs(m.localDttm || m.sendDttm || m.serverTime);
+          var sentAtMs = Number(m.localDttm || m.sendDttm || m.serverTime || 0);
+          var timeLabel = formatHHMMFromMs(sentAtMs);
           outMsgs.push({
             id: msgId,
             targetName: tName,
             sender: senderName,
             text: parsed.text,
             timeLabel: timeLabel,
+            sentAtMs: sentAtMs,
             isSelf: isSelf,
             isGroupAdmin: isGroupAdmin,
             senderRole: senderRole,
@@ -1154,13 +1180,7 @@ class ZaloJsBridge {
 
   function collectActiveChatMessages(targetName) {
       var activeGroupId = resolveActiveGroupId(targetName);
-      var myUid = '';
-      try {
-        var mgrsMe = getZaloWebpackManagers();
-        if (mgrsMe && mgrsMe.friendMgr && typeof mgrsMe.friendMgr.getUidMe === 'function') {
-          myUid = String(mgrsMe.friendMgr.getUidMe() || '');
-        }
-      } catch (e) {}
+      var myUid = resolveMyZaloUid(getZaloWebpackManagers());
       var rawNodes = Array.from(document.querySelectorAll(
         '[id^="bb_msg_"], [data-id^="div_ReceivedMsg_"], [data-id^="div_SentMsg_"], .chat-item'
       ));
@@ -1189,7 +1209,7 @@ class ZaloJsBridge {
                      node.classList.contains('me') ||
                      (node.getAttribute('data-id') || '').indexOf('SentMsg') !== -1 ||
                      !!node.closest('.me') ||
-                     !!node.querySelector('[data-id^="div_SentMsg_"]');
+                     !!node.querySelector('[data-id^="div_SentMsg_"], .card--me, .chat-item.me');
 
         var senderEl = node.querySelector('.message-sender-name, .chat-sender, [class*="sender-name"]');
         var rawSender = senderEl ? normalizeTitle(senderEl.innerText || '') : '';
