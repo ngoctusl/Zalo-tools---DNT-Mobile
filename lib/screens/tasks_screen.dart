@@ -752,6 +752,64 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Future<void> _confirmCancelGroupTasks(
+    AppController c,
+    String groupName,
+    List<WorkTask> groupTasks,
+  ) async {
+    final openTasks = groupTasks.where((t) => !t.isClosed).toList();
+    if (openTasks.isEmpty) return;
+    final ok = await _confirmAction(
+      title: 'Hủy tất cả công việc?',
+      message:
+          'Bạn có chắc chắn muốn hủy tất cả ${openTasks.length} công việc chưa xong trong mục "$groupName" không?',
+      confirmLabel: 'Hủy tất cả',
+      confirmColor: AppTheme.danger,
+    );
+    if (!ok || !mounted) return;
+    for (final t in openTasks) {
+      await c.updateTaskStatus(t.id, TaskStatus.cancelled);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đã hủy ${openTasks.length} công việc trong mục "$groupName".',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmCancelGroupReminders(
+    AppController c,
+    String groupName,
+    List<ReminderItem> groupRems,
+  ) async {
+    final openRems = groupRems.where((r) => !r.isClosed).toList();
+    if (openRems.isEmpty) return;
+    final ok = await _confirmAction(
+      title: 'Hủy tất cả lịch hẹn?',
+      message:
+          'Bạn có chắc chắn muốn hủy tất cả ${openRems.length} lịch hẹn đang mở trong mục "$groupName" không? Các báo thức này sẽ được tắt.',
+      confirmLabel: 'Hủy tất cả',
+      confirmColor: AppTheme.danger,
+    );
+    if (!ok || !mounted) return;
+    for (final r in openRems) {
+      await c.updateReminderStatus(r.id, ReminderStatus.cancelled);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đã hủy ${openRems.length} lịch hẹn trong mục "$groupName".',
+        ),
+      ),
+    );
+  }
+
   Future<void> _showTaskDocSummarySheet(
     AppController c,
     WorkTask t,
@@ -1570,6 +1628,38 @@ class _TasksScreenState extends State<TasksScreen> {
                                         ],
                                       ),
                                     ),
+                                    if (groupTasks.any((t) => !t.isClosed)) ...[
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: AppTheme.danger,
+                                          side: BorderSide(
+                                            color: AppTheme.danger
+                                                .withValues(alpha: 0.45),
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 4),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: () =>
+                                            _confirmCancelGroupTasks(
+                                          c,
+                                          groupName,
+                                          groupTasks,
+                                        ),
+                                        icon: const Icon(
+                                            Icons.cancel_outlined,
+                                            size: 13),
+                                        label: const Text(
+                                          'Hủy tất cả',
+                                          style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
                                     Icon(
                                       isExpanded
                                           ? Icons.keyboard_arrow_up_rounded
@@ -1984,6 +2074,37 @@ class _TasksScreenState extends State<TasksScreen> {
                                   ],
                                 ),
                               ),
+                              if (groupRems.any((r) => !r.isClosed)) ...[
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppTheme.danger,
+                                    side: BorderSide(
+                                      color: AppTheme.danger
+                                          .withValues(alpha: 0.45),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () =>
+                                      _confirmCancelGroupReminders(
+                                    c,
+                                    groupName,
+                                    groupRems,
+                                  ),
+                                  icon: const Icon(Icons.cancel_outlined,
+                                      size: 13),
+                                  label: const Text(
+                                    'Hủy tất cả',
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               Icon(
                                 isExpanded
                                     ? Icons.keyboard_arrow_up_rounded
