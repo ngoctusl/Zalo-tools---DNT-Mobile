@@ -348,31 +348,34 @@ class ReminderService {
     required String spokenText,
     required String sourceTarget,
     bool speakNow = true,
+    bool showPopup = true,
     double speechRate = 0.48,
     double voiceVolume = 1.0,
   }) async {
     await initialize();
     _speechRate = speechRate.clamp(0.25, 0.85);
-    final notifId = conversationNotificationId(
-      sourceTarget.trim().isNotEmpty ? sourceTarget : title,
-    );
-    final formattedBody = body.trim().startsWith('📩') ? body.trim() : '📩 ${body.trim()}';
-    final details = _buildDetails(
-      title: '💬 $title',
-      body: formattedBody,
-      summaryText: '$sourceTarget • Tin nhắn mới',
-      mode: ReminderAlertMode.voiceVi,
-    );
-    try {
-      await _plugin.show(
-        notifId,
-        '💬 $title',
-        formattedBody,
-        details,
-        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
+    if (showPopup) {
+      final notifId = conversationNotificationId(
+        sourceTarget.trim().isNotEmpty ? sourceTarget : title,
       );
-    } catch (e) {
-      debugPrint('notifyInstantVoice show error: $e');
+      final formattedBody = body.trim().startsWith('📩') ? body.trim() : '📩 ${body.trim()}';
+      final details = _buildDetails(
+        title: '💬 $title',
+        body: formattedBody,
+        summaryText: '$sourceTarget • Tin nhắn mới',
+        mode: ReminderAlertMode.voiceVi,
+      );
+      try {
+        await _plugin.show(
+          notifId,
+          '💬 $title',
+          formattedBody,
+          details,
+          payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
+        );
+      } catch (e) {
+        debugPrint('notifyInstantVoice show error: $e');
+      }
     }
     if (speakNow && spokenText.trim().isNotEmpty) {
       await speakVietnamese(

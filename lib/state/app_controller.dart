@@ -128,6 +128,7 @@ class AppController extends ChangeNotifier {
   Timer? _scanTimer;
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedFileKeys = {};
+  final Set<String> _autoRepliedFileKeys = {};
   final Set<String> _messageSignatures = {};
   final Map<String, DateTime> _lastAutoOpenAt = {};
   final Map<String, String> _lastSeenPreviewByTarget = {};
@@ -342,12 +343,17 @@ class AppController extends ChangeNotifier {
     await _storage.saveNotificationLogs(notificationLogs);
     notifyListeners();
     if (showPhoneNotification) {
-      unawaited(_reminderService.showAutoReplyNotification(
-        targetName: targetName,
-        replyText: replyText,
-        incomingSummary: triggerSummary,
-        usedApiName: usedApiName,
-      ));
+      unawaited(() async {
+        if (await PhoneZaloListenerService.instance.isNotificationsTempMuted()) {
+          return;
+        }
+        await _reminderService.showAutoReplyNotification(
+          targetName: targetName,
+          replyText: replyText,
+          incomingSummary: triggerSummary,
+          usedApiName: usedApiName,
+        );
+      }());
     }
   }
 
@@ -1477,6 +1483,13 @@ class AppController extends ChangeNotifier {
     return text;
   }
 
+  String _normalizeAssistantPronouns(String raw) {
+    return raw
+        .replaceAll(RegExp(r'\b(nhắn|gửi(?:\s+tin(?:\s+nhắn)?)?|báo|hỏi|nói)\s+cho\s+cháu\b', caseSensitive: false), r'$1 cho bạn')
+        .replaceAll(RegExp(r'\b(gửi|nhắn)\s+tới\s+cháu\b', caseSensitive: false), r'$1 cho bạn')
+        .replaceAll(RegExp(r'\bcủa\s+cháu\b', caseSensitive: false), 'của bạn');
+  }
+
   Future<void> _dispatchSmartAlerts({
     required String targetName,
     required String summary,
@@ -1487,7 +1500,12 @@ class AppController extends ChangeNotifier {
     bool isRelevantToUser = true,
     MessageImportance importance = MessageImportance.medium,
     String? fallbackSpoken,
+    bool skipPhonePopup = false,
+    String spokenReplySuffix = '',
   }) async {
+    if (await PhoneZaloListenerService.instance.isNotificationsTempMuted()) {
+      return;
+    }
     final matchedIdx = targets.indexWhere(
       (t) => t.name.toLowerCase() == targetName.toLowerCase(),
     );
@@ -1529,12 +1547,16 @@ class AppController extends ChangeNotifier {
     final defaultSpoken = (fallbackSpoken != null && fallbackSpoken.trim().isNotEmpty)
         ? fallbackSpoken.trim()
         : (isGrp
-            ? 'Nhóm $targetName vừa có tin nhắn mới. $summary'
-            : '$targetName vừa nhắn tin mới. $summary');
-    final spoken = settings.smartVoiceSummaryEnabled &&
-            voiceSummary.trim().isNotEmpty
-        ? voiceSummary.trim()
-        : defaultSpoken;
+            ? 'Nhóm $targetName vừa có tin nhắn mới cho bạn. $summary'
+            : '$targetName vừa nhắn cho bạn. $summary');
+    final baseSpoken = _normalizeAssistantPronouns(
+      settings.smartVoiceSummaryEnabled && voiceSummary.trim().isNotEmpty
+          ? voiceSummary.trim()
+          : defaultSpoken,
+    );
+    final spoken = spokenReplySuffix.trim().isNotEmpty
+        ? '$baseSpoken. ${spokenReplySuffix.trim()}'
+        : baseSpoken;
 
     lastSmartVoiceSummary = spoken;
 
@@ -1574,6 +1596,7 @@ class AppController extends ChangeNotifier {
       spokenText: spoken,
       sourceTarget: targetName,
       speakNow: allowVoice,
+      showPopup: !skipPhonePopup,
       speechRate: settings.ttsSpeechRate,
       voiceVolume: targetVoiceVolume,
     );
@@ -1911,17 +1934,6 @@ class AppController extends ChangeNotifier {
         await _mergeExtractedReminders(result.reminders);
       }
 
-      await _dispatchSmartAlerts(
-        targetName: target.name,
-        summary: result.summary,
-        voiceSummary: result.voiceSummary,
-        newTasks: result.tasks,
-        newReminders: result.reminders,
-        alertLevel: target.alertLevel,
-        isRelevantToUser: result.isRelevantToUser,
-        importance: result.importance,
-      );
-
       final phoneReplies = result.suggestedReplies.isNotEmpty
           ? result.suggestedReplies
           : ((result.suggestedReply != null &&
@@ -1945,6 +1957,20 @@ class AppController extends ChangeNotifier {
           key: latestEv.key,
           title: latestEv.title,
           text: replyText,
+        );
+        await _dispatchSmartAlerts(
+          targetName: target.name,
+          summary: result.summary,
+          voiceSummary: result.voiceSummary,
+          newTasks: result.tasks,
+          newReminders: result.reminders,
+          alertLevel: target.alertLevel,
+          isRelevantToUser: result.isRelevantToUser,
+          importance: result.importance,
+          skipPhonePopup: sent || _webController != null,
+          spokenReplySuffix: (sent || _webController != null)
+              ? 'Đã trả lời ${target.name}: $replyText'
+              : '',
         );
         if (sent) {
           _recordSelfReplyEcho(targetKey, replyText);
@@ -2028,6 +2054,16 @@ class AppController extends ChangeNotifier {
           );
         }
       } else {
+        await _dispatchSmartAlerts(
+          targetName: target.name,
+          summary: result.summary,
+          voiceSummary: result.voiceSummary,
+          newTasks: result.tasks,
+          newReminders: result.reminders,
+          alertLevel: target.alertLevel,
+          isRelevantToUser: result.isRelevantToUser,
+          importance: result.importance,
+        );
         statusLog =
             'Đã xử lý ${batch.length} tin Zalo máy "${target.name}" (${result.usedApiName}): +${result.tasks.length} việc, +${result.reminders.length} hẹn.';
       }
@@ -2430,7 +2466,18 @@ class AppController extends ChangeNotifier {
         await _mergeExtractedReminders(result.reminders);
       }
 
+      final repliesToSend = result.suggestedReplies.isNotEmpty
+          ? result.suggestedReplies
+          : ((result.suggestedReply != null &&
+                  result.suggestedReply!.trim().isNotEmpty)
+              ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
+              : <AiReplyItem>[]);
+      final willSendAutoReply = canAutoReply && repliesToSend.isNotEmpty;
+
       if (hasIncomingFromOthers) {
+        final combinedReplySpoken = willSendAutoReply
+            ? 'Đã trả lời $targetName: ${repliesToSend.map((r) => r.replyText.trim()).join(". ")}'
+            : '';
         await _dispatchSmartAlerts(
           targetName: targetName,
           summary: result.summary,
@@ -2440,15 +2487,10 @@ class AppController extends ChangeNotifier {
           alertLevel: target.alertLevel,
           isRelevantToUser: result.isRelevantToUser,
           importance: result.importance,
+          skipPhonePopup: willSendAutoReply,
+          spokenReplySuffix: combinedReplySpoken,
         );
       }
-
-      final repliesToSend = result.suggestedReplies.isNotEmpty
-          ? result.suggestedReplies
-          : ((result.suggestedReply != null &&
-                  result.suggestedReply!.trim().isNotEmpty)
-              ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
-              : <AiReplyItem>[]);
 
       if (canAutoReply && repliesToSend.isNotEmpty) {
         final triggerPreview = unansweredNewIncoming
@@ -2732,6 +2774,115 @@ class AppController extends ChangeNotifier {
         summary: res.summary,
         isGroup: targetIsGroup,
       );
+
+      final matchedTargetIdx = targets.indexWhere(
+        (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+      );
+      final matchedTargetObj = matchedTargetIdx >= 0 ? targets[matchedTargetIdx] : null;
+      final docReplyKey = '${targetName.toLowerCase()}::${fileName.toLowerCase()}';
+      final shouldDraftDocReply = targetName != 'Phân tích thủ công' &&
+          matchedTargetObj != null &&
+          matchedTargetObj.isMonitored &&
+          matchedTargetObj.autoReplyEnabled &&
+          !settings.globalAutoReplyPaused &&
+          !_autoRepliedFileKeys.contains(docReplyKey);
+
+      var docAutoReplied = false;
+      var docReplyText = '';
+      if (shouldDraftDocReply) {
+        _autoRepliedFileKeys.add(docReplyKey);
+        try {
+          final now = DateTime.now();
+          final accompanying = messages
+              .where((m) =>
+                  m.targetName.toLowerCase() == targetName.toLowerCase() &&
+                  !m.isSelf &&
+                  m.text.trim().isNotEmpty &&
+                  now.difference(m.capturedAt).inMinutes.abs() <= 10)
+              .toList();
+          final recentAcc = accompanying.length > 6
+              ? accompanying.sublist(accompanying.length - 6)
+              : accompanying;
+          final docSharedBundle = await _buildSharedSourceBundleForTarget(
+            matchedTargetObj,
+            incomingMessages: recentAcc,
+          );
+          final drafted = await _ai.draftDocumentAutoReply(
+            settings: settings,
+            targetName: matchedTargetObj.name,
+            isGroup: matchedTargetObj.isGroup,
+            fileName: fileName,
+            fileSummary: res.summary,
+            keyPoints: res.keyPoints,
+            extractedTasks: res.extractedTasks,
+            extractedText: cappedKbText,
+            accompanyingMessages: recentAcc,
+            myRoleNote: matchedTargetObj.myRoleNote,
+            aiPersonaNotes: matchedTargetObj.aiPersonaNotes,
+            autoReplyInstruction: matchedTargetObj.autoReplyPrompt,
+            sharedSourceContext: docSharedBundle.contextText,
+          );
+          final cleanDocReply = drafted.replyText.trim();
+          if (cleanDocReply.isNotEmpty &&
+              cleanDocReply.toUpperCase() != 'NO_REPLY') {
+            docReplyText = cleanDocReply;
+            var sentQuick = false;
+            if (settings.phoneNotifListenerEnabled) {
+              sentQuick = await PhoneZaloListenerService.instance.sendQuickReply(
+                key: '',
+                title: matchedTargetObj.name,
+                text: cleanDocReply,
+              );
+            }
+            if (sentQuick) {
+              docAutoReplied = true;
+              _recordSelfReplyEcho(
+                  _normalizeTargetTitle(matchedTargetObj.name), cleanDocReply);
+              targets[matchedTargetIdx] = matchedTargetObj.copyWith(
+                lastAutoReplyAt: DateTime.now(),
+              );
+              await _storage.saveTargets(targets);
+              await logAutoReply(
+                targetName: matchedTargetObj.name,
+                replyText: cleanDocReply,
+                triggerSummary: res.summary,
+                usedApiName: '${drafted.usedApiName} • Tài liệu',
+              );
+            } else if (_webController != null) {
+              docAutoReplied = true;
+              if (matchedTargetObj.zaloId.trim().isEmpty &&
+                  activeChatTitle.toLowerCase() !=
+                      matchedTargetObj.name.toLowerCase()) {
+                await _webController!.evaluateJavascript(
+                  source: ZaloJsBridge.buildOpenConversationCall(
+                    matchedTargetObj.name,
+                    zaloId: matchedTargetObj.zaloId,
+                  ),
+                );
+                await Future.delayed(const Duration(milliseconds: 900));
+              }
+              _pendingWebReplyTarget = matchedTargetObj.name;
+              _pendingWebReplyText = cleanDocReply;
+              _pendingWebReplyTrigger = res.summary;
+              _pendingWebReplyApi = '${drafted.usedApiName} • Tài liệu (Web)';
+              await _webController!.evaluateJavascript(
+                source: ZaloJsBridge.buildSendRepliesQueueCall([
+                  {
+                    'replyText': cleanDocReply,
+                    'quoteMessageId': '',
+                    'quoteMessageText': '',
+                    'zaloId': matchedTargetObj.zaloId.trim(),
+                    'targetName': matchedTargetObj.name,
+                  }
+                ]),
+              );
+            }
+          }
+        } catch (docErr) {
+          debugPrint('draftDocumentAutoReply warning: $docErr');
+        }
+      }
+
       await _dispatchSmartAlerts(
         targetName: targetName,
         summary: res.summary,
@@ -2742,6 +2893,10 @@ class AppController extends ChangeNotifier {
         alertLevel: targetLevel,
         isRelevantToUser: res.isRelevantToUser,
         importance: res.importance,
+        skipPhonePopup: docAutoReplied,
+        spokenReplySuffix: docAutoReplied && docReplyText.isNotEmpty
+            ? 'Đã trả lời $targetName: $docReplyText'
+            : '',
       );
 
       if (savedPath.isNotEmpty &&
@@ -3031,20 +3186,37 @@ class AppController extends ChangeNotifier {
     MonitoredTarget target, {
     List<ZaloMessage> incomingMessages = const [],
   }) async {
-    if (!target.canUseSharedSources) return const _SharedSourceBundle();
+    final incomingCombined = incomingMessages.map((m) => m.text).join(' ').toLowerCase();
+    final isSchoolOrWorkQuestion = RegExp(
+      r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này)',
+      caseSensitive: false,
+    ).hasMatch(incomingCombined);
     final allowedIds = target.allowedSharedSourceIds.toSet();
     final sources = targets.where((s) {
-      if (!s.isSharedSource) return false;
       if (s.id == target.id ||
           s.name.toLowerCase() == target.name.toLowerCase()) {
         return false;
       }
-      if (allowedIds.isNotEmpty && !allowedIds.contains(s.id)) {
-        return false;
+      if (target.canUseSharedSources && s.isSharedSource) {
+        if (allowedIds.isEmpty || allowedIds.contains(s.id)) return true;
       }
-      return true;
+      if (isSchoolOrWorkQuestion && s.isMonitored && s.isGroup) {
+        final lowS = s.name.toLowerCase();
+        if (RegExp(r'(trường|thcs|gv|giáo viên|hội đồng|chuyên môn|tổ|bgh|công đoàn|chi bộ|lớp|phụ huynh|cơ quan|mb)').hasMatch(lowS)) {
+          return true;
+        }
+      }
+      return false;
     }).toList();
-    if (sources.isEmpty) return const _SharedSourceBundle();
+
+    final myPendingTasks = tasks.where((t) => !t.isCompleted).take(8).toList();
+    final myPendingReminders = reminders
+        .where((r) => !r.isCompleted && !r.isCancelled)
+        .take(8)
+        .toList();
+    if (sources.isEmpty && myPendingTasks.isEmpty && myPendingReminders.isEmpty) {
+      return const _SharedSourceBundle();
+    }
 
     final keywords = _extractQueryKeywords(incomingMessages, target);
     final buf = StringBuffer();
@@ -3192,6 +3364,20 @@ class AppController extends ChangeNotifier {
       for (final doc in shareableFiles.values) {
         final official = doc.isOfficialDocument ? ' [Công văn]' : '';
         buf.writeln('- [${doc.docId}] ${doc.fileName}$official (từ "${doc.sourceTarget}")');
+      }
+    }
+
+    if (myPendingTasks.isNotEmpty || myPendingReminders.isNotEmpty) {
+      buf.writeln('\n[LỊCH VIỆC & NHẮC HẸN HIỆN TẠI CỦA TÔI (Việc của mình)]:');
+      for (final tk in myPendingTasks) {
+        buf.writeln(
+            '- Công việc: ${tk.title}${tk.deadline.isNotEmpty ? " (Hạn: ${tk.deadline})" : ""}${tk.sourceTarget.isNotEmpty ? " [Từ: ${tk.sourceTarget}]" : ""}');
+      }
+      for (final rm in myPendingReminders) {
+        final dt = rm.scheduledAt;
+        final dtStr =
+            '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')} ${dt.day}/${dt.month}';
+        buf.writeln('- Lịch hẹn: ${rm.title} lúc $dtStr${rm.description.isNotEmpty ? " (${rm.description})" : ""}');
       }
     }
 

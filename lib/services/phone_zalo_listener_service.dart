@@ -159,6 +159,15 @@ class PhoneZaloListenerService {
     }
   }
 
+  Future<bool> isNotificationsTempMuted() async {
+    try {
+      final muted = await _channel.invokeMethod<bool>('isNotificationsTempMuted');
+      return muted == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> getActiveConversations() async {
     try {
       final raw = await _channel

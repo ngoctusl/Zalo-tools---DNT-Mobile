@@ -574,7 +574,7 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
   "isRelevantToUser": true,
   "importance": "high | medium | low (high = việc gấp, lịch họp, hạn nộp, chỉ đạo trực tiếp hoặc công văn quan trọng; medium = thông báo/công việc thường hoặc trao đổi có thông tin hữu ích; low = trò chuyện xã giao, hỏi thăm, cảm ơn, tin không khẩn cấp)",
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
-  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji, KHÔNG đọc tên file đính kèm hay đuôi .pdf/.docx/.xlsx/.jpg, tự viết rõ từ viết tắt quen thuộc như GV->giáo viên, BGH->ban giám hiệu, Đ/c->đồng chí, ko->không, và KHÔNG tự đoán bừa hay đọc vần chữ viết tắt lạ sau tên người như Mb/Gv mà gọi gọn tự nhiên tên người đó) để đọc thành tiếng ngay cho người dùng nghe nội dung mới từ ${isGroup ? 'nhóm $targetName' : 'tin nhắn cá nhân của $targetName (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm, hãy nói tự nhiên kiểu $targetName vừa nhắn...)'} và nhấn mạnh nếu có việc gấp",
+  "voiceSummary": "Câu tóm tắt thông minh, tự nhiên, ngắn gọn bằng tiếng Việt (1-3 câu, không ký tự đặc biệt hay emoji, KHÔNG đọc tên file đính kèm hay đuôi .pdf/.docx/.xlsx/.jpg, tự viết rõ từ viết tắt quen thuộc như GV->giáo viên, BGH->ban giám hiệu, Đ/c->đồng chí, ko->không, và KHÔNG đọc chữ viết tắt lạ sau tên người như Mb/Gv mà gọi gọn tên người đó). BẮT BUỘC: Trợ lý đang báo cáo lại cho chủ máy nên LUÔN gọi người dùng là \"bạn\" (ví dụ: \"Chú Khánh vừa nhắn cho bạn...\"), TUYỆT ĐỐI KHÔNG gọi người dùng là \"cháu\", \"em\", \"con\", \"anh\", \"chị\" theo vai vế người gửi! Nội dung mới từ ${isGroup ? 'nhóm $targetName' : 'tin nhắn cá nhân của $targetName (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm)'} và nhấn mạnh nếu có việc gấp",
   "tasks": [
     {
       "title": "Tên đầu việc ngắn gọn",
@@ -609,7 +609,11 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
      2) Khi người gửi nhắn nhiều tin liên tiếp (ví dụ tin 1 chỉ là xã giao như "Oke", "Ừ" còn tin 2 là câu hỏi như "Máy giờ rồi" / "Mấy giờ rồi"): BẮT BUỘC đọc hiểu toàn bộ các tin chưa trả lời, tự suy hiểu lỗi chính tả/gõ thiếu dấu tiếng Việt, bỏ qua tin xã giao thừa và trả lời TRỰC TIẾP, CHÍNH XÁC vào câu hỏi chính (dùng đúng Thời gian hiện tại nếu hỏi ngày/giờ; TUYỆT ĐỐI KHÔNG trả lời chung chung kiểu "Ok anh" khi họ đang đặt câu hỏi!).
      3) Nếu có từ 2 câu hỏi / chủ đề thực sự KHÁC NHAU cần trả lời riêng: tách thành từng phần tử riêng (tối đa 3 phần tử), mỗi phần tử điền đúng quoteMessageId và quoteMessageText của tin tương ứng để dùng chức năng Trả lời (Quote) của Zalo; nếu chỉ có 1 ý/câu hỏi chính thì gộp gọn thành ĐÚNG 1 phần tử (quoteMessageId: "").
      4) Chế độ trả lời: ${autoReplyMode == AutoReplyMode.always ? 'Luôn trả lời các tin chưa trả lời (trừ khi tin cuối là của Tôi hoặc chỉ là lời kết đã khép hội thoại).' : 'Chỉ trả lời khi thực sự có câu hỏi, yêu cầu xác nhận hoặc nhắc trực tiếp đến Tôi.'}
-     5) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction */'''},
+     5) PHÂN LOẠI CÂU HỎI TRƯỚC KHI TRẢ LỜI:
+        - Nếu đối phương hỏi về TÌNH HÌNH CHUNG CỦA TRƯỜNG / CƠ QUAN (lịch họp, công văn, thi đua, lịch dạy, nghỉ lễ, thông báo chung...): BẮT BUỘC tra kỹ mục NGUỒN THÔNG TIN CHUNG / NHÓM TRƯỜNG & DỮ LIỆU DÙNG CHUNG ở trên để trả lời chính xác, đúng ngày giờ; nếu chưa thấy thông báo trong dữ liệu thì nói rõ chưa thấy thông báo chứ không bịa.
+        - Nếu đối phương hỏi về VIỆC RIÊNG CỦA HỌ: đối chiếu Dữ liệu riêng & lịch sử chat với họ (và các mục có tên họ trong văn bản trường).
+        - Nếu đối phương hỏi về VIỆC / LỊCH TRÌNH CỦA TÔI (chủ máy): đối chiếu mục LỊCH VIỆC & NHẮC HẸN CỦA TÔI và Hồ sơ cá nhân của Tôi.
+     6) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction */'''},
   "suggestedReply": null
 }
 ''';
@@ -771,6 +775,79 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     );
   }
 
+  Future<({String replyText, String usedApiName})> draftDocumentAutoReply({
+    required AppSettings settings,
+    required String targetName,
+    required bool isGroup,
+    required String fileName,
+    required String fileSummary,
+    required List<String> keyPoints,
+    required List<String> extractedTasks,
+    required String extractedText,
+    required List<ZaloMessage> accompanyingMessages,
+    String myRoleNote = '',
+    String aiPersonaNotes = '',
+    String autoReplyInstruction = '',
+    String sharedSourceContext = '',
+  }) async {
+    final nowCtx = _currentDateTimeContext();
+    final roleSection = _buildUserRoleContext(
+      settings: settings,
+      targetRoleNote: myRoleNote,
+      aiPersonaNotes: aiPersonaNotes,
+      targetName: targetName,
+    );
+    final accText = accompanyingMessages.isEmpty
+        ? '(Không có câu hỏi kèm theo trước/sau khi gửi tệp)'
+        : accompanyingMessages
+            .map((m) => '[${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}')
+            .join('\n');
+    final excerpt = extractedText.trim().length > 6000
+        ? extractedText.trim().substring(0, 6000)
+        : extractedText.trim();
+    final chatKind = isGroup ? 'nhóm' : 'cuộc trò chuyện cá nhân';
+    final sharedTrimmed = sharedSourceContext.trim();
+    final sharedClipped = sharedTrimmed.length > 6000
+        ? sharedTrimmed.substring(0, 6000)
+        : sharedTrimmed;
+    final sharedBlock = sharedClipped.isNotEmpty
+        ? '\n=== NGỮ CẢNH NHÓM TRƯỜNG / DỮ LIỆU CHUNG & LỊCH CỦA TÔI ===\n$sharedClipped\n'
+        : '';
+    final kpStr = keyPoints.isEmpty ? '(không)' : keyPoints.join(' | ');
+    final tkStr = extractedTasks.isEmpty ? '(không)' : extractedTasks.join(' | ');
+
+    final prompt = '''
+Thời gian hiện tại: $nowCtx.
+Đối phương vừa gửi văn bản/tệp tài liệu trong $chatKind "$targetName".
+$roleSection$sharedBlock
+Tin nhắn kèm theo trước/sau khi gửi tệp:
+$accText
+
+Thông tin tệp tài liệu "$fileName":
+- Tóm tắt: $fileSummary
+- Ý chính: $kpStr
+- Đầu việc / yêu cầu: $tkStr
+- Nội dung trích xuất:
+$excerpt
+
+Yêu cầu soạn 1 câu trả lời Zalo tự nhiên, ngắn gọn, rõ ý bằng tiếng Việt (trả về CHỈ nội dung tin nhắn thuần để gửi đi, không bọc JSON hay tiêu đề thừa):
+1. Nếu đối phương có CÂU HỎI / YÊU CẦU CỤ THỂ kèm theo (trước hoặc sau khi gửi tệp) liên quan đến tệp: ưu tiên TRẢ LỜI TRỰC TIẾP, CHÍNH XÁC vào câu hỏi đó dựa trên nội dung tệp.
+2. Nếu không có câu hỏi cụ thể: TÓM TẮT ngắn gọn nội dung chính của tài liệu và NHẤN MẠNH rõ các điểm liên quan đến Tôi (mình), đối phương (họ), hoặc cơ quan/trường học chung (hạn nộp, việc cần làm, tên người/tổ liên quan).
+3. Dùng đúng cách xưng hô tự nhiên với đối phương theo vai trò/kịch bản: $autoReplyInstruction
+4. Nếu trong nhóm đông người và tài liệu hoàn toàn không cần Tôi phải phản hồi (chỉ là thông báo một chiều đã rõ, không ai hỏi hay gọi tên Tôi), trả về đúng chuỗi NO_REPLY.
+''';
+
+    final callResult = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+    );
+    final clean = callResult.text
+        .trim()
+        .replaceAll(RegExp(r'^["\x27]+|["\x27]+$'), '')
+        .trim();
+    return (replyText: clean, usedApiName: callResult.usedApiName);
+  }
+
   Future<AiFileAnalysisResult> analyzeFile({
     required AppSettings settings,
     required ParsedFilePayload payload,
@@ -795,7 +872,7 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
   "isOfficialDocument": true,
   "importance": "high | medium | low (high = công văn khẩn, lịch họp, hạn nộp, chỉ đạo quan trọng; medium = tài liệu công việc/thông báo thường; low = ảnh/tệp giải trí, xã giao không quan trọng)",
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu). Đặt isOfficialDocument = true nếu đây là công văn, văn bản hành chính, quyết định, thông báo, kế hoạch, báo cáo, quy định, thời khóa biểu, danh sách hoặc bảng dữ liệu; đặt false nếu chỉ là ảnh thường/trò chuyện không phải tài liệu",
-  "voiceSummary": "Đọc tóm tắt trực tiếp nội dung cốt lõi của tài liệu bằng tiếng Việt tự nhiên (1-3 câu, TUYỆT ĐỐI KHÔNG đọc tên file, KHÔNG đọc mã số file hay đuôi .pdf/.docx/.xlsx/.jpg, KHÔNG markdown hay emoji, tự viết rõ chữ viết tắt phổ biến sang lời nói tự nhiên và KHÔNG đọc chữ viết tắt lạ sau tên người), bắt đầu tự nhiên như: ${isGroup ? 'Nhóm $targetName vừa gửi tài liệu về...' : '$targetName vừa gửi cho bạn tài liệu về... (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm)'}",
+  "voiceSummary": "Đọc tóm tắt trực tiếp nội dung cốt lõi của tài liệu bằng tiếng Việt tự nhiên (1-3 câu, TUYỆT ĐỐI KHÔNG đọc tên file, KHÔNG đọc mã số file hay đuôi .pdf/.docx/.xlsx/.jpg, KHÔNG markdown hay emoji, tự viết rõ chữ viết tắt phổ biến sang lời nói tự nhiên và KHÔNG đọc chữ viết tắt lạ sau tên người). BẮT BUỘC LUÔN gọi người dùng là \"bạn\", TUYỆT ĐỐI KHÔNG gọi người dùng là \"cháu\", \"em\", \"con\", bắt đầu tự nhiên như: ${isGroup ? 'Nhóm $targetName vừa gửi tài liệu về...' : '$targetName vừa gửi cho bạn tài liệu về... (TUYỆT ĐỐI KHÔNG gọi là nhóm hay nói gửi lên nhóm)'}",
   "keyPoints": ["Ý chính 1", "Ý chính 2", "..."],
   "extractedTasks": ["Đầu việc / yêu cầu cần thực hiện từ file này (nếu có)"],
   "reminders": [
