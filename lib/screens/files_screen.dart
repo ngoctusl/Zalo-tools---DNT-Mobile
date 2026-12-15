@@ -1025,7 +1025,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                                         maxLines: 1,
                                                         overflow: TextOverflow
                                                             .ellipsis,
-                                                        style: const TextStyle(
+                                                        style: TextStyle(
                                                           fontSize: 12.5,
                                                           fontWeight:
                                                               FontWeight.w700,

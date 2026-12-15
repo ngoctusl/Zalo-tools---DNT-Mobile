@@ -1915,13 +1915,10 @@ class AppController extends ChangeNotifier {
     final pnSessionSummaries =
         (await _localSearch.getRecentSessionSummaries(target.name, limit: 3))
             .join('\n');
-    final groupFiles = shouldLoadContext
-        ? fileAnalyses
-            .where((f) => f.sourceTarget.toLowerCase() == targetKey)
-            .toList()
-        : <FileAnalysis>[];
-    final contextFiles =
-        loadAllContext ? groupFiles : groupFiles.take(5).toList();
+    final contextFiles = fileAnalyses
+        .where((f) => f.sourceTarget.toLowerCase() == targetKey)
+        .take(5)
+        .toList();
 
     _analyzingTargetKeys.add(targetKey);
     isAnalyzing = _analyzingTargetKeys.isNotEmpty;

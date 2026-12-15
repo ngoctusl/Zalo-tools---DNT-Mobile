@@ -1111,61 +1111,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: _autoFallback,
                       onChanged: (v) => setState(() => _autoFallback = v),
                     ),
-                    if (s.orderedActiveProfiles.isNotEmpty) ...[
+                    if (widget.controller.settings.orderedActiveProfiles.isNotEmpty) ...[
                       const Divider(height: 18),
-                      const Align(
+                      Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
                           'Phân luồng API riêng theo chức năng (Tiết kiệm token)',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF1E3A8A),
+                            color: AppTheme.primaryAdaptive,
                           ),
                         ),
                       ),
                       const SizedBox(height: 4),
-                      const Align(
+                      Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
                           'Gắn API riêng (ví dụ Groq cho trả lời nhanh, Gemini cho đọc ảnh/PDF) để chia tải và giảm tối đa quota mỗi key.',
-                          style: TextStyle(fontSize: 11.5, color: Colors.black54),
+                          style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
                         ),
                       ),
                       const SizedBox(height: 10),
                       _buildApiSlotDropdown(
                         label: '1. Tự trả lời tin nhắn & Màn hình khóa',
-                        currentId: s.apiIdForAutoReply,
-                        profiles: s.orderedActiveProfiles,
+                        currentId: widget.controller.settings.apiIdForAutoReply,
+                        profiles: widget.controller.settings.orderedActiveProfiles,
                         onChanged: (val) => widget.controller.updateSettings(
-                          s.copyWith(apiIdForAutoReply: val),
+                          widget.controller.settings.copyWith(apiIdForAutoReply: val),
                         ),
                       ),
                       const SizedBox(height: 8),
                       _buildApiSlotDropdown(
                         label: '2. Phân tích tin, tóm tắt & đặt lịch hẹn',
-                        currentId: s.apiIdForMessageAnalysis,
-                        profiles: s.orderedActiveProfiles,
+                        currentId: widget.controller.settings.apiIdForMessageAnalysis,
+                        profiles: widget.controller.settings.orderedActiveProfiles,
                         onChanged: (val) => widget.controller.updateSettings(
-                          s.copyWith(apiIdForMessageAnalysis: val),
+                          widget.controller.settings.copyWith(apiIdForMessageAnalysis: val),
                         ),
                       ),
                       const SizedBox(height: 8),
                       _buildApiSlotDropdown(
                         label: '3. Đọc & phân tích tệp tài liệu / ảnh / PDF',
-                        currentId: s.apiIdForFileAnalysis,
-                        profiles: s.orderedActiveProfiles,
+                        currentId: widget.controller.settings.apiIdForFileAnalysis,
+                        profiles: widget.controller.settings.orderedActiveProfiles,
                         onChanged: (val) => widget.controller.updateSettings(
-                          s.copyWith(apiIdForFileAnalysis: val),
+                          widget.controller.settings.copyWith(apiIdForFileAnalysis: val),
                         ),
                       ),
                       const SizedBox(height: 8),
                       _buildApiSlotDropdown(
                         label: '4. Học kịch bản & Hỏi đáp AI thủ công',
-                        currentId: s.apiIdForPersonaAndChat,
-                        profiles: s.orderedActiveProfiles,
+                        currentId: widget.controller.settings.apiIdForPersonaAndChat,
+                        profiles: widget.controller.settings.orderedActiveProfiles,
                         onChanged: (val) => widget.controller.updateSettings(
-                          s.copyWith(apiIdForPersonaAndChat: val),
+                          widget.controller.settings.copyWith(apiIdForPersonaAndChat: val),
                         ),
                       ),
                     ],
