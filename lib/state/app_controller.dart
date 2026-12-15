@@ -3637,7 +3637,7 @@ class AppController extends ChangeNotifier {
       }
 
       // Bộ não tài liệu nhóm: tổng quan thì chỉ lấy tiêu đề + tóm lược ngắn, chi tiết thì BM25.
-      final rankedKb = isBroadOverview
+      final List<({String fileName, String content})> rankedKb = isBroadOverview
           ? src.knowledgeFiles
               .take(3)
               .map((kf) => (
@@ -3654,7 +3654,9 @@ class AppController extends ChangeNotifier {
               queryText: queryText,
               maxChunks: 3,
               maxTotalChars: 1800,
-            );
+            )
+              .map((ch) => (fileName: ch.fileName, content: ch.content))
+              .toList();
 
       if (selectedMsgs.isEmpty &&
           srcFiles.isEmpty &&

@@ -648,7 +648,7 @@ class LocalSearchService {
     String query,
     DateTime now,
   ) {
-    final q = stripVietnameseDiacritics(query).toLowerCase();
+    final q = normalizeVi(query).toLowerCase();
     if (RegExp(r'\b(thang roi|thang truoc|thang vua roi|thang qua)\b')
         .hasMatch(q)) {
       final prevMonth = now.month == 1 ? 12 : now.month - 1;
@@ -712,19 +712,20 @@ class LocalSearchService {
   }
 
   static const Set<String> _genericOverviewTokens = {
-    'truong', 'thcs', 'thpt', 'thang', 'tuan', 'ngay', 'hom', 'qua', 'nay',
-    'roi', 'truoc', 'vua', 'vu', 'chuyen', 'viec', 'thong', 'bao', 'moi',
-    'gi', 'khong', 'ko', 'co', 'nao', 'nhom', 'lop', 'to', 'bgh', 'cong',
-    'doan', 'chi', 'bo', 'dong', 'nghiep', 'tai', 'lieu', 'van', 'ban',
-    'ke', 'hoach', 'lich', 'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong',
-    'hop', 'dien', 'bien', 'su', 'kien', 'noi', 'bat', 'dac', 'biet',
-    'xay', 'ra', 'khong', 'nhi', 'the', 'sao', 'chua', 'het', 'xem',
+    'truong', 'thcs', 'thpt', 'thang', 'tuan', 'ngay', 'hom', 'qua',
+    'nay', 'roi', 'truoc', 'vua', 'vu', 'chuyen', 'viec', 'thong',
+    'bao', 'moi', 'gi', 'khong', 'ko', 'co', 'nao', 'nhom',
+    'lop', 'to', 'bgh', 'cong', 'doan', 'chi', 'bo', 'dong',
+    'nghiep', 'tai', 'lieu', 'van', 'ban', 'ke', 'hoach', 'lich',
+    'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong', 'dien', 'bien',
+    'su', 'kien', 'noi', 'bat', 'dac', 'biet', 'xay', 'ra',
+    'nhi', 'the', 'sao', 'chua', 'het', 'xem',
   };
 
   /// Phân biệt câu hỏi tổng quan ("tháng rồi trường có vụ gì không", "tuần trước có thông báo gì")
   /// với câu hỏi tra cứu chi tiết ("mẫu biên bản số 12", "em Hùng nghỉ phép").
   static bool isBroadOverviewQuery(String query) {
-    final norm = stripVietnameseDiacritics(query).toLowerCase();
+    final norm = normalizeVi(query).toLowerCase();
     final hasBroadPhrase = RegExp(
       r'\b(co vu gi|co chuyen gi|co gi moi|co viec gi|co thong bao gi|co lich gi|co cong van gi|tinh hinh|tom tat|tong hop|dien bien|co van de gi|co su kien gi)\b',
     ).hasMatch(norm);
