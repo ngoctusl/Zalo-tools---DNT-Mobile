@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/app_settings.dart';
+import '../models/file_analysis.dart';
 import '../models/reminder_item.dart';
 import '../models/work_task.dart';
 import '../services/ai_service.dart';
@@ -751,6 +752,380 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Future<void> _showTaskDocSummarySheet(
+    AppController c,
+    WorkTask t,
+    FileAnalysis? analysis, {
+    String fallbackTitle = '',
+    String fallbackText = '',
+  }) async {
+    final title = analysis?.fileName ??
+        (fallbackTitle.isNotEmpty ? fallbackTitle : t.requiredDocs.trim());
+    final summary = analysis?.summary.trim() ?? '';
+    final keyPoints = analysis?.keyPoints ?? const <String>[];
+    final extractedTasks = analysis?.extractedTasks ?? const <String>[];
+    final fullText = (analysis?.extractedText.trim().isNotEmpty == true)
+        ? analysis!.extractedText.trim()
+        : fallbackText.trim();
+
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.68,
+        minChildSize: 0.4,
+        maxChildSize: 0.92,
+        builder: (ctx, scrollCtrl) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppTheme.border,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Icon(Icons.description_rounded,
+                      color: AppTheme.primaryAdaptive, size: 22),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title.isNotEmpty ? title : 'Tài liệu đính kèm',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      await _openTaskDocumentAction(c, t, openSheetFallback: false);
+                    },
+                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                    label: const Text('Mở tệp gốc',
+                        style: TextStyle(fontSize: 12.5)),
+                  ),
+                  if (summary.isNotEmpty || keyPoints.isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final spoken = [
+                          'Tóm tắt tài liệu $title.',
+                          if (summary.isNotEmpty) summary,
+                          if (keyPoints.isNotEmpty)
+                            'Các ý chính: ${keyPoints.take(3).join(". ")}.',
+                        ].join(' ');
+                        c.speakText(spoken);
+                      },
+                      icon: const Icon(Icons.volume_up_rounded, size: 16),
+                      label: const Text('Đọc tóm tắt',
+                          style: TextStyle(fontSize: 12.5)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView(
+                  controller: scrollCtrl,
+                  children: [
+                    if (summary.isNotEmpty) ...[
+                      Text(
+                        'Tóm tắt nội dung',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          color: AppTheme.primaryAdaptive,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.softTint(const Color(0xFFF1F5F9)),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: SelectableText(
+                          summary,
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.45,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (keyPoints.isNotEmpty) ...[
+                      Text(
+                        'Ý chính cần lưu ý',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          color: AppTheme.primaryAdaptive,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      ...keyPoints.map((kp) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '• $kp',
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.4,
+                                color: AppTheme.textPrimary,
+                              ),
+                            ),
+                          )),
+                      const SizedBox(height: 12),
+                    ],
+                    if (extractedTasks.isNotEmpty) ...[
+                      Text(
+                        'Đầu việc liên quan',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          color: AppTheme.primaryAdaptive,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      ...extractedTasks.map((tk) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '✓ $tk',
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.4,
+                                color: AppTheme.textPrimary,
+                              ),
+                            ),
+                          )),
+                      const SizedBox(height: 12),
+                    ],
+                    if (fullText.isNotEmpty) ...[
+                      Text(
+                        'Nội dung trích xuất',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        fullText,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.45,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                    ],
+                    if (summary.isEmpty &&
+                        keyPoints.isEmpty &&
+                        extractedTasks.isEmpty &&
+                        fullText.isEmpty)
+                      Text(
+                        'Chưa có bản tóm tắt lưu sẵn cho tài liệu này. Hãy ấn "Mở tệp gốc" hoặc mở lại tệp trong tab Tệp / Zalo để AI phân tích.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.45,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openTaskDocumentAction(
+    AppController c,
+    WorkTask t, {
+    bool openSheetFallback = true,
+  }) async {
+    final res = await c.openTaskDocument(t);
+    if (!mounted) return;
+    final st = res['status'] ?? 'unavailable';
+    if (st == 'opened') return;
+    if (st == 'downloading') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đang tải tài liệu "${res['title'] ?? t.requiredDocs}" từ Zalo...',
+          ),
+        ),
+      );
+      return;
+    }
+    if (st == 'opened_chat') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Chưa có bản lưu cục bộ — đã mở nhóm "${t.sourceTarget}" trên Zalo để bạn xem tệp.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (st == 'view_text' && openSheetFallback) {
+      final analysis = c.findFileAnalysisForTask(t);
+      await _showTaskDocSummarySheet(
+        c,
+        t,
+        analysis,
+        fallbackTitle: res['title'] ?? '',
+        fallbackText: res['text'] ?? '',
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Không mở được tệp gốc "${res['title'] ?? t.requiredDocs}". Hãy thử mở trong tab Tệp hoặc Zalo.',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTaskDocSection(AppController c, WorkTask t) {
+    final analysis = c.findFileAnalysisForTask(t);
+    final docTitle = t.requiredDocs.trim().isNotEmpty
+        ? t.requiredDocs.trim()
+        : (analysis?.fileName ?? '');
+    if (docTitle.isEmpty) return const SizedBox.shrink();
+    final summary = analysis?.summary.trim() ?? '';
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: AppTheme.softTint(const Color(0xFFEFF6FF)),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppTheme.primaryAdaptive.withValues(alpha: 0.32),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _openTaskDocumentAction(c, t),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(Icons.description_rounded,
+                    size: 16, color: AppTheme.primaryAdaptive),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    docTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.primaryAdaptive,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(Icons.open_in_new_rounded,
+                    size: 15, color: AppTheme.primaryAdaptive),
+              ],
+            ),
+          ),
+          if (summary.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              'Tóm tắt: $summary',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.38,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.primaryAdaptive,
+                  side: BorderSide(
+                    color: AppTheme.primaryAdaptive.withValues(alpha: 0.45),
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _openTaskDocumentAction(c, t),
+                icon: const Icon(Icons.visibility_outlined, size: 14),
+                label: const Text('Mở tài liệu',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.onSoftTeal,
+                  side: BorderSide(
+                    color: AppTheme.onSoftTeal.withValues(alpha: 0.45),
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _showTaskDocSummarySheet(c, t, analysis),
+                icon: const Icon(Icons.summarize_outlined, size: 14),
+                label: const Text('Xem tóm tắt',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTaskItemCard(AppController c, WorkTask t) {
     final prioColor = _priorityColor(t.priority);
     return Container(
@@ -799,14 +1174,13 @@ class _TasksScreenState extends State<TasksScreen> {
                     if (t.deadline.isNotEmpty ||
                         t.location.isNotEmpty ||
                         t.assignee.isNotEmpty ||
-                        t.requiredDocs.isNotEmpty ||
                         t.notes.isNotEmpty)
                       Container(
                         width: double.infinity,
                         margin: const EdgeInsets.only(top: 6),
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: AppTheme.surface,
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(color: AppTheme.border),
                         ),
@@ -822,15 +1196,13 @@ class _TasksScreenState extends State<TasksScreen> {
                             if (t.assignee.isNotEmpty)
                               _buildDetailLine(Icons.person_outline_rounded,
                                   'Phụ trách', t.assignee),
-                            if (t.requiredDocs.isNotEmpty)
-                              _buildDetailLine(Icons.folder_copy_outlined,
-                                  'Hồ sơ', t.requiredDocs),
                             if (t.notes.isNotEmpty)
                               _buildDetailLine(Icons.sticky_note_2_outlined,
                                   'Ghi chú', t.notes),
                           ],
                         ),
                       ),
+                    _buildTaskDocSection(c, t),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,

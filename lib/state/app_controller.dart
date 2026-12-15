@@ -3398,7 +3398,7 @@ class AppController extends ChangeNotifier {
       return const _SharedSourceBundle();
     }
     final isSchoolOrWorkQuestion = RegExp(
-      r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này)',
+      r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này|tuần trước|tuần rồi|tháng trước|tháng rồi|vụ gì|chuyện gì|tình hình|thông báo)',
       caseSensitive: false,
     ).hasMatch(incomingCombined);
     final allowedIds = target.allowedSharedSourceIds.toSet();
@@ -3438,6 +3438,42 @@ class AppController extends ChangeNotifier {
       }
       return false;
     }).toList();
+
+    // Bước 1 (v2.4.83): Dự kiến & ưu tiên đúng nhóm mục tiêu theo ngữ cảnh câu hỏi
+    // (VD: hỏi về "trường" -> ưu tiên nhóm Trường/Hội đồng/BGH/GV lên đầu).
+    int domainPriority(MonitoredTarget s) {
+      final lowS = s.name.toLowerCase();
+      var score = 0;
+      if (RegExp(r'(trường|thcs|bgh|hội đồng|cơ quan)').hasMatch(incomingCombined) &&
+          RegExp(r'(trường|thcs|hội đồng|bgh|gv|giáo viên|mb)').hasMatch(lowS)) {
+        score += 10;
+      }
+      if (RegExp(r'(tổ|chuyên môn)').hasMatch(incomingCombined) &&
+          RegExp(r'(tổ|chuyên môn|khtn|khxh)').hasMatch(lowS)) {
+        score += 10;
+      }
+      if (RegExp(r'(công đoàn)').hasMatch(incomingCombined) &&
+          lowS.contains('công đoàn')) {
+        score += 10;
+      }
+      if (RegExp(r'(chi bộ|đảng)').hasMatch(incomingCombined) &&
+          RegExp(r'(chi bộ|đảng)').hasMatch(lowS)) {
+        score += 10;
+      }
+      if (RegExp(r'(lớp|phụ huynh|học sinh)').hasMatch(incomingCombined) &&
+          RegExp(r'(lớp|phụ huynh|phhs|gvcn)').hasMatch(lowS)) {
+        score += 10;
+      }
+      if (s.isSharedSource) score += 3;
+      if (mutualGroupIds.contains(s.id)) score += 2;
+      if (s.isGroup) score += 1;
+      return score;
+    }
+    sources.sort((a, b) => domainPriority(b).compareTo(domainPriority(a)));
+
+    final timeRange =
+        LocalSearchService.parseVietnameseTimeRange(incomingCombined, DateTime.now());
+    final isBroadOverview = LocalSearchService.isBroadOverviewQuery(incomingCombined);
 
     final myPendingTasks = tasks.where((t) => !t.isCompleted).take(8).toList();
     final myPendingReminders = reminders
@@ -3488,88 +3524,137 @@ class AppController extends ChangeNotifier {
       final srcLow = src.name.toLowerCase();
       final isMutual = mutualGroupIds.contains(src.id);
 
-      // v2.4.74: Tìm kiếm cục bộ bằng SQLite FTS4 + BM25 bỏ dấu tiếng Việt
-      // kèm ±2 tin liền kề thay vì nhồi cứng 25 tin mới + 12 tệp/nhóm.
-      List<ZaloMessage> selectedMsgs = await _localSearch.searchMessagesWithContext(
-        targetName: src.name,
-        query: queryText,
-        topK: 4,
-        neighborWindow: 2,
+      // Bước 2 (v2.4.83): Ưu tiên đọc TÓM TẮT PHIÊN & TÓM TẮT TÀI LIỆU trong nhóm dự kiến
+      // (lọc đúng khoảng thời gian nếu hỏi "tháng rồi / tuần trước / tháng X").
+      // Chỉ đào sâu vào đoạn chat thô & trích đoạn văn bản khi câu hỏi cần tra cứu chi tiết!
+      final srcSessions = await _localSearch.getSessionSummariesInRange(
+        src.name,
+        fromMs: timeRange?.from.millisecondsSinceEpoch,
+        toMs: timeRange?.to.millisecondsSinceEpoch,
+        limit: isBroadOverview ? 8 : 3,
       );
 
-      // Fallback BM25 trên Vault/RAM nếu SQLite chưa kịp nạp lịch sử cũ.
-      if (selectedMsgs.isEmpty) {
-        final vaultMsgs = await _vault.loadTargetMessages(src.name);
-        final srcMsgs = (vaultMsgs.isNotEmpty
-                ? vaultMsgs
-                : messages
-                    .where((m) => m.targetName.toLowerCase() == srcLow)
-                    .toList())
-            .where((m) => m.isSelf || MessageFilterService.isUsefulMessage(m))
-            .toList();
+      final allSrcFiles = fileAnalyses
+          .where((f) => f.sourceTarget.toLowerCase() == srcLow)
+          .toList()
+        ..sort((a, b) => b.analyzedAt.compareTo(a.analyzedAt));
 
-        if (srcMsgs.isNotEmpty) {
-          final scoredIdx = <({int idx, double score})>[];
-          if (queryText.isNotEmpty) {
-            for (var i = 0; i < srcMsgs.length; i++) {
-              final m = srcMsgs[i];
-              final hay =
-                  '${m.sender} ${m.text} ${m.attachments.map((a) => a.name).join(" ")}';
-              final s = LocalSearchService.scoreBm25Text(queryText, hay);
-              if (s > 0) scoredIdx.add((idx: i, score: s));
-            }
-          }
-          if (scoredIdx.isNotEmpty) {
-            scoredIdx.sort((a, b) => b.score.compareTo(a.score));
-            final picked = <int>{};
-            for (final hit in scoredIdx.take(4)) {
-              for (var j = (hit.idx - 2).clamp(0, srcMsgs.length - 1);
-                  j <= (hit.idx + 2).clamp(0, srcMsgs.length - 1);
-                  j++) {
-                picked.add(j);
+      List<FileAnalysis> srcFiles;
+      if (isBroadOverview) {
+        final inRangeFiles = timeRange != null
+            ? allSrcFiles
+                .where((f) =>
+                    !f.analyzedAt.isBefore(timeRange.from) &&
+                    !f.analyzedAt.isAfter(timeRange.to))
+                .toList()
+            : allSrcFiles;
+        srcFiles = (inRangeFiles.isNotEmpty ? inRangeFiles : allSrcFiles)
+            .take(6)
+            .toList();
+      } else {
+        final scoredFiles = allSrcFiles
+            .map((f) => (
+                  file: f,
+                  score: LocalSearchService.scoreBm25Text(
+                    queryText,
+                    '${f.summary} ${f.keyPoints.join(" ")} ${f.extractedText}',
+                    candidateTitle: f.fileName,
+                  ),
+                ))
+            .where((e) => e.score > 0)
+            .toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
+        srcFiles = scoredFiles.isNotEmpty
+            ? scoredFiles.take(4).map((e) => e.file).toList()
+            : (isSchoolOrWorkQuestion
+                ? allSrcFiles.take(2).toList()
+                : <FileAnalysis>[]);
+      }
+
+      // Bước 3: Chỉ tra cứu chi tiết vào đoạn chat gốc khi KHÔNG phải câu hỏi tổng quan
+      // (hoặc khi nhóm đó chưa có bất kỳ tóm tắt phiên / tóm tắt tài liệu nào).
+      List<ZaloMessage> selectedMsgs = <ZaloMessage>[];
+      final needRawDetail =
+          !isBroadOverview || (srcSessions.isEmpty && srcFiles.isEmpty);
+      if (needRawDetail) {
+        if (!isBroadOverview) {
+          selectedMsgs = await _localSearch.searchMessagesWithContext(
+            targetName: src.name,
+            query: queryText,
+            topK: 4,
+            neighborWindow: 2,
+          );
+        }
+        if (selectedMsgs.isEmpty) {
+          final vaultMsgs = await _vault.loadTargetMessages(src.name);
+          final srcMsgs = (vaultMsgs.isNotEmpty
+                  ? vaultMsgs
+                  : messages
+                      .where((m) => m.targetName.toLowerCase() == srcLow)
+                      .toList())
+              .where((m) => m.isSelf || MessageFilterService.isUsefulMessage(m))
+              .toList();
+
+          if (srcMsgs.isNotEmpty) {
+            if (!isBroadOverview && queryText.isNotEmpty) {
+              final scoredIdx = <({int idx, double score})>[];
+              for (var i = 0; i < srcMsgs.length; i++) {
+                final m = srcMsgs[i];
+                final hay =
+                    '${m.sender} ${m.text} ${m.attachments.map((a) => a.name).join(" ")}';
+                final s = LocalSearchService.scoreBm25Text(queryText, hay);
+                if (s > 0) scoredIdx.add((idx: i, score: s));
+              }
+              if (scoredIdx.isNotEmpty) {
+                scoredIdx.sort((a, b) => b.score.compareTo(a.score));
+                final picked = <int>{};
+                for (final hit in scoredIdx.take(4)) {
+                  for (var j = (hit.idx - 2).clamp(0, srcMsgs.length - 1);
+                      j <= (hit.idx + 2).clamp(0, srcMsgs.length - 1);
+                      j++) {
+                    picked.add(j);
+                  }
+                }
+                final sortedIdx = picked.toList()..sort();
+                selectedMsgs = sortedIdx.map((i) => srcMsgs[i]).toList();
               }
             }
-            final sortedIdx = picked.toList()..sort();
-            selectedMsgs = sortedIdx.map((i) => srcMsgs[i]).toList();
-          } else if (!isMutual || isSchoolOrWorkQuestion) {
-            // Không khớp từ khóa: chỉ lấy tối đa 3 tin mới nhất thay vì 25 tin.
-            final start = srcMsgs.length > 3 ? srcMsgs.length - 3 : 0;
-            selectedMsgs = srcMsgs.sublist(start);
+            if (selectedMsgs.isEmpty && (!isMutual || isSchoolOrWorkQuestion)) {
+              final pool = timeRange != null
+                  ? srcMsgs
+                      .where((m) =>
+                          !m.capturedAt.isBefore(timeRange.from) &&
+                          !m.capturedAt.isAfter(timeRange.to))
+                      .toList()
+                  : srcMsgs;
+              final base = pool.isNotEmpty ? pool : srcMsgs;
+              final takeCount = isBroadOverview ? 5 : 3;
+              final start = base.length > takeCount ? base.length - takeCount : 0;
+              selectedMsgs = base.sublist(start);
+            }
           }
         }
       }
 
-      final srcSessions =
-          await _localSearch.getRecentSessionSummaries(src.name, limit: 2);
-
-      // Chỉ chọn các phân tích tệp có điểm BM25 > 0 (hoặc tối đa 2 tệp mới nhất nếu hỏi chung).
-      final allSrcFiles = fileAnalyses
-          .where((f) => f.sourceTarget.toLowerCase() == srcLow)
-          .toList();
-      final scoredFiles = allSrcFiles
-          .map((f) => (
-                file: f,
-                score: LocalSearchService.scoreBm25Text(
-                  queryText,
-                  '${f.summary} ${f.keyPoints.join(" ")} ${f.extractedText}',
-                  candidateTitle: f.fileName,
-                ),
-              ))
-          .where((e) => e.score > 0)
-          .toList()
-        ..sort((a, b) => b.score.compareTo(a.score));
-      final srcFiles = scoredFiles.isNotEmpty
-          ? scoredFiles.take(4).map((e) => e.file).toList()
-          : (isSchoolOrWorkQuestion ? allSrcFiles.take(2).toList() : <FileAnalysis>[]);
-
-      // Chỉ lấy đoạn kiến thức có điểm BM25 > 0 (bỏ hẳn tệp 0 khớp).
-      final rankedKb = LocalSearchService.rankKnowledgeFilesInMemory(
-        targetFiles: src.knowledgeFiles,
-        globalFiles: const [],
-        queryText: queryText,
-        maxChunks: 3,
-        maxTotalChars: 1800,
-      );
+      // Bộ não tài liệu nhóm: tổng quan thì chỉ lấy tiêu đề + tóm lược ngắn, chi tiết thì BM25.
+      final rankedKb = isBroadOverview
+          ? src.knowledgeFiles
+              .take(3)
+              .map((kf) => (
+                    fileName: kf.name,
+                    content: kf.contentText.trim().length > 260
+                        ? '${kf.contentText.trim().substring(0, 260)}...'
+                        : kf.contentText.trim(),
+                  ))
+              .where((e) => e.content.isNotEmpty)
+              .toList()
+          : LocalSearchService.rankKnowledgeFilesInMemory(
+              targetFiles: src.knowledgeFiles,
+              globalFiles: const [],
+              queryText: queryText,
+              maxChunks: 3,
+              maxTotalChars: 1800,
+            );
 
       if (selectedMsgs.isEmpty &&
           srcFiles.isEmpty &&
@@ -3579,9 +3664,15 @@ class AppController extends ChangeNotifier {
       }
 
       final mutualTag = isMutual ? ' [NHÓM CHUNG VỚI ${target.name}]' : '';
-      buf.writeln('--- Nguồn: "${src.name}"$mutualTag ---');
+      final periodTag =
+          timeRange != null ? ' [Giai đoạn: ${timeRange.label}]' : '';
+      buf.writeln('--- Nguồn: "${src.name}"$mutualTag$periodTag ---');
       if (srcSessions.isNotEmpty) {
-        buf.writeln('Tóm tắt gần đây: ${srcSessions.join(" ; ")}');
+        buf.writeln('Tóm tắt các sự kiện/thông tin trong nhóm:');
+        for (final s in srcSessions) {
+          if (buf.length >= maxTotalChars) break;
+          buf.writeln('• $s');
+        }
       }
       for (final f in srcFiles) {
         if (buf.length >= maxTotalChars) break;
@@ -3594,14 +3685,19 @@ class AppController extends ChangeNotifier {
         );
         final docTag = docId.isNotEmpty ? ' [$docId]' : '';
         final officialTag = f.isOfficialDocument ? ' [CÔNG VĂN / VĂN BẢN]' : '';
+        final dateTag =
+            '(${f.analyzedAt.day.toString().padLeft(2, '0')}/${f.analyzedAt.month.toString().padLeft(2, '0')})';
         final sum = f.summary.trim();
         if (sum.isNotEmpty) {
-          buf.writeln('- Tài liệu$docTag$officialTag "${f.fileName}": $sum');
+          buf.writeln('- Tài liệu $dateTag$docTag$officialTag "${f.fileName}": $sum');
         }
         if (f.keyPoints.isNotEmpty && buf.length < maxTotalChars) {
           buf.writeln('  Ý chính: ${f.keyPoints.take(4).join(" | ")}');
         }
-        if (f.extractedText.trim().isNotEmpty && buf.length < maxTotalChars) {
+        // Chỉ trích đoạn văn bản chi tiết khi câu hỏi cần tra cứu cụ thể
+        if (!isBroadOverview &&
+            f.extractedText.trim().isNotEmpty &&
+            buf.length < maxTotalChars) {
           final snippet = _extractRelevantTextSnippet(
             f.extractedText,
             keywords,
@@ -4234,6 +4330,162 @@ class AppController extends ChangeNotifier {
       if (opened) return true;
     }
     return false;
+  }
+
+  List<String> _extractTaskDocCandidates(WorkTask task) {
+    final out = <String>[];
+    final seen = <String>{};
+    void addName(String raw) {
+      final clean = raw.trim();
+      if (clean.isEmpty) return;
+      final low = clean.toLowerCase();
+      if (seen.add(low)) out.add(clean);
+    }
+
+    if (task.requiredDocs.trim().isNotEmpty) {
+      for (final part in task.requiredDocs.split(RegExp(r'[,;\n]+'))) {
+        addName(part);
+      }
+    }
+    final desc = task.description.trim();
+    const prefix = 'trích xuất từ file:';
+    final idx = desc.toLowerCase().indexOf(prefix);
+    if (idx >= 0) {
+      addName(desc.substring(idx + prefix.length));
+    }
+    return out;
+  }
+
+  String _baseFileNameNoExt(String name) {
+    final clean = name.trim().toLowerCase();
+    final dot = clean.lastIndexOf('.');
+    return dot > 0 ? clean.substring(0, dot) : clean;
+  }
+
+  FileAnalysis? findFileAnalysisForTask(WorkTask task) {
+    final candidates = _extractTaskDocCandidates(task);
+    if (candidates.isEmpty) return null;
+    final srcLow = task.sourceTarget.trim().toLowerCase();
+
+    for (final cName in candidates) {
+      final exact = findFileAnalysis(cName, targetName: task.sourceTarget);
+      if (exact != null) return exact;
+    }
+
+    // Khớp mờ theo tên chứa nhau hoặc bỏ phần mở rộng
+    for (final cName in candidates) {
+      final cLow = cName.toLowerCase();
+      final cBase = _baseFileNameNoExt(cName);
+      if (cBase.length < 3) continue;
+      for (final f in fileAnalyses) {
+        final fLow = f.fileName.trim().toLowerCase();
+        final fBase = _baseFileNameNoExt(f.fileName);
+        final sameTarget =
+            srcLow.isEmpty || f.sourceTarget.trim().toLowerCase() == srcLow;
+        if (sameTarget &&
+            (fLow.contains(cLow) ||
+                cLow.contains(fLow) ||
+                fBase == cBase ||
+                fBase.contains(cBase) ||
+                cBase.contains(fBase))) {
+          return f;
+        }
+      }
+      for (final f in fileAnalyses) {
+        final fLow = f.fileName.trim().toLowerCase();
+        final fBase = _baseFileNameNoExt(f.fileName);
+        if (fLow.contains(cLow) ||
+            cLow.contains(fLow) ||
+            fBase == cBase ||
+            (cBase.length >= 5 && (fBase.contains(cBase) || cBase.contains(fBase)))) {
+          return f;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<Map<String, String>> openTaskDocument(WorkTask task) async {
+    final analysis = findFileAnalysisForTask(task);
+    if (analysis != null) {
+      final st = await openFileAnalysis(analysis);
+      final body = analysis.extractedText.trim().isNotEmpty
+          ? analysis.extractedText.trim()
+          : [
+              if (analysis.summary.trim().isNotEmpty)
+                'Tóm tắt:\n${analysis.summary.trim()}',
+              if (analysis.keyPoints.isNotEmpty)
+                'Ý chính:\n${analysis.keyPoints.map((e) => '• $e').join('\n')}',
+              if (analysis.extractedTasks.isNotEmpty)
+                'Đầu việc:\n${analysis.extractedTasks.map((e) => '✓ $e').join('\n')}',
+            ].join('\n\n');
+      return {
+        'status': st,
+        'title': analysis.fileName,
+        'summary': analysis.summary.trim(),
+        'text': body,
+      };
+    }
+
+    final candidates = _extractTaskDocCandidates(task);
+    for (final cName in candidates) {
+      final kf = _findKnowledgeFileByName(cName, targetName: task.sourceTarget);
+      if (kf != null) {
+        final opened = await openKnowledgeFile(kf);
+        return {
+          'status': opened ? 'opened' : 'view_text',
+          'title': kf.name,
+          'summary': '',
+          'text': kf.contentText.trim(),
+        };
+      }
+    }
+
+    // Tìm trực tiếp trong đính kèm tin nhắn Zalo để mở hoặc tải lại
+    for (final cName in candidates) {
+      final cLow = cName.toLowerCase();
+      final cBase = _baseFileNameNoExt(cName);
+      for (final m in messages.reversed) {
+        for (final att in m.attachments) {
+          final aLow = att.name.trim().toLowerCase();
+          final aBase = _baseFileNameNoExt(att.name);
+          if (aLow == cLow ||
+              (cBase.length >= 4 &&
+                  (aLow.contains(cBase) || aBase == cBase))) {
+            final st = await openOrFetchAttachment(
+              attachment: att,
+              targetName: m.targetName.isNotEmpty ? m.targetName : task.sourceTarget,
+              sender: m.sender,
+            );
+            return {
+              'status': st,
+              'title': att.name,
+              'summary': '',
+              'text': '',
+            };
+          }
+        }
+      }
+    }
+
+    // Nếu không tìm thấy file cục bộ, mở đúng cuộc trò chuyện nguồn trên Zalo Web
+    if (task.sourceTarget.trim().isNotEmpty &&
+        task.sourceTarget.trim() != 'Thủ công') {
+      await openTargetInWebView(task.sourceTarget.trim());
+      return {
+        'status': 'opened_chat',
+        'title': candidates.isNotEmpty ? candidates.first : task.requiredDocs,
+        'summary': '',
+        'text': '',
+      };
+    }
+
+    return {
+      'status': 'unavailable',
+      'title': candidates.isNotEmpty ? candidates.first : task.requiredDocs,
+      'summary': '',
+      'text': '',
+    };
   }
 
   Future<Map<String, String>?> openSourceByLabel(String sourceLabel) async {

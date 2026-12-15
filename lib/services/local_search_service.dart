@@ -549,7 +549,7 @@ class LocalSearchService {
           SELECT id FROM session_summaries
           WHERE target_key = ?
           ORDER BY created_at DESC
-          LIMIT 30
+          LIMIT 80
         )
         ''',
         [targetKey, targetKey],
@@ -589,6 +589,152 @@ class LocalSearchService {
     } catch (_) {
       return const [];
     }
+  }
+
+  /// Lấy tóm tắt phiên trong một khoảng thời gian cụ thể (ví dụ "tháng rồi", "tuần trước").
+  /// Nếu trong khoảng đó chưa có bản ghi nào thì tự fallback sang các tóm tắt gần nhất.
+  Future<List<String>> getSessionSummariesInRange(
+    String targetName, {
+    int? fromMs,
+    int? toMs,
+    int limit = 8,
+  }) async {
+    final db = _db;
+    final targetKey = targetName.trim().toLowerCase();
+    if (db == null || targetKey.isEmpty) return const [];
+    try {
+      List<Map<String, Object?>> rows;
+      if (fromMs != null && toMs != null) {
+        rows = await db.query(
+          'session_summaries',
+          where: 'target_key = ? AND created_at >= ? AND created_at <= ?',
+          whereArgs: [targetKey, fromMs, toMs],
+          orderBy: 'created_at DESC',
+          limit: limit,
+        );
+      } else {
+        rows = const [];
+      }
+      if (rows.isEmpty) {
+        rows = await db.query(
+          'session_summaries',
+          where: 'target_key = ?',
+          whereArgs: [targetKey],
+          orderBy: 'created_at DESC',
+          limit: limit,
+        );
+      }
+      if (rows.isEmpty) return const [];
+      final out = <String>[];
+      for (final row in rows.reversed) {
+        final ts = (row['created_at'] as num?)?.toInt() ?? 0;
+        final dt = DateTime.fromMillisecondsSinceEpoch(ts);
+        final label =
+            '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')} '
+            '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+        final sum = (row['summary'] as String? ?? '').trim();
+        final kp = (row['key_points'] as String? ?? '').trim();
+        if (sum.isEmpty) continue;
+        out.add(kp.isNotEmpty ? '[$label] $sum (Ý chính: $kp)' : '[$label] $sum');
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Nhận diện mốc thời gian tiếng Việt trong câu hỏi để lọc tóm tắt & tài liệu đúng giai đoạn.
+  static ({DateTime from, DateTime to, String label})? parseVietnameseTimeRange(
+    String query,
+    DateTime now,
+  ) {
+    final q = stripVietnameseDiacritics(query).toLowerCase();
+    if (RegExp(r'\b(thang roi|thang truoc|thang vua roi|thang qua)\b')
+        .hasMatch(q)) {
+      final prevMonth = now.month == 1 ? 12 : now.month - 1;
+      final prevYear = now.month == 1 ? now.year - 1 : now.year;
+      final from = DateTime(prevYear, prevMonth, 1);
+      final to = DateTime(now.year, now.month, 1)
+          .subtract(const Duration(seconds: 1));
+      return (from: from, to: to, label: 'Tháng $prevMonth/$prevYear');
+    }
+    if (RegExp(r'\b(thang nay)\b').hasMatch(q)) {
+      return (
+        from: DateTime(now.year, now.month, 1),
+        to: now,
+        label: 'Tháng ${now.month}/${now.year}',
+      );
+    }
+    final monthMatch = RegExp(r'\bthang\s*(1[0-2]|0?[1-9])\b').firstMatch(q);
+    if (monthMatch != null) {
+      final m = int.tryParse(monthMatch.group(1) ?? '');
+      if (m != null && m >= 1 && m <= 12) {
+        final y = m > now.month ? now.year - 1 : now.year;
+        final nextM = m == 12 ? 1 : m + 1;
+        final nextY = m == 12 ? y + 1 : y;
+        return (
+          from: DateTime(y, m, 1),
+          to: DateTime(nextY, nextM, 1).subtract(const Duration(seconds: 1)),
+          label: 'Tháng $m/$y',
+        );
+      }
+    }
+    if (RegExp(r'\b(tuan roi|tuan truoc|tuan vua roi|tuan qua)\b')
+        .hasMatch(q)) {
+      final startOfThisWeek = DateTime(now.year, now.month, now.day)
+          .subtract(Duration(days: now.weekday - 1));
+      final from = startOfThisWeek.subtract(const Duration(days: 7));
+      final to = startOfThisWeek.subtract(const Duration(seconds: 1));
+      return (from: from, to: to, label: 'Tuần trước');
+    }
+    if (RegExp(r'\b(tuan nay)\b').hasMatch(q)) {
+      final startOfThisWeek = DateTime(now.year, now.month, now.day)
+          .subtract(Duration(days: now.weekday - 1));
+      return (from: startOfThisWeek, to: now, label: 'Tuần này');
+    }
+    if (RegExp(r'\b(hom qua)\b').hasMatch(q)) {
+      final yest = DateTime(now.year, now.month, now.day)
+          .subtract(const Duration(days: 1));
+      return (
+        from: yest,
+        to: DateTime(yest.year, yest.month, yest.day, 23, 59, 59),
+        label: 'Hôm qua',
+      );
+    }
+    if (RegExp(r'\b(hom nay|sang nay|chieu nay)\b').hasMatch(q)) {
+      return (
+        from: DateTime(now.year, now.month, now.day),
+        to: now,
+        label: 'Hôm nay',
+      );
+    }
+    return null;
+  }
+
+  static const Set<String> _genericOverviewTokens = {
+    'truong', 'thcs', 'thpt', 'thang', 'tuan', 'ngay', 'hom', 'qua', 'nay',
+    'roi', 'truoc', 'vua', 'vu', 'chuyen', 'viec', 'thong', 'bao', 'moi',
+    'gi', 'khong', 'ko', 'co', 'nao', 'nhom', 'lop', 'to', 'bgh', 'cong',
+    'doan', 'chi', 'bo', 'dong', 'nghiep', 'tai', 'lieu', 'van', 'ban',
+    'ke', 'hoach', 'lich', 'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong',
+    'hop', 'dien', 'bien', 'su', 'kien', 'noi', 'bat', 'dac', 'biet',
+    'xay', 'ra', 'khong', 'nhi', 'the', 'sao', 'chua', 'het', 'xem',
+  };
+
+  /// Phân biệt câu hỏi tổng quan ("tháng rồi trường có vụ gì không", "tuần trước có thông báo gì")
+  /// với câu hỏi tra cứu chi tiết ("mẫu biên bản số 12", "em Hùng nghỉ phép").
+  static bool isBroadOverviewQuery(String query) {
+    final norm = stripVietnameseDiacritics(query).toLowerCase();
+    final hasBroadPhrase = RegExp(
+      r'\b(co vu gi|co chuyen gi|co gi moi|co viec gi|co thong bao gi|co lich gi|co cong van gi|tinh hinh|tom tat|tong hop|dien bien|co van de gi|co su kien gi)\b',
+    ).hasMatch(norm);
+    final hasTimeRange = parseVietnameseTimeRange(query, DateTime.now()) != null;
+    if (!hasBroadPhrase && !hasTimeRange) return false;
+    final tokens = tokenize(query)
+        .where((t) => !_genericOverviewTokens.contains(t) && t.length >= 2)
+        .where((t) => !RegExp(r'^\d{1,2}$').hasMatch(t))
+        .toList();
+    return tokens.length <= 1;
   }
 
   Future<void> syncKnowledgeFiles({
