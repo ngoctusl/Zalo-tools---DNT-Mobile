@@ -88,13 +88,13 @@ class LocalSearchService {
   static const Set<String> _stopWords = {
     'cua', 'va', 'la', 'thi', 'cho', 'voi', 'nhung', 'cac', 'nay', 'kia',
     'khong', 'ko', 'k', 'duoc', 'dc', 'co', 'da', 'se', 'dang', 'roi',
-    'em', 'anh', 'chi', 'minh', 'ban', 'toi', 'chau', 'chu', 'co', 'bac',
-    'oi', 'a', 'nhe', 'nha', 'nhi', 'di', 'len', 'xuong', 'ra', 'vao',
-    'tu', 'den', 'tai', 'o', 'tren', 'duoi', 'trong', 'ngoai', 've',
-    'nao', 'gi', 'sao', 'the', 'vay', 'nhu', 'de', 'ma', 'neu', 'vi',
-    'nen', 'hay', 'hoac', 'nhung', 'con', 'cung', 'chi', 'moi', 'rat',
-    'qua', 'lam', 'xem', 'hoi', 'noi', 'biet', 'chua', 'het', 'luon',
-    'ok', 'oke', 'okay', 'vang', 'da', 'uh', 'uk', 'cam', 'on',
+    'em', 'anh', 'chi', 'minh', 'ban', 'toi', 'chau', 'chu', 'bac', 'oi',
+    'a', 'nhe', 'nha', 'nhi', 'di', 'len', 'xuong', 'ra', 'vao', 'tu',
+    'den', 'tai', 'o', 'tren', 'duoi', 'trong', 'ngoai', 've', 'nao', 'gi',
+    'sao', 'the', 'vay', 'nhu', 'de', 'ma', 'neu', 'vi', 'nen', 'hay',
+    'hoac', 'con', 'cung', 'moi', 'rat', 'qua', 'lam', 'xem', 'hoi', 'noi',
+    'biet', 'chua', 'het', 'luon', 'ok', 'oke', 'okay', 'vang', 'uh', 'uk',
+    'cam', 'on',
   };
 
   static String normalizeVi(String input) {
