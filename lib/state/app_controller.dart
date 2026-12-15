@@ -139,6 +139,7 @@ class AppController extends ChangeNotifier {
   final Map<String, Timer> _phoneDebounceTimers = {};
   final Map<String, PhoneZaloNotifEvent> _phoneLatestEventByTarget = {};
   final Map<String, DateTime> _recentlySentReplies = {};
+  final Map<String, DateTime> _recentSmartAlertAt = {};
   final Map<String, Timer> _deferredReplyTimers = {};
   final Map<String, List<ZaloMessage>> _deferredReplyMessages = {};
   final Map<String, Timer> _webDebounceTimers = {};
@@ -226,6 +227,9 @@ class AppController extends ChangeNotifier {
         ),
       );
     };
+    _reminderService.onAcknowledgeTarget = (targetName) {
+      unawaited(markTargetNotificationsRead(targetName));
+    };
     await _reminderService.initialize();
     await _reminderService.rescheduleAll(reminders, settings);
     permissions = await _permissionService.checkPermissions();
@@ -241,6 +245,7 @@ class AppController extends ChangeNotifier {
     await PhoneZaloListenerService.instance
         .setKeepAliveService(settings.phoneNotifListenerEnabled);
     if (settings.phoneNotifListenerEnabled) {
+      unawaited(PhoneZaloListenerService.instance.rebindNotificationListener());
       unawaited(syncTargetsFromPhoneNotifications());
       unawaited(drainNativeReplyLogs());
     }
@@ -409,6 +414,9 @@ class AppController extends ChangeNotifier {
     if (!snap.canUseFullScreenIntent) {
       await _permissionService.requestFullScreenIntentPermission();
     }
+    if (!snap.notificationListenerGranted) {
+      await _permissionService.requestNotificationListenerPermission();
+    }
     await refreshPermissions();
   }
 
@@ -439,6 +447,9 @@ class AppController extends ChangeNotifier {
         break;
       case 'notification_listener':
         await _permissionService.requestNotificationListenerPermission();
+        break;
+      case 'lockscreen':
+        await _permissionService.openLockScreenPermissionSettings();
         break;
     }
     await refreshPermissions();
@@ -663,8 +674,30 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> onWebViewPageReady() async {
-    // Quét nhanh liên tiếp trong vài giây đầu ngay khi Zalo Web vừa tải xong danh sách hội thoại
-    for (final delayMs in [600, 1800, 3500, 6000, 9500]) {
+    // Kích hoạt lại ngay chế độ nhận thông báo Zalo điện thoại + soát tin mới các nhóm theo dõi
+    // ngay sau khi Zalo Web vừa load xong để tránh mất thông báo điện thoại hoặc sót tin.
+    if (settings.phoneNotifListenerEnabled) {
+      unawaited(PhoneZaloListenerService.instance.setKeepAliveService(true));
+      unawaited(PhoneZaloListenerService.instance.rebindNotificationListener());
+      unawaited(syncTargetsFromPhoneNotifications());
+      unawaited(drainNativeReplyLogs());
+    }
+    if (settings.keepPhoneZaloNotifications && _webController != null) {
+      unawaited(
+        _webController!
+            .evaluateJavascript(source: ZaloJsBridge.keepPhoneNotifStartScript)
+            .catchError((_) => null),
+      );
+    }
+
+    // Quét soát tin mới các nhóm đang theo dõi ngay sau khi load xong
+    // (kể cả khi đang bật chế độ ưu tiên thông báo điện thoại, vẫn soát 1 nhịp an toàn).
+    Future.delayed(const Duration(milliseconds: 1400), () {
+      if (_webController != null && targets.any((t) => t.isMonitored)) {
+        unawaited(triggerScanNow(silent: true));
+      }
+    });
+    for (final delayMs in [3500, 6500, 9500]) {
       Future.delayed(Duration(milliseconds: delayMs), () {
         if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
           unawaited(triggerScanNow(silent: true));
@@ -1450,52 +1483,74 @@ class AppController extends ChangeNotifier {
     required String fileName,
     required String voiceSummary,
     required String summary,
+    List<String> keyPoints = const [],
+    List<String> extractedTasks = const [],
+    bool isRelevantToUser = true,
     bool isGroup = true,
   }) {
     final srcPhrase = isGroup ? 'Nhóm $targetName' : targetName;
-    var text = voiceSummary.trim().isNotEmpty ? voiceSummary.trim() : summary.trim();
-    if (text.isEmpty) {
+    var generalText = summary.trim().isNotEmpty
+        ? summary.trim()
+        : voiceSummary.trim();
+    if (generalText.isEmpty) {
       return isGroup
           ? '$srcPhrase vừa gửi một tài liệu mới.'
           : '$srcPhrase vừa gửi cho bạn một tài liệu mới.';
     }
 
-    final cleanName = fileName.trim();
-    final dotIdx = cleanName.lastIndexOf('.');
-    final baseName = dotIdx > 0 ? cleanName.substring(0, dotIdx) : cleanName;
+    String stripFileNames(String raw) {
+      var out = raw;
+      final cleanName = fileName.trim();
+      final dotIdx = cleanName.lastIndexOf('.');
+      final baseName = dotIdx > 0 ? cleanName.substring(0, dotIdx) : cleanName;
+      if (cleanName.isNotEmpty) {
+        out = out.replaceAll(
+          RegExp(RegExp.escape(cleanName), caseSensitive: false),
+          'văn bản này',
+        );
+      }
+      if (baseName.length >= 4) {
+        out = out.replaceAll(
+          RegExp(RegExp.escape(baseName), caseSensitive: false),
+          'văn bản này',
+        );
+      }
+      return out
+          .replaceAll(
+              RegExp(r'\b[\w\-]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|jpe?g|png|webp)\b',
+                  caseSensitive: false),
+              'văn bản')
+          .replaceAll(
+              RegExp(r'^(file|tệp)\s*["“]?văn bản này["”]?\s*[:\-–]?\s*',
+                  caseSensitive: false),
+              '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
 
-    if (cleanName.isNotEmpty) {
-      text = text.replaceAll(
-        RegExp(RegExp.escape(cleanName), caseSensitive: false),
-        'tài liệu này',
+    generalText = stripFileNames(generalText);
+    final forYouItems = extractedTasks
+        .map((e) => stripFileNames(e))
+        .where((e) => e.isNotEmpty)
+        .take(2)
+        .toList();
+    if (forYouItems.isEmpty && isRelevantToUser && keyPoints.isNotEmpty) {
+      forYouItems.addAll(
+        keyPoints.map((e) => stripFileNames(e)).where((e) => e.isNotEmpty).take(1),
       );
     }
-    if (baseName.length >= 4) {
-      text = text.replaceAll(
-        RegExp(RegExp.escape(baseName), caseSensitive: false),
-        'tài liệu này',
-      );
-    }
-    // Loại bỏ các mẫu "File ..." hoặc đuôi file còn sót
-    text = text
-        .replaceAll(RegExp(r'\b[\w\-]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|jpe?g|png|webp)\b', caseSensitive: false), 'tài liệu')
-        .replaceAll(RegExp(r'^(file|tệp)\s*["“]?tài liệu này["”]?\s*[:\-–]?\s*', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
+
+    final intro = isGroup
+        ? '$srcPhrase vừa gửi văn bản.'
+        : '$srcPhrase vừa gửi cho bạn một văn bản.';
+    final forYouPart = forYouItems.isNotEmpty
+        ? 'Nội dung cho bạn: ${forYouItems.join(". ")}.'
+        : (isRelevantToUser
+            ? 'Bạn xem chi tiết trong văn bản để nắm thông tin liên quan.'
+            : 'Hiện chưa có việc riêng cần bạn xử lý ngay.');
+    return '$intro Nội dung chung: $generalText. $forYouPart'
+        .replaceAll('..', '.')
         .trim();
-
-    if (text.isEmpty) {
-      return isGroup
-          ? '$srcPhrase vừa gửi một tài liệu mới.'
-          : '$srcPhrase vừa gửi cho bạn một tài liệu mới.';
-    }
-    if (!text.toLowerCase().contains(targetName.toLowerCase()) &&
-        targetName.isNotEmpty &&
-        targetName != 'Phân tích thủ công') {
-      return isGroup
-          ? '$srcPhrase gửi tài liệu: $text'
-          : '$srcPhrase vừa gửi tài liệu: $text';
-    }
-    return text;
   }
 
   String _normalizeAssistantPronouns(String raw) {
@@ -1521,6 +1576,20 @@ class AppController extends ChangeNotifier {
     if (await PhoneZaloListenerService.instance.isNotificationsTempMuted()) {
       return;
     }
+    // Chống thông báo liên tục: nếu người dùng vừa bấm "Đã đọc" cho hội thoại này
+    // và không có việc gấp mới, hoặc nội dung tóm tắt vừa thông báo trong 5 phút qua -> bỏ qua.
+    final nowAlert = DateTime.now();
+    _recentSmartAlertAt.removeWhere((_, ts) => nowAlert.difference(ts).inMinutes > 5);
+    final alertSig =
+        '${targetName.trim().toLowerCase()}::${summary.trim().toLowerCase()}';
+    if (_recentSmartAlertAt.containsKey(alertSig)) {
+      return;
+    }
+    if (_reminderService.isTargetAcknowledged(targetName) &&
+        newTasks.every((t) => t.priority != TaskPriority.high)) {
+      return;
+    }
+    _recentSmartAlertAt[alertSig] = nowAlert;
     final matchedIdx = targets.indexWhere(
       (t) => t.name.toLowerCase() == targetName.toLowerCase(),
     );
@@ -2831,6 +2900,9 @@ class AppController extends ChangeNotifier {
         fileName: fileName,
         voiceSummary: res.voiceSummary,
         summary: res.summary,
+        keyPoints: res.keyPoints,
+        extractedTasks: res.extractedTasks,
+        isRelevantToUser: res.isRelevantToUser,
         isGroup: targetIsGroup,
       );
 
@@ -5117,5 +5189,22 @@ class AppController extends ChangeNotifier {
     settings = settings.copyWith(themeMode: mode);
     await _storage.saveSettings(settings);
     notifyListeners();
+  }
+
+  Future<void> markTargetNotificationsRead(String targetName) async {
+    final key = targetName.trim().toLowerCase();
+    if (key.isEmpty) return;
+    var changed = false;
+    notificationLogs = notificationLogs.map((n) {
+      if (!n.isRead && n.targetName.trim().toLowerCase() == key) {
+        changed = true;
+        return n.copyWith(isRead: true);
+      }
+      return n;
+    }).toList();
+    if (changed) {
+      await _storage.saveNotificationLogs(notificationLogs);
+      notifyListeners();
+    }
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/app_notification_log.dart';
+import '../services/reminder_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -100,10 +101,30 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ),
         actions: [
           if (c.unreadNotificationCount > 0)
-            IconButton(
-              tooltip: 'Đánh dấu tất cả đã đọc',
-              icon: const Icon(Icons.done_all_rounded),
-              onPressed: () => c.markAllNotificationsRead(),
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: FilledButton.tonalIcon(
+                onPressed: () async {
+                  await c.markAllNotificationsRead();
+                  await ReminderService.instance.acknowledgeNotification();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Đã xác nhận đọc toàn bộ thông báo.'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.primarySoft,
+                  foregroundColor: AppTheme.primaryAdaptive,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(0, 34),
+                ),
+                icon: const Icon(Icons.done_all_rounded, size: 16),
+                label: const Text('Đã đọc', style: TextStyle(fontSize: 12)),
+              ),
             ),
           if (filtered.isNotEmpty)
             IconButton(
@@ -183,7 +204,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       ? AppTheme.softTint(const Color(0xFFFEF2F2))
                       : AppTheme.softTint(const Color(0xFFF0FDFA));
                   final borderCol = isError
-                      ? const Color(0xFFFECACA)
+                      ? AppTheme.softTint(const Color(0xFFFECACA))
                       : const Color(0xFF99F6E4);
 
                   final jumpSnippets = <String>[
@@ -273,7 +294,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                         if (item.usedApiName.isNotEmpty)
                                           AppTagPill(
                                             label: item.usedApiName,
-                                            color: AppTheme.primary,
+                                            color: AppTheme.primaryAdaptive,
                                           ),
                                         Text(
                                           dateFmt.format(item.createdAt),
@@ -340,8 +361,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                     ? FontWeight.w500
                                     : FontWeight.w600,
                                 color: isError
-                                    ? const Color(0xFF991B1B)
-                                    : const Color(0xFF115E59),
+                                    ? AppTheme.onSoftDanger
+                                    : AppTheme.onSoftTeal,
                               ),
                             ),
                           ),
@@ -377,7 +398,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                   ),
                                   style: FilledButton.styleFrom(
                                     backgroundColor: AppTheme.primarySoft,
-                                    foregroundColor: AppTheme.primary,
+                                    foregroundColor: AppTheme.primaryAdaptive,
                                     visualDensity: VisualDensity.compact,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,

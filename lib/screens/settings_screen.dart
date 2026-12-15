@@ -520,8 +520,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(
                         fontSize: 10.5,
                         color: isAuto
-                            ? const Color(0xFF1E40AF)
-                            : const Color(0xFF065F46),
+                            ? AppTheme.onSoftInfo
+                            : AppTheme.onSoftSuccess,
                       ),
                     ),
                   ],
@@ -681,14 +681,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: const EdgeInsets.only(top: 6, bottom: 4),
       child: Row(
         children: [
-          Icon(icon, size: 16, color: AppTheme.primary),
+          Icon(icon, size: 16, color: AppTheme.primaryAdaptive),
           const SizedBox(width: 6),
           Text(
             title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w700,
-              color: AppTheme.primary,
+              color: AppTheme.primaryAdaptive,
             ),
           ),
         ],
@@ -932,7 +932,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Icons.hub_rounded,
                 color: activeProfile == null
                     ? const Color(0xFFF37021)
-                    : AppTheme.primary,
+                    : AppTheme.primaryAdaptive,
               ),
               title: const Text(
                 'Quản lý AI API',
@@ -974,7 +974,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onPressed: () => _showApiEditorDialog(),
                           style: FilledButton.styleFrom(
                             backgroundColor: AppTheme.primarySoft,
-                            foregroundColor: AppTheme.primary,
+                            foregroundColor: AppTheme.primaryAdaptive,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 6),
                             minimumSize: const Size(0, 32),
@@ -1019,7 +1019,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 : AppTheme.softTint(const Color(0xFFF8FAFC)),
                             border: Border.all(
                               color:
-                                  isActive ? AppTheme.primary : AppTheme.border,
+                                  isActive ? AppTheme.primaryAdaptive : AppTheme.border,
                               width: isActive ? 1.4 : 1,
                             ),
                             borderRadius: BorderRadius.circular(12),
@@ -1033,7 +1033,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       ? Icons.radio_button_checked_rounded
                                       : Icons.radio_button_off_rounded,
                                   color: isActive
-                                      ? AppTheme.primary
+                                      ? AppTheme.primaryAdaptive
                                       : AppTheme.textSecondary,
                                   size: 21,
                                 ),
@@ -1187,7 +1187,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               initiallyExpanded: !hasProfile,
               leading: Icon(
                 Icons.badge_rounded,
-                color: !hasProfile ? const Color(0xFFF37021) : AppTheme.primary,
+                color: !hasProfile ? const Color(0xFFF37021) : AppTheme.primaryAdaptive,
               ),
               title: const Text(
                 'Hồ sơ cá nhân & Lọc việc của tôi',
@@ -1323,7 +1323,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Icons.psychology_rounded,
                   color: totalCount > 0
                       ? const Color(0xFF059669)
-                      : AppTheme.primary,
+                      : AppTheme.primaryAdaptive,
                 ),
                 title: const Text(
                   'Dữ liệu dùng chung',
@@ -1454,8 +1454,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ? null
                                     : _pickGlobalKnowledgeFile,
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFFD1FAE5),
-                                  foregroundColor: const Color(0xFF065F46),
+                                  backgroundColor: AppTheme.softTint(const Color(0xFFD1FAE5)),
+                                  foregroundColor: AppTheme.onSoftSuccess,
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 10, vertical: 8),
                                   minimumSize: const Size(0, 36),
@@ -1708,8 +1708,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               );
                             },
                             style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFFEF3C7),
-                              foregroundColor: const Color(0xFF92400E),
+                              backgroundColor: AppTheme.softTint(const Color(0xFFFEF3C7)),
+                              foregroundColor: AppTheme.onSoftWarning,
                             ),
                             icon: const Icon(Icons.cleaning_services_rounded,
                                 size: 17),
@@ -1773,7 +1773,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 _isBackingUp ? null : _handleExportBackup,
                             style: FilledButton.styleFrom(
                               backgroundColor: AppTheme.primarySoft,
-                              foregroundColor: AppTheme.primary,
+                              foregroundColor: AppTheme.primaryAdaptive,
                             ),
                             icon: _isBackingUp
                                 ? const SizedBox(
@@ -2301,12 +2301,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: ExpansionTile(
                         tilePadding: EdgeInsets.zero,
                         childrenPadding: const EdgeInsets.only(top: 6),
-                        title: const Text(
+                        title: Text(
                           'System Prompt mặc định cho AI (nâng cao)',
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
-                            color: AppTheme.primary,
+                            color: AppTheme.primaryAdaptive,
                           ),
                         ),
                         children: [
@@ -2341,7 +2341,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? Icons.verified_user_outlined
                     : Icons.shield_outlined,
                 color: p.missingCount == 0
-                    ? AppTheme.primary
+                    ? AppTheme.primaryAdaptive
                     : const Color(0xFFF37021),
               ),
               title: const Text(
@@ -2419,6 +2419,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               c.requestSinglePermission('autostart'),
                           icon: const Icon(Icons.tune_rounded, size: 17),
                           label: const Text('Pin / Tự chạy'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              c.requestSinglePermission('lockscreen'),
+                          icon: const Icon(Icons.lock_open_rounded, size: 17),
+                          label: const Text('Màn hình khóa'),
                         ),
                         OutlinedButton.icon(
                           onPressed: () => c.refreshPermissions(),

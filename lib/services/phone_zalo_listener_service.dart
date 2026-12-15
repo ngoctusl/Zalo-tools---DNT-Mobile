@@ -168,6 +168,18 @@ class PhoneZaloListenerService {
     }
   }
 
+  Future<void> rebindNotificationListener() async {
+    try {
+      await _channel.invokeMethod('rebindNotificationListener');
+    } catch (_) {}
+  }
+
+  Future<void> setNotificationsTempMuted(bool muted) async {
+    try {
+      await _channel.invokeMethod('setNotificationsTempMuted', {'muted': muted});
+    } catch (_) {}
+  }
+
   Future<List<Map<String, dynamic>>> getActiveConversations() async {
     try {
       final raw = await _channel

@@ -133,7 +133,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
       },
       errorBuilder: (_, __, ___) => Container(
         color: AppTheme.primarySoft,
-        child: const Icon(Icons.person_rounded, size: 12, color: AppTheme.primary),
+        child: Icon(Icons.person_rounded, size: 12, color: AppTheme.primaryAdaptive),
       ),
     );
   }
@@ -247,7 +247,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: t.isMonitored
-              ? AppTheme.primary.withValues(alpha: 0.45)
+              ? AppTheme.primaryAdaptive.withValues(alpha: 0.45)
               : AppTheme.border,
           width: t.isMonitored ? 1.4 : 1,
         ),
@@ -323,7 +323,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
       case MonitorAlertLevel.soundAndVoice:
         return AppTheme.danger;
       case MonitorAlertLevel.phoneNotification:
-        return AppTheme.primary;
+        return AppTheme.primaryAdaptive;
       case MonitorAlertLevel.scheduleOnly:
         return const Color(0xFF0F766E);
       case MonitorAlertLevel.watchOnly:
@@ -1028,7 +1028,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                       borderRadius: BorderRadius.circular(16),
                       side: BorderSide(
                         color: t.isMonitored
-                            ? AppTheme.primary.withValues(alpha: 0.45)
+                            ? AppTheme.primaryAdaptive.withValues(alpha: 0.45)
                             : AppTheme.border,
                         width: t.isMonitored ? 1.3 : 1,
                       ),
@@ -1100,10 +1100,10 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                               Row(
                                                 children: [
                                                   if (t.isPinned) ...[
-                                                    const Icon(
+                                                    Icon(
                                                       Icons.push_pin_rounded,
                                                       size: 13,
-                                                      color: AppTheme.primary,
+                                                      color: AppTheme.primaryAdaptive,
                                                     ),
                                                     const SizedBox(width: 4),
                                                   ],
@@ -1235,7 +1235,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               color: AppTheme.softTint(const Color(0xFFF5F3FF)),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: AppTheme.primary.withValues(alpha: 0.22),
+                                color: AppTheme.primaryAdaptive.withValues(alpha: 0.22),
                               ),
                             ),
                             child: Column(
@@ -1684,10 +1684,10 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                 ),
                                 child: Row(
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.auto_awesome_rounded,
                                       size: 16,
-                                      color: AppTheme.primary,
+                                      color: AppTheme.primaryAdaptive,
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
@@ -1701,10 +1701,10 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         ),
                                       ),
                                     ),
-                                    const Icon(
+                                    Icon(
                                       Icons.edit_rounded,
                                       size: 15,
-                                      color: AppTheme.primary,
+                                      color: AppTheme.primaryAdaptive,
                                     ),
                                   ],
                                 ),
@@ -1905,9 +1905,9 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                                     _pickKnowledgeForTarget(t),
                                             style: FilledButton.styleFrom(
                                               backgroundColor:
-                                                  const Color(0xFFD1FAE5),
+                                                  AppTheme.softTint(const Color(0xFFD1FAE5)),
                                               foregroundColor:
-                                                  const Color(0xFF065F46),
+                                                  AppTheme.onSoftSuccess,
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                       horizontal: 8,

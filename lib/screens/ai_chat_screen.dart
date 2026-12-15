@@ -152,7 +152,7 @@ class _AiChatViewState extends State<AiChatView> {
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: AppTheme.primary,
+            color: AppTheme.primaryAdaptive,
             borderRadius: const BorderRadius.only(
               topLeft: Radius.circular(16),
               topRight: Radius.circular(16),
@@ -194,7 +194,7 @@ class _AiChatViewState extends State<AiChatView> {
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
         decoration: BoxDecoration(
-          color: msg.isError ? AppTheme.softTint(const Color(0xFFFEF2F2)) : Colors.white,
+          color: msg.isError ? AppTheme.softTint(const Color(0xFFFEF2F2)) : AppTheme.surface,
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(4),
             topRight: Radius.circular(16),
@@ -217,7 +217,7 @@ class _AiChatViewState extends State<AiChatView> {
                       ? Icons.error_outline_rounded
                       : Icons.auto_awesome_rounded,
                   size: 15,
-                  color: msg.isError ? AppTheme.danger : AppTheme.primary,
+                  color: msg.isError ? AppTheme.danger : AppTheme.primaryAdaptive,
                 ),
                 const SizedBox(width: 5),
                 Expanded(
@@ -230,7 +230,7 @@ class _AiChatViewState extends State<AiChatView> {
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: msg.isError ? AppTheme.danger : AppTheme.primary,
+                      color: msg.isError ? AppTheme.danger : AppTheme.primaryAdaptive,
                     ),
                   ),
                 ),
@@ -327,20 +327,20 @@ class _AiChatViewState extends State<AiChatView> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (isFileSource) ...[
-                            const Icon(
+                            Icon(
                               Icons.open_in_new_rounded,
                               size: 11,
-                              color: AppTheme.primary,
+                              color: AppTheme.primaryAdaptive,
                             ),
                             const SizedBox(width: 3),
                           ],
                           Flexible(
                             child: Text(
                               s,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w600,
-                                color: AppTheme.primary,
+                                color: AppTheme.primaryAdaptive,
                               ),
                             ),
                           ),
@@ -481,10 +481,10 @@ class _AiChatViewState extends State<AiChatView> {
               const SizedBox(height: 4),
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.psychology_rounded,
                     size: 14,
-                    color: AppTheme.primary,
+                    color: AppTheme.primaryAdaptive,
                   ),
                   const SizedBox(width: 5),
                   Expanded(
@@ -518,9 +518,9 @@ class _AiChatViewState extends State<AiChatView> {
                           color: AppTheme.primarySoft,
                           borderRadius: BorderRadius.circular(18),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.auto_awesome_rounded,
-                          color: AppTheme.primary,
+                          color: AppTheme.primaryAdaptive,
                           size: 30,
                         ),
                       ),
@@ -552,10 +552,10 @@ class _AiChatViewState extends State<AiChatView> {
                         children: _quickPrompts
                             .map(
                               (q) => ActionChip(
-                                avatar: const Icon(
+                                avatar: Icon(
                                   Icons.bolt_rounded,
                                   size: 15,
-                                  color: AppTheme.primary,
+                                  color: AppTheme.primaryAdaptive,
                                 ),
                                 label: Text(
                                   q,

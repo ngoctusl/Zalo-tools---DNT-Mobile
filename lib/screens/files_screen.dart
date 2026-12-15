@@ -40,7 +40,7 @@ class _FilesScreenState extends State<FilesScreen> {
         lower.endsWith('.webp')) {
       return const Color(0xFF7C3AED);
     }
-    return AppTheme.primary;
+    return AppTheme.primaryAdaptive;
   }
 
   IconData _fileBadgeIcon(String fileName) {
@@ -383,7 +383,7 @@ class _FilesScreenState extends State<FilesScreen> {
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
           decoration: BoxDecoration(
-            color: selected ? AppTheme.primary : Colors.transparent,
+            color: selected ? AppTheme.primaryAdaptive : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
@@ -468,8 +468,8 @@ class _FilesScreenState extends State<FilesScreen> {
                           color: AppTheme.primarySoft,
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Icon(Icons.folder_shared_rounded,
-                            color: AppTheme.primary, size: 20),
+                        child: Icon(Icons.folder_shared_rounded,
+                            color: AppTheme.primaryAdaptive, size: 20),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -565,7 +565,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                 onPressed: () => _handleOpenFileAnalysis(f),
                                 style: FilledButton.styleFrom(
                                   backgroundColor: AppTheme.primarySoft,
-                                  foregroundColor: AppTheme.primary,
+                                  foregroundColor: AppTheme.primaryAdaptive,
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 10, vertical: 6),
                                   minimumSize: const Size(0, 30),
@@ -643,9 +643,9 @@ class _FilesScreenState extends State<FilesScreen> {
                                 },
                                 style: FilledButton.styleFrom(
                                   backgroundColor: saved
-                                      ? const Color(0xFFD1FAE5)
+                                      ? AppTheme.softTint(const Color(0xFFD1FAE5))
                                       : AppTheme.softTint(const Color(0xFFECFDF5)),
-                                  foregroundColor: const Color(0xFF065F46),
+                                  foregroundColor: AppTheme.onSoftSuccess,
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 10, vertical: 6),
                                   minimumSize: const Size(0, 30),
@@ -734,7 +734,7 @@ class _FilesScreenState extends State<FilesScreen> {
           ),
           child: Row(
             children: [
-              Icon(Icons.verified_rounded, size: 16, color: AppTheme.primary),
+              Icon(Icons.verified_rounded, size: 16, color: AppTheme.primaryAdaptive),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -782,7 +782,7 @@ class _FilesScreenState extends State<FilesScreen> {
                               width: 38,
                               height: 38,
                               decoration: BoxDecoration(
-                                color: AppTheme.primary,
+                                color: AppTheme.primaryAdaptive,
                                 borderRadius: BorderRadius.circular(11),
                               ),
                               child: Center(
@@ -1073,12 +1073,12 @@ class _FilesScreenState extends State<FilesScreen> {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.start,
                                               children: [
-                                                const Text(
+                                                Text(
                                                   'Tóm tắt nội dung file:',
                                                   style: TextStyle(
                                                     fontSize: 11.5,
                                                     fontWeight: FontWeight.w700,
-                                                    color: AppTheme.primary,
+                                                    color: AppTheme.primaryAdaptive,
                                                   ),
                                                 ),
                                                 const SizedBox(height: 2),

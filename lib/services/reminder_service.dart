@@ -22,7 +22,11 @@ class ReminderService {
   bool _initialized = false;
   Timer? _foregroundTimer;
   void Function(String targetName, String snippet)? onNotificationTap;
+  void Function(String targetName)? onAcknowledgeTarget;
   final List<Timer> _urgentVoiceTimers = [];
+  final Map<String, List<Timer>> _urgentTimersByTarget = {};
+  final Map<String, int> _urgentBaseIdByTarget = {};
+  final Map<String, DateTime> _acknowledgedUntilByTarget = {};
   List<ReminderItem> _trackedReminders = const [];
   final Set<String> _spokenKeys = {};
   static const MethodChannel _nativeTtsChannel =
@@ -61,24 +65,55 @@ class ReminderService {
         initSettings,
         onDidReceiveNotificationResponse: (resp) {
           final payload = resp.payload?.trim() ?? '';
-          if (payload.isEmpty) return;
+          var target = '';
+          var snippet = '';
+          var spoken = '';
+          int? urgentBaseId;
           try {
             if (payload.startsWith('{')) {
               final map = jsonDecode(payload) as Map<String, dynamic>;
-              final target = (map['target'] ?? '').toString().trim();
-              final snippet = (map['snippet'] ?? '').toString().trim();
-              if (target.isNotEmpty && onNotificationTap != null) {
-                onNotificationTap!.call(target, snippet);
-                return;
-              }
-              final spoken = (map['spoken'] ?? '').toString().trim();
-              if (spoken.isNotEmpty) {
-                speakVietnamese(spoken, speechRate: _speechRate);
-                return;
-              }
+              target = (map['target'] ?? '').toString().trim();
+              snippet = (map['snippet'] ?? '').toString().trim();
+              spoken = (map['spoken'] ?? '').toString().trim();
+              urgentBaseId = (map['urgentBaseId'] as num?)?.toInt();
             }
           } catch (_) {}
-          speakVietnamese(payload, speechRate: _speechRate);
+
+          if (resp.actionId == 'ack_read') {
+            acknowledgeNotification(
+              targetName: target,
+              baseUrgentId: urgentBaseId,
+            );
+            return;
+          }
+
+          if (resp.actionId == 'temp_mute') {
+            acknowledgeNotification(
+              targetName: target,
+              baseUrgentId: urgentBaseId,
+            );
+            try {
+              _nativeTtsChannel.invokeMethod('setNotificationsTempMuted', {'muted': true});
+            } catch (_) {}
+            return;
+          }
+
+          if (target.isNotEmpty) {
+            acknowledgeNotification(
+              targetName: target,
+              baseUrgentId: urgentBaseId,
+              stopVoice: false,
+            );
+            if (onNotificationTap != null) {
+              onNotificationTap!.call(target, snippet);
+              return;
+            }
+          }
+          if (spoken.isNotEmpty) {
+            speakVietnamese(spoken, speechRate: _speechRate);
+          } else if (payload.isNotEmpty && !payload.startsWith('{')) {
+            speakVietnamese(payload, speechRate: _speechRate);
+          }
         },
       );
     } catch (e) {
@@ -269,6 +304,8 @@ class ReminderService {
     required String body,
     required String summaryText,
     required ReminderAlertMode mode,
+    bool onlyAlertOnce = false,
+    bool includeAckAction = true,
   }) {
     final useAlarm = mode.usesAlarmStream;
     final useFullScreen = mode.usesFullScreen;
@@ -302,6 +339,24 @@ class ReminderService {
           ? AndroidNotificationCategory.alarm
           : AndroidNotificationCategory.reminder,
       autoCancel: true,
+      onlyAlertOnce: onlyAlertOnce,
+      visibility: NotificationVisibility.public,
+      actions: includeAckAction
+          ? const [
+              AndroidNotificationAction(
+                'ack_read',
+                '✓ Đã đọc',
+                cancelNotification: true,
+                showsUserInterface: false,
+              ),
+              AndroidNotificationAction(
+                'temp_mute',
+                'Tạm tắt T.báo',
+                cancelNotification: true,
+                showsUserInterface: false,
+              ),
+            ]
+          : null,
       styleInformation: BigTextStyleInformation(
         body,
         contentTitle: title,
@@ -364,6 +419,8 @@ class ReminderService {
         body: formattedBody,
         summaryText: '$sourceTarget • Tin nhắn mới',
         mode: ReminderAlertMode.voiceVi,
+        onlyAlertOnce: true,
+        includeAckAction: true,
       );
       try {
         await _plugin.show(
@@ -418,6 +475,22 @@ class ReminderService {
       playSound: false,
       enableVibration: false,
       autoCancel: true,
+      onlyAlertOnce: true,
+      visibility: NotificationVisibility.public,
+      actions: const [
+        AndroidNotificationAction(
+          'ack_read',
+          '✓ Đã đọc',
+          cancelNotification: true,
+          showsUserInterface: false,
+        ),
+        AndroidNotificationAction(
+          'temp_mute',
+          'Tạm tắt T.báo',
+          cancelNotification: true,
+          showsUserInterface: false,
+        ),
+      ],
       styleInformation: BigTextStyleInformation(
         bigBody,
         contentTitle: title,
@@ -467,6 +540,19 @@ class ReminderService {
       mode: ReminderAlertMode.alarmFullScreenVoice,
     );
 
+    final tKey = sourceTarget.trim().toLowerCase();
+    // Hủy chuỗi nhắc gấp cũ của cùng hội thoại trước khi tạo chuỗi mới (tránh chồng chéo).
+    await _cancelUrgentChainForTarget(tKey);
+    if (tKey.isNotEmpty) {
+      _urgentBaseIdByTarget[tKey] = baseId;
+    }
+    final basePayload = jsonEncode({
+      'target': sourceTarget,
+      'snippet': body,
+      'spoken': spokenText,
+      'urgentBaseId': baseId,
+    });
+
     // Lần 1/3: phát ngay lập tức
     try {
       await _plugin.show(
@@ -474,7 +560,7 @@ class ReminderService {
         '🚨 VIỆC GẤP (1/3): $title',
         body,
         details,
-        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
+        payload: basePayload,
       );
     } catch (e) {
       debugPrint('Urgent alert 1/3 failed: $e');
@@ -499,11 +585,17 @@ class ReminderService {
         body: body,
         when: fireAt,
         details: details,
-        payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': attemptSpoken}),
+        payload: jsonEncode({
+          'target': sourceTarget,
+          'snippet': body,
+          'spoken': attemptSpoken,
+          'urgentBaseId': baseId,
+        }),
       );
 
       if (speakVoice && spokenText.trim().isNotEmpty) {
         final timer = Timer(Duration(minutes: k * safeGap), () {
+          if (isTargetAcknowledged(sourceTarget)) return;
           speakVietnamese(
             attemptSpoken,
             speechRate: _speechRate,
@@ -511,6 +603,9 @@ class ReminderService {
           );
         });
         _urgentVoiceTimers.add(timer);
+        if (tKey.isNotEmpty) {
+          _urgentTimersByTarget.putIfAbsent(tKey, () => <Timer>[]).add(timer);
+        }
       }
     }
   }
@@ -697,5 +792,58 @@ class ReminderService {
       t.cancel();
     }
     _urgentVoiceTimers.clear();
+  }
+
+  bool isTargetAcknowledged(String targetName) {
+    final key = targetName.trim().toLowerCase();
+    if (key.isEmpty) return false;
+    final until = _acknowledgedUntilByTarget[key];
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _acknowledgedUntilByTarget.remove(key);
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _cancelUrgentChainForTarget(String targetKey) async {
+    if (targetKey.isEmpty) return;
+    final timers = _urgentTimersByTarget.remove(targetKey);
+    if (timers != null) {
+      for (final tm in timers) {
+        tm.cancel();
+      }
+    }
+    final oldBase = _urgentBaseIdByTarget.remove(targetKey);
+    if (oldBase != null) {
+      await cancelReminder(oldBase);
+    }
+  }
+
+  Future<void> acknowledgeNotification({
+    String targetName = '',
+    int? baseUrgentId,
+    bool stopVoice = true,
+  }) async {
+    if (stopVoice) {
+      try {
+        await _tts.stop();
+      } catch (_) {}
+    }
+    final cleanTarget = targetName.trim();
+    final tKey = cleanTarget.toLowerCase();
+    if (tKey.isNotEmpty) {
+      // Tạm chặn nhắc lại liên tục trong 8 phút sau khi người dùng đã xác nhận đọc.
+      _acknowledgedUntilByTarget[tKey] =
+          DateTime.now().add(const Duration(minutes: 8));
+      try {
+        await _plugin.cancel(conversationNotificationId(cleanTarget));
+      } catch (_) {}
+      await _cancelUrgentChainForTarget(tKey);
+      onAcknowledgeTarget?.call(cleanTarget);
+    }
+    if (baseUrgentId != null) {
+      await cancelReminder(baseUrgentId);
+    }
   }
 }

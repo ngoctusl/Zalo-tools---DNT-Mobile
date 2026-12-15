@@ -148,4 +148,14 @@ class PermissionService {
       return false;
     }
   }
+
+  Future<bool> openLockScreenPermissionSettings() async {
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('openLockScreenPermissionSettings');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }

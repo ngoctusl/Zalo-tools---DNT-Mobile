@@ -123,7 +123,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,
                       color: c.activeChatTitle.isNotEmpty
-                          ? AppTheme.primary
+                          ? AppTheme.primaryAdaptive
                           : AppTheme.textSecondary,
                     ),
                   ),
@@ -199,9 +199,9 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                                     color: AppTheme.primarySoft,
                                     borderRadius: BorderRadius.circular(12),
                                   ),
-                                  child: const Icon(
+                                  child: Icon(
                                     Icons.notifications_active_rounded,
-                                    color: AppTheme.primary,
+                                    color: AppTheme.primaryAdaptive,
                                     size: 24,
                                   ),
                                 ),
@@ -239,19 +239,19 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                                   color: AppTheme.softTint(const Color(0xFFFFF7ED)),
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
-                                      color: const Color(0xFFFDBA74)),
+                                      color: AppTheme.isDark ? const Color(0xFF9A3412) : const Color(0xFFFDBA74)),
                                 ),
                                 child: Row(
                                   children: [
                                     const Icon(Icons.warning_amber_rounded,
                                         color: Color(0xFFEA580C), size: 20),
                                     const SizedBox(width: 8),
-                                    const Expanded(
+                                    Expanded(
                                       child: Text(
                                         'Cần cấp quyền "Đọc thông báo" để nhận tin & tự trả lời ở màn hình khóa.',
                                         style: TextStyle(
                                             fontSize: 12,
-                                            color: Color(0xFF9A3412)),
+                                            color: AppTheme.onSoftOrange),
                                       ),
                                     ),
                                     const SizedBox(width: 6),
@@ -408,7 +408,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                         : Icons.link_rounded,
                     size: 15,
                     color: c.settings.autoPauseZaloWeb
-                        ? AppTheme.primary
+                        ? AppTheme.primaryAdaptive
                         : AppTheme.textSecondary,
                   ),
                   const SizedBox(width: 6),
@@ -504,7 +504,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                   onPressed: () => c.setTabIndex(1),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.primarySoft,
-                    foregroundColor: AppTheme.primary,
+                    foregroundColor: AppTheme.primaryAdaptive,
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     minimumSize: const Size(0, 28),

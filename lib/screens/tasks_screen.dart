@@ -49,9 +49,9 @@ class _TasksScreenState extends State<TasksScreen> {
   Color _statusColor(TaskStatus s) {
     switch (s) {
       case TaskStatus.todo:
-        return const Color(0xFF475569);
+        return AppTheme.textSecondary;
       case TaskStatus.inProgress:
-        return AppTheme.primary;
+        return AppTheme.primaryAdaptive;
       case TaskStatus.done:
         return AppTheme.success;
       case TaskStatus.cancelled:
@@ -551,7 +551,7 @@ class _TasksScreenState extends State<TasksScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
-            color: active ? color : Colors.white,
+            color: active ? color : AppTheme.surface,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: active ? color : AppTheme.border,
@@ -860,7 +860,7 @@ class _TasksScreenState extends State<TasksScreen> {
                         ),
                         AppTagPill(
                           label: t.category.shortLabel,
-                          color: AppTheme.primary,
+                          color: AppTheme.primaryAdaptive,
                           icon: _categoryIcon(t.category),
                         ),
                       ],
@@ -948,7 +948,7 @@ class _TasksScreenState extends State<TasksScreen> {
                         ] else ...[
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.primary,
+                              foregroundColor: AppTheme.primaryAdaptive,
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 4),
                               minimumSize: Size.zero,
@@ -1029,7 +1029,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 _buildStatTile(
                   label: 'Đang làm',
                   count: inProgressCount,
-                  color: AppTheme.primary,
+                  color: AppTheme.primaryAdaptive,
                   icon: Icons.timelapse_rounded,
                   filterKey: 'in_progress',
                 ),
@@ -1053,7 +1053,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 _buildStatTile(
                   label: 'Đã hủy',
                   count: cancelledCount,
-                  color: const Color(0xFF64748B),
+                  color: AppTheme.textSecondary,
                   icon: Icons.cancel_rounded,
                   filterKey: 'cancelled',
                 ),
@@ -1161,9 +1161,9 @@ class _TasksScreenState extends State<TasksScreen> {
                                         color: AppTheme.primarySoft,
                                         borderRadius: BorderRadius.circular(10),
                                       ),
-                                      child: const Icon(
+                                      child: Icon(
                                         Icons.groups_rounded,
-                                        color: AppTheme.primary,
+                                        color: AppTheme.primaryAdaptive,
                                         size: 20,
                                       ),
                                     ),
@@ -1232,7 +1232,7 @@ class _TasksScreenState extends State<TasksScreen> {
         r.repeat == ReminderRepeat.once && r.triggerAt.isBefore(DateTime.now());
     final accent = r.isUrgent
         ? AppTheme.danger
-        : (r.enabled ? AppTheme.primary : AppTheme.textSecondary);
+        : (r.enabled ? AppTheme.primaryAdaptive : AppTheme.textSecondary);
 
     return Container(
       margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
@@ -1340,18 +1340,18 @@ class _TasksScreenState extends State<TasksScreen> {
                 ),
               AppTagPill(
                 label: r.alertMode.shortLabel,
-                color: AppTheme.primary,
+                color: AppTheme.primaryAdaptive,
                 icon: r.alertMode.usesVoice
                     ? Icons.record_voice_over_rounded
                     : Icons.alarm_rounded,
               ),
               AppTagPill(
                 label: _leadLabel(r.leadMinutes),
-                color: const Color(0xFF475569),
+                color: AppTheme.textSecondary,
               ),
               AppTagPill(
                 label: r.repeat.displayName,
-                color: const Color(0xFF475569),
+                color: AppTheme.textSecondary,
               ),
             ],
           ),
@@ -1425,7 +1425,7 @@ class _TasksScreenState extends State<TasksScreen> {
               ] else ...[
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: AppTheme.primary,
+                    foregroundColor: AppTheme.primaryAdaptive,
                     padding: const EdgeInsets.symmetric(
                         horizontal: 9, vertical: 4),
                     minimumSize: Size.zero,
@@ -1581,9 +1581,9 @@ class _TasksScreenState extends State<TasksScreen> {
                                   color: AppTheme.primarySoft,
                                   borderRadius: BorderRadius.circular(10),
                                 ),
-                                child: const Icon(
+                                child: Icon(
                                   Icons.alarm_on_rounded,
-                                  color: AppTheme.primary,
+                                  color: AppTheme.primaryAdaptive,
                                   size: 20,
                                 ),
                               ),
@@ -1668,9 +1668,9 @@ class _TasksScreenState extends State<TasksScreen> {
             ),
           ],
           bottom: TabBar(
-            labelColor: AppTheme.primary,
+            labelColor: AppTheme.primaryAdaptive,
             unselectedLabelColor: AppTheme.textSecondary,
-            indicatorColor: AppTheme.primary,
+            indicatorColor: AppTheme.primaryAdaptive,
             indicatorWeight: 2.5,
             labelStyle:
                 const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),

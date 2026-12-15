@@ -11,7 +11,7 @@ class AppTheme {
 
   // Brand & semantic accent colors (kept const for default widget parameters)
   static const Color primary = Color(0xFF0068FF);
-  static const Color primaryDarkAccent = Color(0xFF3B82F6);
+  static const Color primaryDarkAccent = Color(0xFF60A5FA);
   static const Color success = Color(0xFF16A34A);
   static const Color warning = Color(0xFFEA580C);
   static const Color danger = Color(0xFFDC2626);
@@ -58,20 +58,43 @@ class AppTheme {
       case 0xFFF0F9FF:
       case 0xFFEBF3FF:
         return const Color(0xFF172554);
+      case 0xFFDBEAFE:
+      case 0xFFE0F2FE:
+        return const Color(0xFF1E3A8A);
       case 0xFFECFDF5:
       case 0xFFF0FDFA:
         return const Color(0xFF0F2922);
+      case 0xFFD1FAE5:
+        return const Color(0xFF134E4A);
       case 0xFFFFF7ED:
       case 0xFFFFFBEB:
         return const Color(0xFF2B1D0E);
+      case 0xFFFEF3C7:
+        return const Color(0xFF3B280E);
       case 0xFFFEF2F2:
         return const Color(0xFF2E1418);
+      case 0xFFFECACA:
+        return const Color(0xFF7F1D1D);
       case 0xFFF5F3FF:
+      case 0xFFEDE9FE:
         return const Color(0xFF211A36);
       default:
         return _darkSurfaceSubtle;
     }
   }
+
+  static Color get onSoftSuccess =>
+      _isDark ? const Color(0xFF6EE7B7) : const Color(0xFF065F46);
+  static Color get onSoftTeal =>
+      _isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+  static Color get onSoftDanger =>
+      _isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
+  static Color get onSoftWarning =>
+      _isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E);
+  static Color get onSoftOrange =>
+      _isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A3412);
+  static Color get onSoftInfo =>
+      _isDark ? const Color(0xFF93C5FD) : const Color(0xFF1E40AF);
 
   static ThemeData get lightTheme {
     final colorScheme = ColorScheme.fromSeed(
@@ -360,6 +383,22 @@ class AppTheme {
           borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
       ),
+      canvasColor: _darkSurface,
+      listTileTheme: const ListTileThemeData(
+        textColor: _darkTextPrimary,
+        iconColor: _darkTextSecondary,
+      ),
+      expansionTileTheme: const ExpansionTileThemeData(
+        textColor: _darkTextPrimary,
+        collapsedTextColor: _darkTextPrimary,
+        iconColor: primaryDarkAccent,
+        collapsedIconColor: _darkTextSecondary,
+      ),
+      tabBarTheme: const TabBarThemeData(
+        labelColor: primaryDarkAccent,
+        unselectedLabelColor: _darkTextSecondary,
+        indicatorColor: primaryDarkAccent,
+      ),
       popupMenuTheme: PopupMenuThemeData(
         color: _darkSurface,
         surfaceTintColor: Colors.transparent,
@@ -390,16 +429,18 @@ class AppSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveIconColor =
+        iconColor == AppTheme.primary ? AppTheme.primaryAdaptive : iconColor;
     return Row(
       children: [
         Container(
           width: 36,
           height: 36,
           decoration: BoxDecoration(
-            color: iconColor.withValues(alpha: AppTheme.isDark ? 0.20 : 0.12),
+            color: effectiveIconColor.withValues(alpha: AppTheme.isDark ? 0.22 : 0.12),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Icon(icon, color: iconColor, size: 20),
+          child: Icon(icon, color: effectiveIconColor, size: 20),
         ),
         const SizedBox(width: 10),
         Expanded(

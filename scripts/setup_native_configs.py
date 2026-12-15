@@ -797,6 +797,35 @@ class MainActivity : FlutterActivity() {{
                             result.success(false)
                         }}
                     }}
+                    "openLockScreenPermissionSettings" -> {{
+                        try {{
+                            val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {{
+                                setClassName(
+                                    "com.miui.securitycenter",
+                                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                                )
+                                putExtra("extra_pkgname", packageName)
+                            }}
+                            startActivity(miuiIntent)
+                            result.success(true)
+                        }} catch (_: Exception) {{
+                            try {{
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {{
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                    }}
+                                }} else {{
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {{
+                                        data = Uri.parse("package:$packageName")
+                                    }}
+                                }}
+                                startActivity(intent)
+                                result.success(true)
+                            }} catch (_: Exception) {{
+                                result.success(false)
+                            }}
+                        }}
+                    }}
                     "openAppNotificationSettings" -> {{
                         try {{
                             val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
@@ -949,6 +978,21 @@ class MainActivity : FlutterActivity() {{
                 }}
                 "isNotificationsTempMuted" -> {{
                     result.success(ZaloKeepAliveService.isNotificationsTempMuted(this))
+                }}
+                "rebindNotificationListener" -> {{
+                    try {{
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {{
+                            val cn = ComponentName(this, ZaloNotificationListenerService::class.java)
+                            android.service.notification.NotificationListenerService.requestRebind(cn)
+                        }}
+                        if (ZaloKeepAliveService.isNotificationsTempMuted(this)) {{
+                            // Keep user mute state as-is, only rebind listener
+                        }}
+                        ZaloKeepAliveService.start(this)
+                        result.success(true)
+                    }} catch (_: Exception) {{
+                        result.success(false)
+                    }}
                 }}
                 "setNotificationsTempMuted" -> {{
                     val muted = call.argument<Boolean>("muted") ?: false
@@ -1265,9 +1309,10 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     val ch = NotificationChannel(
                         AUTO_REPLY_CHANNEL_ID,
                         "Tin nhắn & Phản hồi AI Zalo",
-                        NotificationManager.IMPORTANCE_DEFAULT
+                        NotificationManager.IMPORTANCE_HIGH
                     ).apply {{
                         description = "Hiển thị gọn gàng cả tin nhắn đến và nội dung AI đã tự động trả lời"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         setSound(null, null)
                         enableVibration(false)
                     }}
@@ -1287,6 +1332,10 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 }} else {{
                     "💬 AI đã trả lời: $replyText"
                 }}
+                val muteIntent = Intent(context, ZaloKeepAliveService::class.java).apply {{
+                    action = ZaloKeepAliveService.ACTION_TOGGLE_MUTE_NOTIF
+                }}
+                val mutePi = PendingIntent.getService(context, 102, muteIntent, piFlags)
                 val notif = NotificationCompat.Builder(context, AUTO_REPLY_CHANNEL_ID)
                     .setSmallIcon(context.applicationInfo.icon)
                     .setContentTitle(title)
@@ -1298,6 +1347,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                             .bigText(bigBody)
                             .setSummaryText("$targetName • Đã tự trả lời")
                     )
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .addAction(0, "Tạm tắt T.báo", mutePi)
                     .setAutoCancel(true)
                     .setSilent(true)
                     .apply {{ if (pi != null) setContentIntent(pi) }}
@@ -2370,8 +2422,8 @@ class ZaloKeepAliveService : Service() {{
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .addAction(0, actionLabel, togglePi)
             .apply {{ if (pi != null) setContentIntent(pi) }}
             .build()
