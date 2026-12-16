@@ -979,7 +979,7 @@ class LocalSearchService {
     'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong', 'ket', 'hoat',
     'dien', 'bien', 'su', 'kien', 'noi', 'bat', 'dac', 'biet',
     'xay', 'ra', 'nhi', 'the', 'sao', 'chua', 'het', 'xem',
-    'thoi', 'diem', 'hien', 'tai', 'dao', 'gan', 'day', 'nam', 'ngoai',
+    'thoi', 'diem', 'hien', 'dao', 'gan', 'day', 'nam', 'ngoai',
   };
 
   /// Phân biệt câu hỏi tổng quan ("tháng rồi trường có vụ gì không", "tổng kết hoạt động tháng")

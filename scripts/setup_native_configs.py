@@ -1604,14 +1604,12 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
                 val nowMs = System.currentTimeMillis()
                 val msgStyle = NotificationCompat.MessagingStyle(mePerson)
-                    .setGroupConversation(isGroup)
-                    .apply {{
-                        if (isGroup) setConversationTitle(targetName)
-                        if (incomingSummary.isNotBlank()) {{
-                            addMessage(incomingSummary, nowMs - 1000L, senderPerson)
-                        }}
-                        addMessage("🤖 $replyText", nowMs, mePerson)
-                    }}
+                msgStyle.setGroupConversation(isGroup)
+                if (isGroup) msgStyle.setConversationTitle(targetName)
+                if (incomingSummary.isNotBlank()) {{
+                    msgStyle.addMessage(incomingSummary, nowMs - 1000L, senderPerson)
+                }}
+                msgStyle.addMessage("🤖 $replyText", nowMs, mePerson)
 
                 val cachedZaloPi = cachedZaloIntents[targetName.trim().lowercase()]
                 val openZaloPi = cachedZaloPi ?: run {{
@@ -2754,7 +2752,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }}
 
-        cacheZaloContentIntent(title, notif.contentIntent)
+        cacheZaloContentIntent(title, notification.contentIntent)
         val now = System.currentTimeMillis()
         selfEchoCache.entries.removeIf {{ now - it.value > 120000L }}
         val normTitle = normalizeTitle(title)
