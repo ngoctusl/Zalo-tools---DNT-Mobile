@@ -214,4 +214,21 @@ class StorageService {
       jsonEncode(capped.map((e) => e.toJson()).toList()),
     );
   }
+
+  static const String _kDismissedSignaturesKey = 'dismissed_task_rem_sigs_v1';
+
+  Future<Set<String>> loadDismissedSignatures() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_kDismissedSignaturesKey);
+    if (list == null || list.isEmpty) return <String>{};
+    return list.toSet();
+  }
+
+  Future<void> saveDismissedSignatures(Set<String> signatures) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = signatures.toList();
+    final trimmed =
+        list.length > 400 ? list.sublist(list.length - 400) : list;
+    await prefs.setStringList(_kDismissedSignaturesKey, trimmed);
+  }
 }

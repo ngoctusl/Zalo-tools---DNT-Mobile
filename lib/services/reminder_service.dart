@@ -25,6 +25,7 @@ class ReminderService {
   void Function(String targetName)? onAcknowledgeTarget;
   final List<Timer> _urgentVoiceTimers = [];
   final Map<String, List<Timer>> _urgentTimersByTarget = {};
+  final Map<int, List<Timer>> _urgentTimersByBaseId = {};
   final Map<String, int> _urgentBaseIdByTarget = {};
   final Map<String, DateTime> _acknowledgedUntilByTarget = {};
   List<ReminderItem> _trackedReminders = const [];
@@ -155,7 +156,7 @@ class ReminderService {
     _foregroundTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       final now = DateTime.now();
       for (final item in _trackedReminders) {
-        if (!item.enabled || !item.alertMode.usesVoice) continue;
+        if (!item.enabled || item.isClosed || !item.alertMode.usesVoice) continue;
         final baseTrigger = _nextTriggerForForeground(item, now);
         if (baseTrigger == null) continue;
 
@@ -603,6 +604,7 @@ class ReminderService {
           );
         });
         _urgentVoiceTimers.add(timer);
+        _urgentTimersByBaseId.putIfAbsent(baseId, () => <Timer>[]).add(timer);
         if (tKey.isNotEmpty) {
           _urgentTimersByTarget.putIfAbsent(tKey, () => <Timer>[]).add(timer);
         }
@@ -667,7 +669,7 @@ class ReminderService {
     _urgentRepeatEnabled = urgentRepeatEnabled;
     _urgentRepeatIntervalMinutes = urgentRepeatIntervalMinutes.clamp(1, 30);
     await cancelReminder(item.notificationId);
-    if (!item.enabled) return false;
+    if (!item.enabled || item.isClosed) return false;
 
     var target = item.triggerAt;
     final now = DateTime.now();
@@ -725,7 +727,28 @@ class ReminderService {
     return anyScheduled;
   }
 
-  Future<void> cancelReminder(int notificationId) async {
+  Future<void> cancelReminder(int notificationId, {String? sourceTarget}) async {
+    final baseTimers = _urgentTimersByBaseId.remove(notificationId);
+    if (baseTimers != null) {
+      for (final t in baseTimers) {
+        try {
+          t.cancel();
+        } catch (_) {}
+        _urgentVoiceTimers.remove(t);
+      }
+    }
+    final tKey = (sourceTarget ?? '').trim().toLowerCase();
+    if (tKey.isNotEmpty) {
+      final targetTimers = _urgentTimersByTarget.remove(tKey);
+      if (targetTimers != null) {
+        for (final t in targetTimers) {
+          try {
+            t.cancel();
+          } catch (_) {}
+          _urgentVoiceTimers.remove(t);
+        }
+      }
+    }
     for (var k = 0; k < 3; k++) {
       try {
         await _plugin.cancel(notificationId + k);
@@ -738,7 +761,18 @@ class ReminderService {
     AppSettings settings,
   ) async {
     await initialize();
-    _trackedReminders = List<ReminderItem>.from(items);
+    _trackedReminders =
+        items.where((i) => i.enabled && !i.isClosed).toList();
+    if (_trackedReminders.isEmpty) {
+      for (final t in _urgentVoiceTimers) {
+        try {
+          t.cancel();
+        } catch (_) {}
+      }
+      _urgentVoiceTimers.clear();
+      _urgentTimersByTarget.clear();
+      _urgentTimersByBaseId.clear();
+    }
     _speechRate = settings.ttsSpeechRate;
     _audioStream = settings.ttsAudioStream;
     _boostDb = settings.ttsBoostDb;
@@ -750,7 +784,7 @@ class ReminderService {
     } catch (_) {}
     var count = 0;
     for (final item in items) {
-      if (item.enabled) {
+      if (item.enabled && !item.isClosed) {
         final ok = await scheduleReminder(
           item,
           speechRate: settings.ttsSpeechRate,

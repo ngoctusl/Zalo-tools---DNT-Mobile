@@ -79,6 +79,7 @@ class AppController extends ChangeNotifier {
   List<MonitoredTarget> targets = [];
   List<ZaloMessage> messages = [];
   List<WorkTask> tasks = [];
+  final Set<String> _dismissedSignatures = <String>{};
   List<ReminderItem> reminders = [];
   List<FileAnalysis> fileAnalyses = [];
   List<AppNotificationLog> notificationLogs = [];
@@ -206,6 +207,9 @@ class AppController extends ChangeNotifier {
     unawaited(_seedLocalSearchIndex());
     tasks = await _storage.loadTasks();
     reminders = await _storage.loadReminders();
+    _dismissedSignatures
+      ..clear()
+      ..addAll(await _storage.loadDismissedSignatures());
     fileAnalyses = await _storage.loadFileAnalyses();
     notificationLogs = await _storage.loadNotificationLogs();
     aiChatMessages = await _storage.loadAiChatMessages();
@@ -1440,16 +1444,125 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  String _normalizeTitleKey(String raw) {
+    return LocalSearchService.normalizeVi(raw)
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  bool _areTitlesSimilar(String a, String b) {
+    final na = _normalizeTitleKey(a);
+    final nb = _normalizeTitleKey(b);
+    if (na.isEmpty || nb.isEmpty) return false;
+    if (na == nb) return true;
+    final shorter = na.length <= nb.length ? na : nb;
+    final longer = na.length <= nb.length ? nb : na;
+    if (shorter.length >= 8 && longer.contains(shorter)) return true;
+    final tokA = na.split(' ').where((t) => t.length >= 2).toSet();
+    final tokB = nb.split(' ').where((t) => t.length >= 2).toSet();
+    if (tokA.isEmpty || tokB.isEmpty) return false;
+    final inter = tokA.intersection(tokB).length;
+    final minLen = tokA.length < tokB.length ? tokA.length : tokB.length;
+    if (minLen >= 2 && inter / minLen >= 0.78) return true;
+    final union = tokA.union(tokB).length;
+    return union > 0 && inter / union >= 0.68;
+  }
+
+  String _taskDismissSig(String sourceTarget, String title) {
+    return 'task::${_normalizeTitleKey(sourceTarget)}::${_normalizeTitleKey(title)}';
+  }
+
+  String _reminderDismissSig(
+    String sourceTarget,
+    String title,
+    DateTime scheduledAt,
+  ) {
+    final day =
+        '${scheduledAt.year}-${scheduledAt.month.toString().padLeft(2, '0')}-${scheduledAt.day.toString().padLeft(2, '0')}';
+    return 'rem::${_normalizeTitleKey(sourceTarget)}::$day::${_normalizeTitleKey(title)}';
+  }
+
+  bool _isTaskDismissed(String sourceTarget, String title) {
+    final prefix = 'task::${_normalizeTitleKey(sourceTarget)}::';
+    for (final sig in _dismissedSignatures) {
+      if (!sig.startsWith(prefix)) continue;
+      final savedTitle = sig.substring(prefix.length);
+      if (_areTitlesSimilar(savedTitle, title)) return true;
+    }
+    return false;
+  }
+
+  bool _isReminderDismissed(
+    String sourceTarget,
+    String title,
+    DateTime scheduledAt,
+  ) {
+    final day =
+        '${scheduledAt.year}-${scheduledAt.month.toString().padLeft(2, '0')}-${scheduledAt.day.toString().padLeft(2, '0')}';
+    final prefix = 'rem::${_normalizeTitleKey(sourceTarget)}::$day::';
+    for (final sig in _dismissedSignatures) {
+      if (!sig.startsWith(prefix)) continue;
+      final savedTitle = sig.substring(prefix.length);
+      if (_areTitlesSimilar(savedTitle, title)) return true;
+    }
+    return _isTaskDismissed(sourceTarget, title);
+  }
+
+  Future<void> _recordDismissedSignature(String sig) async {
+    if (sig.trim().isEmpty) return;
+    if (_dismissedSignatures.add(sig)) {
+      await _storage.saveDismissedSignatures(_dismissedSignatures);
+    }
+  }
+
+  Future<void> _mergeExtractedTasks(List<WorkTask> incoming) async {
+    if (incoming.isEmpty) return;
+    final toAdd = <WorkTask>[];
+    for (final item in incoming) {
+      if (item.title.trim().isEmpty) continue;
+      if (_isTaskDismissed(item.sourceTarget, item.title)) continue;
+      final dupExisting = tasks.any((existing) =>
+          existing.sourceTarget.trim().toLowerCase() ==
+              item.sourceTarget.trim().toLowerCase() &&
+          _areTitlesSimilar(existing.title, item.title));
+      if (dupExisting) continue;
+      final dupIncoming = toAdd.any((prev) =>
+          prev.sourceTarget.trim().toLowerCase() ==
+              item.sourceTarget.trim().toLowerCase() &&
+          _areTitlesSimilar(prev.title, item.title));
+      if (dupIncoming) continue;
+      toAdd.add(item);
+    }
+    if (toAdd.isNotEmpty) {
+      tasks = [...toAdd, ...tasks];
+      await _storage.saveTasks(tasks);
+    }
+  }
+
   Future<void> _mergeExtractedReminders(List<ReminderItem> incoming) async {
     if (incoming.isEmpty) return;
     var added = 0;
     for (final item in incoming) {
+      if (item.title.trim().isEmpty) continue;
+      if (_isReminderDismissed(
+          item.sourceTarget, item.title, item.scheduledAt)) {
+        continue;
+      }
+      // Không tạo lịch nhắc nếu công việc tương ứng đã hoàn thành hoặc đã hủy
+      final closedTaskExists = tasks.any((t) =>
+          t.isClosed &&
+          t.sourceTarget.trim().toLowerCase() ==
+              item.sourceTarget.trim().toLowerCase() &&
+          _areTitlesSimilar(t.title, item.title));
+      if (closedTaskExists) continue;
+
       final duplicate = reminders.any((existing) =>
-          existing.sourceTarget.toLowerCase() ==
-              item.sourceTarget.toLowerCase() &&
-          existing.title.toLowerCase() == item.title.toLowerCase() &&
+          existing.sourceTarget.trim().toLowerCase() ==
+              item.sourceTarget.trim().toLowerCase() &&
+          _areTitlesSimilar(existing.title, item.title) &&
           existing.scheduledAt.difference(item.scheduledAt).abs().inMinutes <=
-              5);
+              30);
       if (duplicate) continue;
       reminders = [item, ...reminders];
       added++;
@@ -2037,8 +2150,7 @@ class AppController extends ChangeNotifier {
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
-        tasks = [...result.tasks, ...tasks];
-        await _storage.saveTasks(tasks);
+        await _mergeExtractedTasks(result.tasks);
       }
       if (target.alertLevel.shouldAnalyzeAndSchedule &&
           result.reminders.isNotEmpty) {
@@ -2619,8 +2731,7 @@ class AppController extends ChangeNotifier {
       );
 
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.tasks.isNotEmpty) {
-        tasks = [...result.tasks, ...tasks];
-        await _storage.saveTasks(tasks);
+        await _mergeExtractedTasks(result.tasks);
       }
       if (target.alertLevel.shouldAnalyzeAndSchedule && result.reminders.isNotEmpty) {
         await _mergeExtractedReminders(result.reminders);
@@ -2921,8 +3032,7 @@ class AppController extends ChangeNotifier {
             ),
           );
         }
-        tasks = [...newTasks, ...tasks];
-        await _storage.saveTasks(tasks);
+        await _mergeExtractedTasks(newTasks);
       }
 
       if (targetLevel.shouldAnalyzeAndSchedule && res.reminders.isNotEmpty) {
@@ -3173,7 +3283,10 @@ class AppController extends ChangeNotifier {
     final target = reminders.where((r) => r.id == id).toList();
     if (newStatus != ReminderStatus.active) {
       for (final r in target) {
-        await _reminderService.cancelReminder(r.notificationId);
+        await _reminderService.cancelReminder(
+          r.notificationId,
+          sourceTarget: r.sourceTarget,
+        );
       }
     }
     reminders = reminders
@@ -3192,7 +3305,13 @@ class AppController extends ChangeNotifier {
   Future<void> deleteReminder(String id) async {
     final target = reminders.where((r) => r.id == id).toList();
     for (final r in target) {
-      await _reminderService.cancelReminder(r.notificationId);
+      await _reminderService.cancelReminder(
+        r.notificationId,
+        sourceTarget: r.sourceTarget,
+      );
+      await _recordDismissedSignature(
+        _reminderDismissSig(r.sourceTarget, r.title, r.scheduledAt),
+      );
     }
     reminders = reminders.where((r) => r.id != id).toList();
     await _storage.saveReminders(reminders);
@@ -3202,8 +3321,15 @@ class AppController extends ChangeNotifier {
 
   Future<void> clearAllReminders() async {
     for (final r in reminders) {
-      await _reminderService.cancelReminder(r.notificationId);
+      await _reminderService.cancelReminder(
+        r.notificationId,
+        sourceTarget: r.sourceTarget,
+      );
+      _dismissedSignatures.add(
+        _reminderDismissSig(r.sourceTarget, r.title, r.scheduledAt),
+      );
     }
+    await _storage.saveDismissedSignatures(_dismissedSignatures);
     reminders = [];
     await _storage.saveReminders(reminders);
     await _reminderService.rescheduleAll(reminders, settings);
@@ -5305,26 +5431,97 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _syncLinkedRemindersForClosedTask(
+    WorkTask task, {
+    required ReminderStatus targetStatus,
+    bool recordDismissed = false,
+  }) async {
+    if (recordDismissed) {
+      await _recordDismissedSignature(
+        _taskDismissSig(task.sourceTarget, task.title),
+      );
+    }
+    var changed = false;
+    final srcLow = task.sourceTarget.trim().toLowerCase();
+    final updated = <ReminderItem>[];
+    for (final r in reminders) {
+      final sameSrc = srcLow.isEmpty ||
+          r.sourceTarget.trim().toLowerCase() == srcLow;
+      if (!r.isClosed && sameSrc && _areTitlesSimilar(r.title, task.title)) {
+        await _reminderService.cancelReminder(
+          r.notificationId,
+          sourceTarget: r.sourceTarget,
+        );
+        if (recordDismissed) {
+          _dismissedSignatures.add(
+            _reminderDismissSig(r.sourceTarget, r.title, r.scheduledAt),
+          );
+        }
+        updated.add(r.copyWith(status: targetStatus, enabled: false));
+        changed = true;
+      } else {
+        updated.add(r);
+      }
+    }
+    if (changed) {
+      reminders = updated;
+      if (recordDismissed) {
+        await _storage.saveDismissedSignatures(_dismissedSignatures);
+      }
+      await _storage.saveReminders(reminders);
+      await _reminderService.rescheduleAll(reminders, settings);
+    }
+  }
+
   Future<void> updateTaskStatus(String taskId, TaskStatus newStatus) async {
+    final matched = tasks.where((t) => t.id == taskId).toList();
     tasks = tasks
         .map((t) => t.id == taskId ? t.copyWith(status: newStatus) : t)
         .toList();
     await _storage.saveTasks(tasks);
+    if (newStatus == TaskStatus.done || newStatus == TaskStatus.cancelled) {
+      for (final t in matched) {
+        await _syncLinkedRemindersForClosedTask(
+          t,
+          targetStatus: newStatus == TaskStatus.done
+              ? ReminderStatus.completed
+              : ReminderStatus.cancelled,
+          recordDismissed: newStatus == TaskStatus.cancelled,
+        );
+      }
+    }
     notifyListeners();
   }
 
   Future<void> toggleTaskCompleted(String taskId) async {
+    final matched = tasks.where((t) => t.id == taskId).toList();
     tasks = tasks
         .map((t) =>
             t.id == taskId ? t.copyWith(isCompleted: !t.isCompleted) : t)
         .toList();
     await _storage.saveTasks(tasks);
+    for (final t in matched) {
+      if (!t.isCompleted) {
+        await _syncLinkedRemindersForClosedTask(
+          t,
+          targetStatus: ReminderStatus.completed,
+        );
+      }
+    }
     notifyListeners();
   }
 
   Future<void> deleteTask(String taskId) async {
+    final matched = tasks.where((t) => t.id == taskId).toList();
     tasks = tasks.where((t) => t.id != taskId).toList();
     await _storage.saveTasks(tasks);
+    for (final t in matched) {
+      await _syncLinkedRemindersForClosedTask(
+        t,
+        targetStatus: ReminderStatus.cancelled,
+        recordDismissed: true,
+      );
+    }
     notifyListeners();
   }
 
