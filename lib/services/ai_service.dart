@@ -643,7 +643,8 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         - Nếu đối phương hỏi về TÌNH HÌNH CHUNG CỦA TRƯỜNG / CƠ QUAN (lịch họp, công văn, thi đua, lịch dạy, nghỉ lễ, thông báo chung...): BẮT BUỘC tra kỹ mục NGUỒN THÔNG TIN CHUNG / NHÓM TRƯỜNG & DỮ LIỆU DÙNG CHUNG ở trên để trả lời chính xác, đúng ngày giờ; nếu chưa thấy thông báo trong dữ liệu thì nói rõ chưa thấy thông báo chứ không bịa.
         - Nếu đối phương hỏi về VIỆC RIÊNG CỦA HỌ: đối chiếu Dữ liệu riêng & lịch sử chat với họ (và các mục có tên họ trong văn bản trường).
         - Nếu đối phương hỏi về VIỆC / LỊCH TRÌNH CỦA TÔI (chủ máy): đối chiếu mục LỊCH VIỆC & NHẮC HẸN CỦA TÔI và Hồ sơ cá nhân của Tôi.
-     6) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction */'''},
+     6) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction
+     7) PHONG CÁCH NGƯỜI THẬT: Viết ngắn gọn tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu rõ ý), đúng nhịp xưng hô. TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG mở đầu máy móc ("Xin chào, tôi đã nhận được...", "Cảm ơn bạn đã nhắn tin..."), KHÔNG liệt kê gạch đầu dòng trong tin nhắn thường trừ khi cần báo nhiều mốc lịch/đầu việc cụ thể. */'''},
   "suggestedReply": null
 }
 ''';
@@ -1624,4 +1625,54 @@ class _ApiCallOutput {
   final String apiName;
 
   const _ApiCallOutput({required this.text, required this.apiName});
+
+  /// Soạn 1 tin nhắn hỏi thăm chủ động tự nhiên (1-2 câu) theo đúng phong cách giao tiếp,
+  /// khung giờ hiện tại và mạch trò chuyện gần nhất (kể cả khi đối phương chưa trả lời tin trước).
+  Future<({String text, String usedApiName})> generateProactiveCheckInMessage({
+    required AppSettings settings,
+    required MonitoredTarget target,
+    required List<ZaloMessage> recentMessages,
+    DateTime? now,
+  }) async {
+    final current = now ?? DateTime.now();
+    final timeStr =
+        '${current.hour.toString().padLeft(2, '0')}:${current.minute.toString().padLeft(2, '0')} ngày ${current.day}/${current.month}/${current.year}';
+    final recentText = recentMessages.isEmpty
+        ? '(Chưa có lịch sử chat gần đây)'
+        : recentMessages
+            .reversed
+            .take(6)
+            .toList()
+            .reversed
+            .map((m) => '- ${m.isSelf ? "Tôi" : m.sender}: ${m.text.trim()}')
+            .join('\n');
+
+    final userPrompt = '''
+Bạn đang thay mặt chủ máy (Tôi) soạn ĐÚNG 1 tin nhắn Zalo hỏi thăm/mở đầu tự nhiên để duy trì kết nối với "${target.name}" (${target.isGroup ? 'nhóm' : 'cá nhân'}).
+- Thời gian hiện tại: $timeStr
+${target.myRoleNote.trim().isNotEmpty ? '- Vai trò của Tôi: ${target.myRoleNote.trim()}' : ''}
+${target.aiPersonaNotes.trim().isNotEmpty ? '- Hồ sơ phong cách & xưng hô đã học (BẮT BUỘC giữ đúng): ${target.aiPersonaNotes.trim()}' : ''}
+${target.proactiveCheckInTopic.trim().isNotEmpty ? '- Chủ đề / gợi ý hỏi thăm: ${target.proactiveCheckInTopic.trim()}' : ''}
+- Một vài tin nhắn gần đây nhất:
+$recentText
+
+QUY TẮC BẮT BUỘC:
+1) Viết đúng 1-2 câu ngắn gọn, ấm áp, có ý nghĩa và tự nhiên như người Việt gõ Zalo hằng ngày.
+2) Dùng chính xác cặp xưng hô, giọng điệu phù hợp với hồ sơ giao tiếp ở trên.
+3) Nếu tin nhắn trước là của Tôi mà đối phương chưa trả lời: hỏi thăm nhẹ nhàng sang ý mới hợp khung giờ hiện tại, TUYỆT ĐỐI KHÔNG trách móc, KHÔNG dồn dập, KHÔNG lặp lại đúng nguyên văn câu đã nhắn trước đó.
+4) TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG giải thích, KHÔNG bọc dấu ngoặc kép hay markdown. Chỉ trả về đúng nội dung tin nhắn sẽ gửi.
+''';
+
+    final res = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: userPrompt,
+      taskSlot: AiTaskSlot.autoReply,
+      temperature: 0.75,
+    );
+    final cleaned = res.text
+        .trim()
+        .replaceAll(RegExp(r'^["“”]+|["“”]+$'), '')
+        .trim();
+    return (text: cleaned, usedApiName: res.usedApiName);
+  }
 }

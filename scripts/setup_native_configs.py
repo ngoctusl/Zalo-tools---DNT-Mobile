@@ -1155,6 +1155,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
     data class NativeTarget(
         val name: String,
+        val isGroup: Boolean,
         val isMonitored: Boolean,
         val autoReplyEnabled: Boolean,
         val autoReplyMode: String,
@@ -1183,6 +1184,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         private val recentDedup = ConcurrentHashMap<String, Long>()
         private val selfEchoCache = ConcurrentHashMap<String, Long>()
         private val lastNativeReplyAt = ConcurrentHashMap<String, Long>()
+        private val lastSubstantiveAt = ConcurrentHashMap<String, Long>()
+        private val lastLocalQuickReplyAt = ConcurrentHashMap<String, Long>()
         private val nativeHistory = ConcurrentHashMap<String, MutableList<String>>()
         private val debounceBuffers = ConcurrentHashMap<String, MutableList<BufferedMsg>>()
         private val debounceTasks = ConcurrentHashMap<String, ScheduledFuture<*>>()
@@ -1670,6 +1673,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     targetsList.add(
                         NativeTarget(
                             name = name,
+                            isGroup = o.optBoolean("isGroup", false),
                             isMonitored = o.optBoolean("isMonitored", false),
                             autoReplyEnabled = o.optBoolean("autoReplyEnabled", false),
                             autoReplyMode = o.optString("autoReplyMode", "whenNeeded"),
@@ -1875,6 +1879,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if (target.autoReplyPrompt.isNotEmpty()) {{
             sb.append("5. Kịch bản hướng dẫn: ").append(target.autoReplyPrompt).append("\\n")
         }}
+        sb.append("6. Viết ngắn gọn tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu rõ ý), đúng nhịp xưng hô. TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG mở đầu máy móc như 'Xin chào, tôi đã nhận được...'.\\n")
         sb.append("CHỈ trả về đúng nội dung tin nhắn sẽ gửi bằng tiếng Việt (không giải thích, không bọc dấu ngoặc kép, không markdown). Nếu không cần trả lời thì trả về đúng: NO_REPLY")
 
         val prompt = sb.toString()
@@ -1968,6 +1973,176 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         return null
     }}
 
+    private fun normalizeViSimple(raw: String): String {{
+        val nfd = java.text.Normalizer.normalize(raw.lowercase().replace('đ', 'd'), java.text.Normalizer.Form.NFD)
+        return nfd.replace(Regex("\\\\p{{InCombiningDiacriticalMarks}}+"), "")
+            .replace(Regex("[^a-z0-9\\\\s?]"), " ")
+            .replace(Regex("\\\\s+"), " ")
+            .trim()
+    }}
+
+    private fun isPotentialBurstStarterNative(text: String): Boolean {{
+        val norm = normalizeViSimple(text).replace("?", "").trim()
+        if (norm.isEmpty() || norm.length > 16) return false
+        return Regex("^(e+|eh+|ey+|nay|alo+|a lo+|oi+|oii+|ban oi|anh oi|chi oi|em oi|thay oi|co oi|tu oi|thay tu oi|anh tu oi)$").matches(norm)
+    }}
+
+    private fun isSubstantiveNative(raw: String): Boolean {{
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        val noSym = trimmed.replace(Regex("[\\\\s\\\\p{{P}}\\\\p{{S}}]"), "")
+        if (noSym.isEmpty()) return false
+        val norm = normalizeViSimple(trimmed)
+        if (norm.isEmpty()) return false
+        val workRegex = Regex("(truong|thcs|lich|hop|thi dua|bao cao|cong van|ke hoach|nghi|day|lop|hoc sinh|to |chuyen mon|giao vien|\\\\bgv\\\\b|bgh|hieu truong|nop|han|may gio|khi nao|o dau|bao nhieu|chuyen tien|stk|tai khoan|gui file|tai lieu|diem|thi|kiem tra|phu huynh|cong doan|chi bo|so |ngay |thang |nam |tuan |mai |hom nay|chieu nay|sang mai|toi nay|thu [2-7]|chu nhat|\\\\d{{1,2}}[:h]\\\\d{{0,2}}|\\\\d{{1,2}}/\\\\d{{1,2}})")
+        if (workRegex.containsMatchIn(norm)) return true
+        val cleanNoQ = norm.replace("?", "").trim()
+        val calloutRe = Regex("^(e+|eh+|ey+|nay|alo+|a lo+|oi+|oii+|ban oi|anh oi|chi oi|em oi|thay oi|co oi|tu oi|thay tu oi|anh tu oi|em tu oi|bac oi|chu oi|sep oi|co day khong|co o day khong|ranh khong|ranh ko|co ranh ko|ban khong|ban ko|ngu chua|day chua)$")
+        val greetRe = Regex("^(chao|chao buoi sang|chao buoi trua|chao buoi chieu|chao buoi toi|chao ngay moi|hello|hi|hey|chao anh|chao chi|chao em|chao thay|chao co|chao ban|em chao anh|em chao chi|em chao thay|em chao co|con chao|chau chao|good morning|morning)$")
+        val thanksRe = Regex("^(cam on|cam on nhieu|cam on nhe|cam on nha|cam on anh|cam on chi|cam on em|cam on thay|cam on co|cam on ban|em cam on|em cam on anh|em cam on chi|em cam on thay|em cam on co|minh cam on|thanks|thank you|thank|tks|da cam on)$")
+        val gnRe = Regex("^(ngu ngon|chuc ngu ngon|ngu ngon nhe|ngu ngon nha|ngu som di|g9|good night|chuc anh ngu ngon|chuc chi ngu ngon|chuc em ngu ngon|chuc thay ngu ngon|chuc ban ngu ngon)$")
+        val mealRe = Regex("^(an com chua|an gi chua|an sang chua|an trua chua|an toi chua|dang lam gi day|dang lam gi the|dang lam gi vay|lam gi day|lam gi the)$")
+        val ackRe = Regex("^(ok|oke|okay|okie|okela|ok nhe|ok nha|ok anh|ok chi|ok em|ok ban|ok thay|u|uh|uhm|um|uk|ukm|vang|da|da vang|da ok|da em cam on|da ro|da biet|da nhan|ro roi|biet roi|duoc roi|dc roi|tot qua|hay qua|tuyet voi|nhat tri|dong y|haha|hihi|hehe|kaka|huhu|kkk|hi|he|lol)+$")
+        if (trimmed.contains("?") && !calloutRe.matches(cleanNoQ) && !mealRe.matches(cleanNoQ)) return true
+        if (norm.length > 28) return true
+        return !(calloutRe.matches(cleanNoQ) || greetRe.matches(cleanNoQ) || thanksRe.matches(cleanNoQ) || gnRe.matches(cleanNoQ) || mealRe.matches(cleanNoQ) || ackRe.matches(cleanNoQ))
+    }}
+
+    /**
+     * Phản hồi nhanh nội bộ 0-token ở nền Kotlin:
+     * - Trả về null -> BẮT BUỘC đẩy lên API AI thật (khi có nội dung thật / batch nhiều tin có nghĩa / đang trong mạch 3 phút).
+     * - Trả về Pair("NO_REPLY", "Local 0-Token") -> bỏ qua im lặng, 0 API.
+     * - Trả về Pair(replyText, "Local 0-Token") -> gửi ngay, 0 API.
+     */
+    private fun tryLocalQuickReply(
+        target: NativeTarget,
+        batch: List<BufferedMsg>,
+        settingsJson: JSONObject
+    ): Pair<String, String>? {{
+        if (batch.isEmpty()) return Pair("NO_REPLY", "Local 0-Token")
+        val tKey = normalizeTitle(target.name)
+        val now = System.currentTimeMillis()
+
+        // 1. Chỉ cần 1 tin trong batch có nội dung thật hoặc chứa thẻ file/ảnh -> luôn gọi AI thật
+        for (m in batch) {{
+            if (m.text.contains("[Hình ảnh]") || m.text.contains("[File]") || m.text.contains("[Tệp]") || isSubstantiveNative(m.text)) {{
+                lastSubstantiveAt[tKey] = now
+                return null
+            }}
+        }}
+        val combined = batch.joinToString(" ") {{ it.text.trim() }}.trim()
+        if (batch.size > 1 && isSubstantiveNative(combined)) {{
+            lastSubstantiveAt[tKey] = now
+            return null
+        }}
+
+        // 2. Đang trong mạch hội thoại có nghĩa (3 phút gần nhất) -> lên AI thật để hiểu ngữ cảnh
+        val prevSub = lastSubstantiveAt[tKey] ?: 0L
+        if (prevSub > 0L && (now - prevSub) <= 180_000L) {{
+            return null
+        }}
+
+        val lastText = batch.last().text.trim()
+        val noSym = lastText.replace(Regex("[\\\\s\\\\p{{P}}\\\\p{{S}}]"), "")
+        val norm = normalizeViSimple(lastText).replace("?", "").trim()
+        val ackRe = Regex("^(ok|oke|okay|okie|okela|ok nhe|ok nha|ok anh|ok chi|ok em|ok ban|ok thay|u|uh|uhm|um|uk|ukm|vang|da|da vang|da ok|da em cam on|da ro|da biet|da nhan|ro roi|biet roi|duoc roi|dc roi|tot qua|hay qua|tuyet voi|nhat tri|dong y|haha|hihi|hehe|kaka|huhu|kkk|hi|he|lol)+$")
+        if (noSym.isEmpty() || ackRe.matches(norm)) {{
+            return Pair("NO_REPLY", "Local 0-Token")
+        }}
+
+        // 3. Trong nhóm đông người: không nhảy vào đáp tiếng gọi chung nếu không nhắc tới chủ máy
+        if (target.isGroup && target.autoReplyMode != "always") {{
+            val userDisplay = normalizeViSimple(settingsJson.optString("userDisplayName", ""))
+            val given = userDisplay.split(" ").lastOrNull {{ it.length >= 2 }} ?: ""
+            val mentionsMe = norm.contains("thay tu") || norm.contains("anh tu") || norm.contains("tu oi") ||
+                (given.isNotEmpty() && Regex("\\\\b" + Regex.escape(given) + "\\\\b").containsMatchIn(norm))
+            if (!mentionsMe) return Pair("NO_REPLY", "Local 0-Token")
+        }}
+
+        // 4. Chống lặp cục bộ trong 45 giây
+        val prevLocal = lastLocalQuickReplyAt[tKey] ?: 0L
+        if (now - prevLocal < 45_000L) {{
+            return Pair("NO_REPLY", "Local 0-Token")
+        }}
+
+        // 5. Xác định phong cách & xưng hô từ tên + vai trò + hồ sơ đã học
+        val profile = normalizeViSimple("${{target.name}} ${{target.myRoleNote}} ${{target.aiPersonaNotes}}")
+        var selfP = "mình"
+        var otherP = "bạn"
+        var formal = false
+        var intimate = false
+        var isParent = false
+        var isStudent = false
+        when {{
+            Regex("(vo|ba xa|vk|gia dinh|nguoi yeu|chong)").containsMatchIn(profile) -> {{ selfP = "anh"; otherP = "em"; intimate = true }}
+            Regex("(hieu truong|pho hieu truong|pht|bgh|lanh dao|phong gd|so gd|sep|cap tren|chi bo)").containsMatchIn(profile) -> {{
+                selfP = "em"; otherP = if (profile.contains("co ")) "cô" else if (profile.contains("thay")) "thầy" else "anh/chị"; formal = true
+            }}
+            Regex("(phu huynh|phhs|bo |me |cha me)").containsMatchIn(profile) -> {{ selfP = "tôi"; otherP = "phụ huynh"; formal = true; isParent = true }}
+            Regex("(hoc sinh|lop |hs |tro )").containsMatchIn(profile) -> {{ selfP = "thầy"; otherP = "em"; isStudent = true }}
+            Regex("(xung em|goi thay|thay )").containsMatchIn(profile) -> {{ selfP = "em"; otherP = "thầy"; formal = true }}
+            Regex("(xung em|goi co|co )").containsMatchIn(profile) -> {{ selfP = "em"; otherP = "cô"; formal = true }}
+            Regex("(xung em|goi chi|chi )").containsMatchIn(profile) -> {{ selfP = "em"; otherP = "chị"; formal = true }}
+            Regex("(xung em|goi anh|anh )").containsMatchIn(profile) -> {{ selfP = "em"; otherP = "anh"; formal = true }}
+            Regex("(xung anh|goi em|em )").containsMatchIn(profile) -> {{ selfP = "anh"; otherP = "em" }}
+            Regex("(xung chau|goi bac|goi chu|bac |chu )").containsMatchIn(profile) -> {{ selfP = "cháu"; otherP = if (profile.contains("bac")) "bác" else "chú"; formal = true }}
+        }}
+
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val seed = ((now / 1000L).toInt() + target.name.length) and 0x7fffffff
+
+        val calloutRe = Regex("^(e+|eh+|ey+|nay|alo+|a lo+|oi+|oii+|ban oi|anh oi|chi oi|em oi|thay oi|co oi|tu oi|thay tu oi|anh tu oi|em tu oi|bac oi|chu oi|sep oi|co day khong|co o day khong|ranh khong|ranh ko|co ranh ko|ban khong|ban ko|ngu chua|day chua)$")
+        val greetRe = Regex("^(chao|chao buoi sang|chao buoi trua|chao buoi chieu|chao buoi toi|chao ngay moi|hello|hi|hey|chao anh|chao chi|chao em|chao thay|chao co|chao ban|em chao anh|em chao chi|em chao thay|em chao co|con chao|chau chao|good morning|morning)$")
+        val thanksRe = Regex("^(cam on|cam on nhieu|cam on nhe|cam on nha|cam on anh|cam on chi|cam on em|cam on thay|cam on co|cam on ban|em cam on|em cam on anh|em cam on chi|em cam on thay|em cam on co|minh cam on|thanks|thank you|thank|tks|da cam on)$")
+        val gnRe = Regex("^(ngu ngon|chuc ngu ngon|ngu ngon nhe|ngu ngon nha|ngu som di|g9|good night|chuc anh ngu ngon|chuc chi ngu ngon|chuc em ngu ngon|chuc thay ngu ngon|chuc ban ngu ngon)$")
+        val mealRe = Regex("^(an com chua|an gi chua|an sang chua|an trua chua|an toi chua|dang lam gi day|dang lam gi the|dang lam gi vay|lam gi day|lam gi the)$")
+
+        val reply: String? = when {{
+            calloutRe.matches(norm) -> when {{
+                norm.contains("ngu chua") -> if (formal) "Dạ $selfP chưa ngủ ạ, có việc gì thế $otherP?" else if (intimate) "$selfP chưa ngủ, sao thế $otherP?" else "Chưa ngủ đâu, có chuyện gì thế?"
+                isParent -> listOf("Vâng, thầy nghe đây ạ. Phụ huynh có việc gì cần trao đổi ạ?", "Vâng ạ, có việc gì thế phụ huynh?")[seed % 2]
+                isStudent -> listOf("Ơi em, có chuyện gì thế?", "Thầy nghe đây, có việc gì vậy em?")[seed % 2]
+                formal -> listOf("Dạ $selfP nghe đây ạ.", "Dạ vâng, có việc gì thế $otherP?")[seed % 2]
+                intimate -> listOf("Ơi $otherP, sao thế?", "Ơi, $selfP nghe đây.")[seed % 2]
+                selfP == "anh" && otherP == "em" -> listOf("Ơi em, có việc gì thế?", "Anh nghe đây, sao thế em?")[seed % 2]
+                else -> listOf("Ơi, gì thế?", "Nghe đây, có chuyện gì thế?", "Ơi, sao đấy?")[seed % 3]
+            }}
+            greetRe.matches(norm) -> {{
+                val part = if (hour < 11) "buổi sáng vui vẻ" else if (hour < 14) "buổi trưa vui vẻ" else if (hour < 18) "buổi chiều vui vẻ" else "buổi tối vui vẻ"
+                when {{
+                    isParent -> "Chào phụ huynh ạ, chúc gia đình $part ạ."
+                    isStudent -> "Chào em nhé, có việc gì thế em?"
+                    formal -> "Dạ $selfP chào $otherP ạ!"
+                    intimate -> "Chào $otherP nhé, chúc $otherP $part!"
+                    else -> "Chào $otherP nhé!"
+                }}
+            }}
+            thanksRe.matches(norm) -> when {{
+                isParent -> "Dạ không có gì đâu phụ huynh ạ."
+                isStudent -> "Ừ không có gì đâu em nhé."
+                formal -> "Dạ không có gì đâu $otherP ạ."
+                intimate -> "Có gì đâu mà cảm ơn $otherP."
+                else -> "Không có gì đâu nhé."
+            }}
+            gnRe.matches(norm) -> if (formal) "Dạ chúc $otherP ngủ ngon ạ!" else "Chúc $otherP ngủ ngon nhé!"
+            mealRe.matches(norm) -> if (norm.contains("an")) {{
+                val ate = (hour in 8..10) || (hour in 12..16) || hour >= 20
+                if (formal) (if (ate) "Dạ $selfP ăn rồi ạ, $otherP ăn chưa ạ?" else "Dạ $selfP chuẩn bị ăn ạ, $otherP ăn chưa ạ?")
+                else (if (ate) "Ăn rồi, bên đấy ăn chưa?" else "Chưa, chuẩn bị ăn đây.")
+            }} else {{
+                if (formal) "Dạ $selfP đang làm việc chút ạ, có việc gì thế $otherP?" else "Đang ngồi máy chút, có việc gì thế?"
+            }}
+            else -> null
+        }}
+
+        if (!reply.isNullOrBlank()) {{
+            lastLocalQuickReplyAt[tKey] = now
+            return Pair(reply, "Local 0-Token")
+        }}
+        return null
+    }}
+
     private fun scheduleNativeFlush(target: NativeTarget, settingsJson: JSONObject, delayMs: Long = 2500L) {{
         val tKey = normalizeTitle(target.name)
         debounceTasks.remove(tKey)?.cancel(false)
@@ -2017,7 +2192,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     return@schedule
                 }}
 
-                val aiResult = callAiForReply(settingsJson, target, batch)
+                val localRes = tryLocalQuickReply(target, batch, settingsJson)
+                val aiResult = localRes ?: callAiForReply(settingsJson, target, batch)
                 if (aiResult == null) {{
                     appendNativeLog(
                         applicationContext,
@@ -2063,7 +2239,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         "$apiName • Zalo ĐT"
                     )
                     if (target.speakNotification && !tempMuted) {{
-                        val spokenAll = "${{target.name}} vừa nhắn cho bạn: ${{batch.last().text}}. Đã trả lời ${{target.name}}: $replyText"
+                        val spokenAll = "Đã trả lời ${{target.name}}: $replyText"
                         speakNative(spokenAll, target.voiceVolume, streamName, rate, boostDb, maxVol)
                     }}
                 }} else if (MainActivity.isFlutterAttached()) {{
@@ -2298,7 +2474,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 if (lockAutoReply && !globalPaused && matched.autoReplyEnabled && canQuickReply) {{
                     handledByNative = true
                 }}
-                scheduleNativeFlush(matched, settingsJson)
+                val dynDelay = if (freshItems.size == 1 && isPotentialBurstStarterNative(freshItems.last().text)) 3800L else 2500L
+                scheduleNativeFlush(matched, settingsJson, delayMs = dynDelay)
             }}
         }}
 

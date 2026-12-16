@@ -488,6 +488,39 @@ class _TargetsScreenState extends State<TargetsScreen> {
     }
   }
 
+  Future<void> _showEditCheckInTopicDialog(MonitoredTarget target) async {
+    final ctrl = TextEditingController(text: target.proactiveCheckInTopic);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Gợi ý hỏi thăm: ${target.name}'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            hintText: 'VD: Hỏi ăn cơm, sức khỏe, công việc hôm nay thế nào... (để trống AI tự chọn theo giờ)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (res != null && mounted) {
+      await context.read<AppController>().updateTargetProactiveCheckIn(
+            target.id,
+            topic: res,
+          );
+    }
+  }
+
   Future<void> _showEditPromptDialog(MonitoredTarget target) async {
     final promptController =
         TextEditingController(text: target.autoReplyPrompt);
@@ -1744,6 +1777,164 @@ class _TargetsScreenState extends State<TargetsScreen> {
                               ),
                             ),
                           ],
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: t.proactiveCheckInEnabled
+                                  ? AppTheme.softTint(const Color(0xFFECFDF5))
+                                  : AppTheme.surface,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: t.proactiveCheckInEnabled
+                                    ? const Color(0xFF10B981).withOpacity(0.45)
+                                    : AppTheme.border,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.favorite_outline_rounded,
+                                      size: 16,
+                                      color: t.proactiveCheckInEnabled
+                                          ? const Color(0xFF059669)
+                                          : AppTheme.textSecondary,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Hỏi thăm tự động định kỳ',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppTheme.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                    Switch.adaptive(
+                                      value: t.proactiveCheckInEnabled,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      onChanged: (v) {
+                                        c.updateTargetProactiveCheckIn(
+                                          t.id,
+                                          enabled: v,
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                if (t.proactiveCheckInEnabled) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Tự gửi lời hỏi thăm tự nhiên (07:00–21:30) kể cả khi chưa rep:',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final h in const [4, 6, 12, 24, 48])
+                                        ChoiceChip(
+                                          label: Text(
+                                            h == 24
+                                                ? 'Mỗi ngày'
+                                                : (h == 48
+                                                    ? '2 ngày'
+                                                    : 'Mỗi ${h}h'),
+                                            style: const TextStyle(fontSize: 11),
+                                          ),
+                                          selected:
+                                              t.proactiveCheckInIntervalHours ==
+                                                  h,
+                                          visualDensity: VisualDensity.compact,
+                                          onSelected: (_) {
+                                            c.updateTargetProactiveCheckIn(
+                                              t.id,
+                                              intervalHours: h,
+                                            );
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          onTap: () =>
+                                              _showEditCheckInTopicDialog(t),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppTheme.surface,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: AppTheme.border,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              t.proactiveCheckInTopic
+                                                      .trim()
+                                                      .isEmpty
+                                                  ? 'Chủ đề: Tự nhiên theo giờ & phong cách (chạm để sửa)'
+                                                  : 'Chủ đề: ${t.proactiveCheckInTopic}',
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: AppTheme.textSecondary,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                        ),
+                                        onPressed: () async {
+                                          final msg = await c
+                                              .sendProactiveCheckInNow(t.id);
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(content: Text(msg)),
+                                            );
+                                          }
+                                        },
+                                        child: const Text(
+                                          'Gửi thử',
+                                          style: TextStyle(fontSize: 11.5),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                           const SizedBox(height: 8),
                           Container(
                               decoration: BoxDecoration(

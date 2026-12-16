@@ -19,6 +19,8 @@ import '../models/zalo_message.dart';
 import '../services/ai_service.dart';
 import '../services/file_parser_service.dart';
 import '../services/local_search_service.dart';
+import '../services/local_quick_reply_service.dart';
+import '../services/followup_loop_service.dart';
 import '../services/message_filter_service.dart';
 import '../services/permission_service.dart';
 import '../services/phone_zalo_listener_service.dart';
@@ -129,6 +131,8 @@ class AppController extends ChangeNotifier {
 
   InAppWebViewController? _webController;
   Timer? _scanTimer;
+  Timer? _proactiveCheckInTimer;
+  bool _runningProactiveCheckIns = false;
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedFileKeys = {};
   final Set<String> _autoRepliedFileKeys = {};
@@ -255,6 +259,7 @@ class AppController extends ChangeNotifier {
     }
     Future.delayed(const Duration(seconds: 4), () {
       unawaited(autoLearnMissingPersonas());
+    _startProactiveCheckInLoop();
     });
 
     isInitialized = true;
@@ -358,6 +363,15 @@ class AppController extends ChangeNotifier {
     }
     await _storage.saveNotificationLogs(notificationLogs);
     notifyListeners();
+    if (!usedApiName.contains('Hỏi thăm')) {
+      unawaited(
+        _registerFollowUpFromReply(
+          targetName: targetName,
+          replyText: replyText,
+          triggerSummary: triggerSummary,
+        ),
+      );
+    }
     if (showPhoneNotification) {
       unawaited(() async {
         if (await PhoneZaloListenerService.instance.isNotificationsTempMuted()) {
@@ -370,6 +384,76 @@ class AppController extends ChangeNotifier {
           usedApiName: usedApiName,
         );
       }());
+    }
+  }
+
+
+  Future<void> _registerFollowUpFromReply({
+    required String targetName,
+    required String replyText,
+    String triggerSummary = '',
+  }) async {
+    final commitment = FollowUpLoopService.extractCommitmentFromReply(
+      targetName: targetName,
+      replyText: replyText,
+      triggerSummary: triggerSummary,
+    );
+    if (commitment == null) return;
+    final task = FollowUpLoopService.toWorkTask(commitment);
+    final rem = FollowUpLoopService.toReminderItem(commitment);
+    await _mergeExtractedTasks([task]);
+    await _mergeExtractedReminders([rem]);
+    statusLog =
+        'Đã tạo nhắc giữ lời hứa với "$targetName" (${commitment.deadlineLabel}).';
+    notifyListeners();
+  }
+
+  Future<void> _processSelfMessagesForFollowUp(
+    String targetName,
+    List<ZaloMessage> selfMsgs,
+  ) async {
+    if (selfMsgs.isEmpty) return;
+    final tKey = targetName.trim().toLowerCase();
+    var anyClosed = false;
+    final updatedTasks = List<WorkTask>.from(tasks);
+
+    for (final m in selfMsgs) {
+      var fulfilledOpen = false;
+      for (var i = 0; i < updatedTasks.length; i++) {
+        final t = updatedTasks[i];
+        if (t.isClosed) continue;
+        if (t.sourceTarget.trim().toLowerCase() != tKey) continue;
+        if (!t.title.startsWith('[Giữ lời hứa]')) continue;
+        if (FollowUpLoopService.isFulfillmentMessage(m, t)) {
+          final doneTask = t.copyWith(
+            status: TaskStatus.done,
+            isCompleted: true,
+          );
+          updatedTasks[i] = doneTask;
+          anyClosed = true;
+          fulfilledOpen = true;
+          await _syncLinkedRemindersForClosedTask(
+            doneTask,
+            targetStatus: ReminderStatus.completed,
+            recordDismissed: false,
+          );
+        }
+      }
+      if (!fulfilledOpen) {
+        await _registerFollowUpFromReply(
+          targetName: targetName,
+          replyText: m.text,
+          triggerSummary: 'Bạn trực tiếp nhắn hứa trên Zalo',
+        );
+      }
+    }
+
+    if (anyClosed) {
+      tasks = updatedTasks;
+      await _storage.saveTasks(tasks);
+      statusLog =
+          'Đã tự động đóng thẻ [Giữ lời hứa] với "$targetName" vì bạn đã gửi phản hồi hoàn tất.';
+      notifyListeners();
     }
   }
 
@@ -464,6 +548,7 @@ class AppController extends ChangeNotifier {
 
   void _restartTimer() {
     _scanTimer?.cancel();
+    _proactiveCheckInTimer?.cancel();
     if (!settings.autoScanEnabled) return;
     final secs = settings.scanIntervalSeconds.clamp(5, 300);
     _scanTimer = Timer.periodic(Duration(seconds: secs), (_) {
@@ -1700,15 +1785,15 @@ class AppController extends ChangeNotifier {
                 caseSensitive: false),
             '')
         .replaceAll(
-            RegExp(r'[\w\-.]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z|jpe?g|png|webp|mp4|mov|mp3)',
+            RegExp(r'\b[\w\-.]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z|jpe?g|png|webp|mp4|mov|mp3)\b',
                 caseSensitive: false),
             '')
         .replaceAll(
-            RegExp(r'(số\s*)?\d{1,5}\s*/\s*[A-ZĐ0-9\-]{2,20}',
+            RegExp(r'\b(số\s*)?\d{1,5}\s*/\s*[A-ZĐ0-9\-]{2,20}\b',
                 caseSensitive: false),
             '')
         .replaceAll(
-            RegExp(r'(tệp|file|văn bản đính kèm)\s*["“]?[^"”.,;:]{2,60}["”]?',
+            RegExp(r'\b(tệp|file|văn bản đính kèm)\s*["“]?[^"”.,;:]{2,60}["”]?',
                 caseSensitive: false),
             '');
 
@@ -2109,9 +2194,10 @@ class AppController extends ChangeNotifier {
     buf.addAll(newlyBuffered);
     _phoneLatestEventByTarget[targetKey] = ev;
 
+    final waitMs = LocalQuickReplyService.isPotentialBurstStarter(text) ? 3800 : 2500;
     _phoneDebounceTimers[targetKey]?.cancel();
     _phoneDebounceTimers[targetKey] =
-        Timer(const Duration(milliseconds: 2500), () {
+        Timer(Duration(milliseconds: waitMs), () {
       unawaited(_flushPhoneNotifBatch(targetKey));
     });
     statusLog = 'Đang gom ${buf.length} tin Zalo máy từ "${target.name}"...';
@@ -2181,14 +2267,69 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final batchPlainText = batch.map((m) => m.text.trim()).join(' ').trim();
-    if (!canAutoReply &&
-        batch.every((m) => m.attachments.isEmpty) &&
-        _isShortChitchatMessage(batchPlainText)) {
+    final recentTargetMsgs = messages
+        .where((m) => m.targetName.toLowerCase() == targetKey)
+        .toList();
+    final localDecision = LocalQuickReplyService.evaluate(
+      target: target,
+      batch: batch,
+      recentConversationMessages: recentTargetMsgs,
+      canAutoReply: canAutoReply,
+      userDisplayName: settings.userDisplayName,
+    );
+    if (localDecision.shouldSkipSilently) {
       statusLog =
-          'Bỏ qua tin xã giao ngắn từ "${target.name}" (không bật tự trả lời) để tiết kiệm API.';
+          '${target.name}: ${localDecision.reason} (0-token, không gọi API).';
       notifyListeners();
       return;
+    }
+    if (localDecision.shouldReplyLocally) {
+      final replyText = localDecision.replyText;
+      final sent = await PhoneZaloListenerService.instance.sendQuickReply(
+        key: latestEv.key,
+        title: latestEv.title,
+        text: replyText,
+      );
+      if (sent) {
+        _recordSelfReplyEcho(targetKey, replyText);
+        final idx = targets.indexWhere((t) => t.id == target.id);
+        if (idx >= 0) {
+          targets[idx] = targets[idx].copyWith(lastAutoReplyAt: DateTime.now());
+          await _storage.saveTargets(targets);
+        }
+        final sentAt = DateTime.now();
+        final selfMsg = ZaloMessage(
+          id: 'self_local_${sentAt.millisecondsSinceEpoch}',
+          targetName: target.name,
+          sender: 'Tôi',
+          text: replyText,
+          timeLabel:
+              '${sentAt.hour.toString().padLeft(2, '0')}:${sentAt.minute.toString().padLeft(2, '0')}',
+          isSelf: true,
+          capturedAt: sentAt,
+        );
+        unawaited(_vault.appendMessages([selfMsg]));
+        unawaited(_localSearch.indexMessages([selfMsg]));
+        messages = [...messages, selfMsg];
+        if (messages.length > 1500) {
+          messages = messages.sublist(messages.length - 1500);
+        }
+        await _storage.saveMessages(messages);
+        final triggerSummary = batch
+            .map((m) => '${m.sender}: ${m.text}')
+            .take(3)
+            .join(' | ');
+        await logAutoReply(
+          targetName: target.name,
+          replyText: replyText,
+          triggerSummary: triggerSummary,
+          usedApiName: 'Local 0-Token • Zalo ĐT',
+        );
+        statusLog =
+            'Đã trả lời nhanh 0-token cho "${target.name}": $replyText';
+        notifyListeners();
+        return;
+      }
     }
 
     final batchIds = batch.map((m) => m.id).toSet();
@@ -2510,6 +2651,10 @@ class AppController extends ChangeNotifier {
         lastSelfIndex = i;
       }
     }
+    final newSelfMsgs = batchForAi.where((m) => m.isSelf).toList();
+    if (newSelfMsgs.isNotEmpty) {
+      unawaited(_processSelfMessagesForFollowUp(targetName, newSelfMsgs));
+    }
     final lastScreenIsSelf =
         allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
 
@@ -2750,6 +2895,66 @@ class AppController extends ChangeNotifier {
         target.autoReplyEnabled &&
         hasIncomingFromOthers &&
         !inCooldown;
+
+    if (hasIncomingFromOthers && unansweredNewIncoming.isNotEmpty) {
+      final recentWebMsgs = messages
+          .where((m) => m.targetName.toLowerCase() == targetName.toLowerCase())
+          .toList();
+      final webLocalDecision = LocalQuickReplyService.evaluate(
+        target: target,
+        batch: unansweredNewIncoming,
+        recentConversationMessages: recentWebMsgs,
+        canAutoReply: canAutoReply,
+        userDisplayName: settings.userDisplayName,
+      );
+      if (webLocalDecision.shouldSkipSilently) {
+        statusLog =
+            '$targetName: ${webLocalDecision.reason} (0-token, không gọi API).';
+        notifyListeners();
+        return;
+      }
+      if (webLocalDecision.shouldReplyLocally && canAutoReply) {
+        final replyText = webLocalDecision.replyText;
+        final triggerPreview = unansweredNewIncoming
+            .map((m) => '${m.sender}: ${m.text}')
+            .take(2)
+            .join(' | ');
+        var sentFast = false;
+        if (settings.phoneNotifListenerEnabled) {
+          sentFast = await PhoneZaloListenerService.instance.sendQuickReply(
+            key: '',
+            title: targetName,
+            text: replyText,
+          );
+        }
+        if (sentFast) {
+          targets[targetIndex] = targets[targetIndex].copyWith(
+            lastAutoReplyAt: DateTime.now(),
+          );
+          await _storage.saveTargets(targets);
+          await logAutoReply(
+            targetName: targetName,
+            replyText: replyText,
+            triggerSummary: triggerPreview,
+            usedApiName: 'Local 0-Token • Zalo ĐT',
+          );
+          statusLog = 'Đã trả lời nhanh 0-token cho "$targetName": $replyText';
+          notifyListeners();
+          return;
+        } else if (_webController != null) {
+          _pendingWebReplyTarget = targetName;
+          _pendingWebReplyText = replyText;
+          _pendingWebReplyTrigger = triggerPreview;
+          _pendingWebReplyApiName = 'Local 0-Token • Zalo Web';
+          await _webController!.evaluateJavascript(
+            source: ZaloJsBridge.buildSendReplyCall(replyText),
+          );
+          statusLog = 'Đang gửi trả lời nhanh 0-token cho "$targetName"...';
+          notifyListeners();
+          return;
+        }
+      }
+    }
 
     isAnalyzing = true;
     statusLog =
@@ -5576,6 +5781,187 @@ class AppController extends ChangeNotifier {
         'Đã khôi phục xong dữ liệu (${targets.length} nhóm, ${settings.apiProfiles.length} API, ${settings.globalKnowledgeFiles.length} file bộ não chung).';
     notifyListeners();
     return statusLog;
+  }
+
+
+  Future<void> updateTargetProactiveCheckIn(
+    String targetId, {
+    bool? enabled,
+    int? intervalHours,
+    String? topic,
+  }) async {
+    targets = targets
+        .map((t) => t.id == targetId
+            ? t.copyWith(
+                proactiveCheckInEnabled: enabled ?? t.proactiveCheckInEnabled,
+                proactiveCheckInIntervalHours: intervalHours != null
+                    ? intervalHours.clamp(1, 168)
+                    : t.proactiveCheckInIntervalHours,
+                proactiveCheckInTopic: topic ?? t.proactiveCheckInTopic,
+              )
+            : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  void _startProactiveCheckInLoop() {
+    _proactiveCheckInTimer?.cancel();
+    _proactiveCheckInTimer = Timer.periodic(
+      const Duration(minutes: 15),
+      (_) => unawaited(_checkAndRunProactiveCheckIns()),
+    );
+    Future.delayed(const Duration(seconds: 25), () {
+      unawaited(_checkAndRunProactiveCheckIns());
+    });
+  }
+
+  Future<void> _checkAndRunProactiveCheckIns() async {
+    if (_runningProactiveCheckIns) return;
+    final now = DateTime.now();
+    // Khung giờ lịch sự 07:00 - 21:30, tránh nhắn hỏi thăm lúc đêm khuya
+    if (now.hour < 7 || (now.hour == 21 && now.minute > 30) || now.hour >= 22) {
+      return;
+    }
+    final dueTargets = targets.where((t) => t.proactiveCheckInEnabled).toList();
+    if (dueTargets.isEmpty) return;
+
+    _runningProactiveCheckIns = true;
+    try {
+      for (final target in dueTargets) {
+        final intervalH = target.proactiveCheckInIntervalHours.clamp(1, 168);
+        final lastCheck = target.lastProactiveCheckInAt;
+        if (lastCheck != null &&
+            now.difference(lastCheck).inMinutes < intervalH * 60) {
+          continue;
+        }
+        // Nếu 2 bên vừa nhắn qua lại gần đây (< nửa chu kỳ) thì dời lại để tự nhiên
+        final tKey = target.name.toLowerCase();
+        final recentTargetMsgs = messages
+            .where((m) => m.targetName.toLowerCase() == tKey)
+            .toList();
+        if (recentTargetMsgs.isNotEmpty) {
+          final lastMsgAt = recentTargetMsgs.last.capturedAt;
+          final halfCycleMins = (intervalH * 30).clamp(30, 360);
+          if (now.difference(lastMsgAt).inMinutes < halfCycleMins) {
+            continue;
+          }
+        }
+        await sendProactiveCheckInNow(target.id, manualTest: false);
+        await Future.delayed(const Duration(seconds: 3));
+      }
+    } finally {
+      _runningProactiveCheckIns = false;
+    }
+  }
+
+  Future<String> sendProactiveCheckInNow(
+    String targetId, {
+    bool manualTest = true,
+  }) async {
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0) return 'Không tìm thấy đối tượng.';
+    final target = targets[idx];
+    final tKey = target.name.toLowerCase();
+    final recentTargetMsgs = messages
+        .where((m) => m.targetName.toLowerCase() == tKey)
+        .toList();
+
+    String msgText = '';
+    String usedApi = 'Local 0-Token (Hỏi thăm)';
+    if (settings.hasConfiguredApi) {
+      try {
+        final aiRes = await _ai.generateProactiveCheckInMessage(
+          settings: settings,
+          target: target,
+          recentMessages: recentTargetMsgs,
+        );
+        if (aiRes.text.trim().isNotEmpty) {
+          msgText = aiRes.text.trim();
+          usedApi = '${aiRes.usedApiName} • Hỏi thăm';
+        }
+      } catch (_) {}
+    }
+    if (msgText.isEmpty) {
+      msgText = LocalQuickReplyService.buildProactiveCheckInFallback(
+        target: target,
+      );
+    }
+
+    var sent = false;
+    if (settings.phoneNotifListenerEnabled) {
+      sent = await PhoneZaloListenerService.instance.sendQuickReply(
+        key: '',
+        title: target.name,
+        text: msgText,
+      );
+    }
+
+    if (!sent && _webController != null) {
+      if (activeChatTitle.toLowerCase() != tKey) {
+        await _webController!.evaluateJavascript(
+          source: ZaloJsBridge.buildOpenConversationCall(
+            target.name,
+            zaloId: target.zaloId,
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 950));
+      }
+      _pendingWebReplyTarget = target.name;
+      _pendingWebReplyText = msgText;
+      _pendingWebReplyTrigger = manualTest
+          ? 'Hỏi thăm chủ động (Gửi thử)'
+          : 'Hỏi thăm định kỳ mỗi ${target.proactiveCheckInIntervalHours}h';
+      _pendingWebReplyApiName = usedApi;
+      await _webController!.evaluateJavascript(
+        source: ZaloJsBridge.buildSendReplyCall(msgText),
+      );
+      sent = true;
+    }
+
+    if (sent) {
+      final now = DateTime.now();
+      _recordSelfReplyEcho(tKey, msgText);
+      targets = targets
+          .map((t) => t.id == target.id
+              ? t.copyWith(lastProactiveCheckInAt: now)
+              : t)
+          .toList();
+      await _storage.saveTargets(targets);
+      final selfMsg = ZaloMessage(
+        id: 'self_checkin_${now.millisecondsSinceEpoch}',
+        targetName: target.name,
+        sender: 'Tôi',
+        text: msgText,
+        timeLabel:
+            '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
+        isSelf: true,
+        capturedAt: now,
+      );
+      unawaited(_vault.appendMessages([selfMsg]));
+      unawaited(_localSearch.indexMessages([selfMsg]));
+      messages = [...messages, selfMsg];
+      if (messages.length > 1500) {
+        messages = messages.sublist(messages.length - 1500);
+      }
+      await _storage.saveMessages(messages);
+      await logAutoReply(
+        targetName: target.name,
+        replyText: msgText,
+        triggerSummary: manualTest
+            ? 'Hỏi thăm chủ động (Gửi thử)'
+            : 'Hỏi thăm định kỳ mỗi ${target.proactiveCheckInIntervalHours}h',
+        usedApiName: usedApi,
+      );
+      statusLog = 'Đã gửi hỏi thăm "${target.name}": $msgText';
+      notifyListeners();
+      return 'Đã gửi hỏi thăm: $msgText';
+    }
+
+    statusLog =
+        'Chưa gửi được hỏi thăm "${target.name}" (cần có thông báo Zalo gần đây hoặc bật Zalo Web).';
+    notifyListeners();
+    return 'Chưa gửi được: cần có thông báo Zalo của người này hoặc bật Zalo Web.';
   }
 
   Future<void> updateTargetAutoReplyMode(

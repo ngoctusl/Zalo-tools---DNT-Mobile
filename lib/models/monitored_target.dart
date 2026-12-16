@@ -99,6 +99,10 @@ class MonitoredTarget {
   final int unreadCount;
   final DateTime? lastScannedAt;
   final DateTime? lastAutoReplyAt;
+  final bool proactiveCheckInEnabled;
+  final int proactiveCheckInIntervalHours;
+  final String proactiveCheckInTopic;
+  final DateTime? lastProactiveCheckInAt;
 
   const MonitoredTarget({
     required this.id,
@@ -133,6 +137,10 @@ class MonitoredTarget {
     this.unreadCount = 0,
     this.lastScannedAt,
     this.lastAutoReplyAt,
+    this.proactiveCheckInEnabled = false,
+    this.proactiveCheckInIntervalHours = 24,
+    this.proactiveCheckInTopic = '',
+    this.lastProactiveCheckInAt,
   });
 
   MonitoredTarget copyWith({
@@ -169,6 +177,10 @@ class MonitoredTarget {
     int? unreadCount,
     DateTime? lastScannedAt,
     DateTime? lastAutoReplyAt,
+    bool? proactiveCheckInEnabled,
+    int? proactiveCheckInIntervalHours,
+    String? proactiveCheckInTopic,
+    DateTime? lastProactiveCheckInAt,
   }) {
     return MonitoredTarget(
       id: id ?? this.id,
@@ -208,6 +220,14 @@ class MonitoredTarget {
       unreadCount: unreadCount ?? this.unreadCount,
       lastScannedAt: lastScannedAt ?? this.lastScannedAt,
       lastAutoReplyAt: lastAutoReplyAt ?? this.lastAutoReplyAt,
+      proactiveCheckInEnabled:
+          proactiveCheckInEnabled ?? this.proactiveCheckInEnabled,
+      proactiveCheckInIntervalHours:
+          proactiveCheckInIntervalHours ?? this.proactiveCheckInIntervalHours,
+      proactiveCheckInTopic:
+          proactiveCheckInTopic ?? this.proactiveCheckInTopic,
+      lastProactiveCheckInAt:
+          lastProactiveCheckInAt ?? this.lastProactiveCheckInAt,
     );
   }
 
@@ -243,6 +263,10 @@ class MonitoredTarget {
         'unreadCount': unreadCount,
         'lastScannedAt': lastScannedAt?.toIso8601String(),
         'lastAutoReplyAt': lastAutoReplyAt?.toIso8601String(),
+        'proactiveCheckInEnabled': proactiveCheckInEnabled,
+        'proactiveCheckInIntervalHours': proactiveCheckInIntervalHours,
+        'proactiveCheckInTopic': proactiveCheckInTopic,
+        'lastProactiveCheckInAt': lastProactiveCheckInAt?.toIso8601String(),
       };
 
   factory MonitoredTarget.fromJson(Map<String, dynamic> json) {
@@ -324,6 +348,15 @@ class MonitoredTarget {
           : null,
       lastAutoReplyAt: json['lastAutoReplyAt'] != null
           ? DateTime.tryParse(json['lastAutoReplyAt'] as String)
+          : null,
+      proactiveCheckInEnabled:
+          json['proactiveCheckInEnabled'] as bool? ?? false,
+      proactiveCheckInIntervalHours:
+          ((json['proactiveCheckInIntervalHours'] as num?)?.toInt() ?? 24)
+              .clamp(1, 168),
+      proactiveCheckInTopic: json['proactiveCheckInTopic'] as String? ?? '',
+      lastProactiveCheckInAt: json['lastProactiveCheckInAt'] != null
+          ? DateTime.tryParse(json['lastProactiveCheckInAt'] as String)
           : null,
     );
   }
