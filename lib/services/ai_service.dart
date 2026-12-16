@@ -1618,13 +1618,7 @@ YÊU CẦU TRẢ LỜI:
     } catch (_) {}
     return {'summary': raw, 'voiceSummary': raw, 'tasks': [], 'reminders': []};
   }
-}
 
-class _ApiCallOutput {
-  final String text;
-  final String apiName;
-
-  const _ApiCallOutput({required this.text, required this.apiName});
 
   /// Soạn 1 tin nhắn hỏi thăm chủ động tự nhiên (1-2 câu) theo đúng phong cách giao tiếp,
   /// khung giờ hiện tại và mạch trò chuyện gần nhất (kể cả khi đối phương chưa trả lời tin trước).
@@ -1667,12 +1661,18 @@ QUY TẮC BẮT BUỘC:
       settings: settings,
       userPrompt: userPrompt,
       taskSlot: AiTaskSlot.autoReply,
-      temperature: 0.75,
     );
     final cleaned = res.text
         .trim()
         .replaceAll(RegExp(r'^["“”]+|["“”]+$'), '')
         .trim();
-    return (text: cleaned, usedApiName: res.usedApiName);
+    return (text: cleaned, usedApiName: res.apiName);
   }
+}
+
+class _ApiCallOutput {
+  final String text;
+  final String apiName;
+
+  const _ApiCallOutput({required this.text, required this.apiName});
 }

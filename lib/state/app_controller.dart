@@ -2194,7 +2194,7 @@ class AppController extends ChangeNotifier {
     buf.addAll(newlyBuffered);
     _phoneLatestEventByTarget[targetKey] = ev;
 
-    final waitMs = LocalQuickReplyService.isPotentialBurstStarter(text) ? 3800 : 2500;
+    final waitMs = LocalQuickReplyService.isPotentialBurstStarter(ev.text) ? 3800 : 2500;
     _phoneDebounceTimers[targetKey]?.cancel();
     _phoneDebounceTimers[targetKey] =
         Timer(Duration(milliseconds: waitMs), () {
@@ -2275,7 +2275,7 @@ class AppController extends ChangeNotifier {
       batch: batch,
       recentConversationMessages: recentTargetMsgs,
       canAutoReply: canAutoReply,
-      userDisplayName: settings.userDisplayName,
+      userDisplayName: settings.userFullName,
     );
     if (localDecision.shouldSkipSilently) {
       statusLog =
@@ -2651,10 +2651,6 @@ class AppController extends ChangeNotifier {
         lastSelfIndex = i;
       }
     }
-    final newSelfMsgs = batchForAi.where((m) => m.isSelf).toList();
-    if (newSelfMsgs.isNotEmpty) {
-      unawaited(_processSelfMessagesForFollowUp(targetName, newSelfMsgs));
-    }
     final lastScreenIsSelf =
         allScreenMessages.isNotEmpty && allScreenMessages.last.isSelf;
 
@@ -2736,6 +2732,10 @@ class AppController extends ChangeNotifier {
     final batchForAi = newMessages.isNotEmpty
         ? newMessages
         : (target.autoReplyEnabled ? unansweredNewIncoming : <ZaloMessage>[]);
+    final newSelfMsgs = newMessages.where((m) => m.isSelf).toList();
+    if (newSelfMsgs.isNotEmpty) {
+      unawaited(_processSelfMessagesForFollowUp(targetName, newSelfMsgs));
+    }
     if (newMessages.isEmpty && batchForAi.isEmpty) {
       notifyListeners();
       return;
@@ -2905,7 +2905,7 @@ class AppController extends ChangeNotifier {
         batch: unansweredNewIncoming,
         recentConversationMessages: recentWebMsgs,
         canAutoReply: canAutoReply,
-        userDisplayName: settings.userDisplayName,
+        userDisplayName: settings.userFullName,
       );
       if (webLocalDecision.shouldSkipSilently) {
         statusLog =
@@ -2945,7 +2945,7 @@ class AppController extends ChangeNotifier {
           _pendingWebReplyTarget = targetName;
           _pendingWebReplyText = replyText;
           _pendingWebReplyTrigger = triggerPreview;
-          _pendingWebReplyApiName = 'Local 0-Token • Zalo Web';
+          _pendingWebReplyApi = 'Local 0-Token • Zalo Web';
           await _webController!.evaluateJavascript(
             source: ZaloJsBridge.buildSendReplyCall(replyText),
           );
@@ -5912,7 +5912,7 @@ class AppController extends ChangeNotifier {
       _pendingWebReplyTrigger = manualTest
           ? 'Hỏi thăm chủ động (Gửi thử)'
           : 'Hỏi thăm định kỳ mỗi ${target.proactiveCheckInIntervalHours}h';
-      _pendingWebReplyApiName = usedApi;
+      _pendingWebReplyApi = usedApi;
       await _webController!.evaluateJavascript(
         source: ZaloJsBridge.buildSendReplyCall(msgText),
       );

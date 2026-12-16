@@ -514,7 +514,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
       ),
     );
     if (res != null && mounted) {
-      await context.read<AppController>().updateTargetProactiveCheckIn(
+      await widget.controller.updateTargetProactiveCheckIn(
             target.id,
             topic: res,
           );

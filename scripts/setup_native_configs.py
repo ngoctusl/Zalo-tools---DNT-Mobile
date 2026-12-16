@@ -2052,7 +2052,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 
         // 3. Trong nhóm đông người: không nhảy vào đáp tiếng gọi chung nếu không nhắc tới chủ máy
         if (target.isGroup && target.autoReplyMode != "always") {{
-            val userDisplay = normalizeViSimple(settingsJson.optString("userDisplayName", ""))
+            val userDisplay = normalizeViSimple(settingsJson.optString("userFullName", ""))
             val given = userDisplay.split(" ").lastOrNull {{ it.length >= 2 }} ?: ""
             val mentionsMe = norm.contains("thay tu") || norm.contains("anh tu") || norm.contains("tu oi") ||
                 (given.isNotEmpty() && Regex("\\\\b" + Regex.escape(given) + "\\\\b").containsMatchIn(norm))
@@ -2474,7 +2474,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 if (lockAutoReply && !globalPaused && matched.autoReplyEnabled && canQuickReply) {{
                     handledByNative = true
                 }}
-                val dynDelay = if (freshItems.size == 1 && isPotentialBurstStarterNative(freshItems.last().text)) 3800L else 2500L
+                val dynDelay = if (freshItems.size == 1 && isPotentialBurstStarterNative((freshItems.last()["text"] as? String) ?: "")) 3800L else 2500L
                 scheduleNativeFlush(matched, settingsJson, delayMs = dynDelay)
             }}
         }}
