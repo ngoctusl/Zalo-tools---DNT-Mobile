@@ -440,7 +440,7 @@ class _AiChatViewState extends State<AiChatView> {
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: AppTheme.surface,
             border: Border(bottom: BorderSide(color: AppTheme.border)),
           ),
           child: Column(
@@ -583,7 +583,7 @@ class _AiChatViewState extends State<AiChatView> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
-                            color: Colors.white,
+                            color: AppTheme.surface,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: AppTheme.border),
                           ),
@@ -619,7 +619,7 @@ class _AiChatViewState extends State<AiChatView> {
         Container(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: AppTheme.surface,
             border: Border(top: BorderSide(color: AppTheme.border)),
           ),
           child: SafeArea(

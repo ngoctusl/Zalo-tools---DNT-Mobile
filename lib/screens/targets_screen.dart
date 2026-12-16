@@ -867,6 +867,39 @@ class _TargetsScreenState extends State<TargetsScreen> {
             },
           ),
           IconButton(
+            tooltip: 'Tự học phong cách cho các mục trống',
+            icon: c.isBatchLearningPersonas
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_awesome_rounded),
+            onPressed: c.isBatchLearningPersonas
+                ? null
+                : () async {
+                    final emptyMonitored = c.targets
+                        .where((t) =>
+                            (t.isMonitored || t.autoReplyEnabled) &&
+                            t.aiPersonaNotes.trim().isEmpty)
+                        .length;
+                    final count = await c.autoLearnMissingPersonas(
+                      allTargets: emptyMonitored == 0,
+                    );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            count > 0
+                                ? 'Đã tự học sẵn phong cách cho $count mục trống.'
+                                : 'Tất cả các mục đã có sẵn phong cách giao tiếp.',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+          ),
+          IconButton(
             tooltip: 'Thêm thủ công',
             icon: const Icon(Icons.person_add_alt_1_rounded),
             onPressed: _showAddTargetDialog,
@@ -1775,7 +1808,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                         margin:
                                             const EdgeInsets.only(bottom: 8),
                                         decoration: BoxDecoration(
-                                          color: Colors.white,
+                                          color: AppTheme.surface,
                                           borderRadius:
                                               BorderRadius.circular(10),
                                           border: Border.all(
@@ -1953,7 +1986,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                             margin: const EdgeInsets.only(
                                                 bottom: 6),
                                             decoration: BoxDecoration(
-                                              color: Colors.white,
+                                              color: AppTheme.surface,
                                               borderRadius:
                                                   BorderRadius.circular(10),
                                               border: Border.all(

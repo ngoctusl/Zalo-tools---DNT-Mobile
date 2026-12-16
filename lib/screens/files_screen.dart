@@ -336,7 +336,7 @@ class _FilesScreenState extends State<FilesScreen> {
             child: Container(
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: AppTheme.surface,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: AppTheme.border),
               ),
@@ -917,7 +917,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                       vertical: 2.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: Colors.white,
+                                      color: AppTheme.surface,
                                       borderRadius: BorderRadius.circular(7),
                                       border: Border.all(color: AppTheme.border),
                                     ),
@@ -972,7 +972,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                     width: double.infinity,
                                     margin: const EdgeInsets.only(top: 6),
                                     decoration: BoxDecoration(
-                                      color: Colors.white,
+                                      color: AppTheme.surface,
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(
                                         color: fColor.withValues(alpha: 0.30),

@@ -184,7 +184,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: AppTheme.surface,
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: AppTheme.border),
                         ),
@@ -441,7 +441,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppTheme.surface,
               border: Border(top: BorderSide(color: AppTheme.border)),
             ),
             child: Row(

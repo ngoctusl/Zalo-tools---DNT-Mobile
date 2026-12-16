@@ -253,6 +253,9 @@ class AppController extends ChangeNotifier {
       unawaited(syncTargetsFromPhoneNotifications());
       unawaited(drainNativeReplyLogs());
     }
+    Future.delayed(const Duration(seconds: 4), () {
+      unawaited(autoLearnMissingPersonas());
+    });
 
     isInitialized = true;
     _restartTimer();
@@ -708,6 +711,9 @@ class AppController extends ChangeNotifier {
         }
       });
     }
+    Future.delayed(const Duration(seconds: 8), () {
+      unawaited(autoLearnMissingPersonas());
+    });
     if (_pendingSilentCatalogSync ||
         _pendingWakeSharedSources.isNotEmpty ||
         _pendingWakeFileJobs.isNotEmpty) {
@@ -4673,11 +4679,22 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleMonitor(String targetId, bool value) async {
-    targets = targets
-        .map((t) => t.id == targetId ? t.copyWith(isMonitored: value) : t)
-        .toList();
+    MonitoredTarget? updated;
+    targets = targets.map((t) {
+      if (t.id == targetId) {
+        updated = t.copyWith(isMonitored: value);
+        return updated!;
+      }
+      return t;
+    }).toList();
     await _storage.saveTargets(targets);
     notifyListeners();
+    if (value &&
+        updated != null &&
+        updated!.aiPersonaNotes.trim().isEmpty &&
+        !learningPersonaTargetIds.contains(targetId)) {
+      unawaited(autoLearnMissingPersonas());
+    }
   }
 
   Future<void> toggleAutoReply(String targetId, bool value) async {
@@ -4717,6 +4734,7 @@ class AppController extends ChangeNotifier {
   }
 
   final Map<String, int> _lastAutoLearnedMsgCount = {};
+  bool isBatchLearningPersonas = false;
 
   Future<List<ZaloMessage>> _loadLocalMessagesForTarget(String targetName) async {
     final low = targetName.toLowerCase();
@@ -4745,14 +4763,163 @@ class AppController extends ChangeNotifier {
     return merged;
   }
 
+  String _inferInitialPersonaFromTarget(MonitoredTarget target) {
+    final name = target.name.trim();
+    final low = LocalSearchService.normalizeVi(name);
+    final roleHint = target.myRoleNote.trim();
+    final roleLine = roleHint.isNotEmpty ? ' Vai trò ghi chú: $roleHint.' : '';
+
+    if (target.isGroup) {
+      if (RegExp(r'\b(phu huynh|phhs|lop\s*\d|gvcn)\b').hasMatch(low)) {
+        return '[Tự khởi tạo] Xưng "thầy" hoặc "em" lịch sự, tôn trọng phụ huynh; giọng văn tận tâm, rõ ràng, ngắn gọn, thông báo cụ thể.$roleLine';
+      }
+      if (RegExp(r'\b(bgh|ban giam hieu|hieu truong|hieu pho|chi bo|dang)\b')
+          .hasMatch(low)) {
+        return '[Tự khởi tạo] Xưng "em" với lãnh đạo/cấp trên, giọng văn trang trọng, ngắn gọn, đúng mực, báo cáo rõ ràng.$roleLine';
+      }
+      if (RegExp(r'\b(truong|thcs|thpt|hoi dong|to|chuyen mon|cong doan|gv|giao vien)\b')
+          .hasMatch(low)) {
+        return '[Tự khởi tạo] Phong cách đồng nghiệp giáo viên lịch sự, khiêm tốn, xưng "em" với anh/chị lớn tuổi hoặc "mình" với đồng nghiệp ngang hàng; trao đổi công việc ngắn gọn, rõ ý.$roleLine';
+      }
+      if (RegExp(r'\b(gia dinh|nha|ho|anh em)\b').hasMatch(low)) {
+        return '[Tự khởi tạo] Giao tiếp gần gũi, ấm áp, tự nhiên theo đúng vai vế trong gia đình; trả lời ngắn gọn, thân tình.$roleLine';
+      }
+      return '[Tự khởi tạo] Giao tiếp lịch sự, tự nhiên, ngắn gọn, thân thiện với các thành viên trong nhóm; tránh dùng từ quá cứng nhắc.$roleLine';
+    }
+
+    // Chat 1-1: suy luận xưng hô tự nhiên theo tên danh bạ tiếng Việt
+    if (RegExp(r'^(chu|bac|di|cau|mo|ong|ba)\b').hasMatch(low)) {
+      final addr = RegExp(r'^(chu|bac|di|cau|mo|ong|ba)\b').firstMatch(low)?.group(1) ?? 'chú';
+      final addrVi = {
+        'chu': 'chú',
+        'bac': 'bác',
+        'di': 'dì',
+        'cau': 'cậu',
+        'mo': 'mợ',
+        'ong': 'ông',
+        'ba': 'bà',
+      }[addr] ?? 'chú';
+      return '[Tự khởi tạo] Xưng "cháu" - gọi "$addrVi", có "dạ/vâng/ạ" lễ phép, kính trọng nhưng vẫn gần gũi, trả lời ngắn gọn đúng trọng tâm.$roleLine';
+    }
+    if (RegExp(r'^(bo|ba|me|ma)\b').hasMatch(low)) {
+      return '[Tự khởi tạo] Xưng "con", lễ phép, ấm áp, gần gũi, trả lời tự nhiên.$roleLine';
+    }
+    if (RegExp(r'^(thay|co)\b').hasMatch(low) ||
+        RegExp(r'\b(hieu truong|hieu pho)\b').hasMatch(low)) {
+      final addrVi = low.startsWith('co') ? 'cô' : 'thầy';
+      return '[Tự khởi tạo] Xưng "em" - gọi "$addrVi", có "dạ/vâng/ạ" lịch sự, tôn trọng, ngắn gọn và rõ ràng.$roleLine';
+    }
+    if (RegExp(r'^(anh|a\.?\s|chi|c\.?\s)').hasMatch(low)) {
+      final addrVi = (low.startsWith('chi') || low.startsWith('c')) ? 'chị' : 'anh';
+      return '[Tự khởi tạo] Xưng "em" - gọi "$addrVi", thân thiện, tôn trọng, trao đổi tự nhiên, ngắn gọn.$roleLine';
+    }
+    if (RegExp(r'^(em|chau)\b').hasMatch(low)) {
+      final addrVi = low.startsWith('chau') ? 'cháu' : 'em';
+      return '[Tự khởi tạo] Gọi "$addrVi", xưng "anh/thầy" phù hợp ngữ cảnh; giọng văn thân thiện, cởi mở, ngắn gọn.$roleLine';
+    }
+    if (RegExp(r'\b(gv|giao vien|mb|thcs)\b').hasMatch(low)) {
+      return '[Tự khởi tạo] Giao tiếp kiểu đồng nghiệp giáo viên thân thiện, lịch sự, ngắn gọn, tự nhiên.$roleLine';
+    }
+    return '[Tự khởi tạo] Giao tiếp lịch sự, tự nhiên, thân thiện và ngắn gọn; sẽ tự tinh chỉnh thêm ngay khi có thêm tin nhắn trò chuyện.$roleLine';
+  }
+
+  /// Tự động học sẵn phong cách giao tiếp cho các mục đang trống `aiPersonaNotes`.
+  /// - Nếu có >= 2 tin nhắn cục bộ & có API AI -> gọi AI phân tích trực tiếp.
+  /// - Nếu chưa có đủ tin nhắn -> tự khởi tạo phong cách chuẩn theo tên/nhóm/vai trò
+  ///   (và sẽ tự tinh chỉnh lại bằng AI ngay khi có >= 3 tin nhắn thật).
+  Future<int> autoLearnMissingPersonas({bool allTargets = false}) async {
+    if (isBatchLearningPersonas) return 0;
+    final candidates = targets.where((t) {
+      if (t.aiPersonaNotes.trim().isNotEmpty) return false;
+      if (learningPersonaTargetIds.contains(t.id)) return false;
+      if (allTargets) return true;
+      return t.isMonitored || t.autoReplyEnabled;
+    }).toList();
+
+    if (candidates.isEmpty) return 0;
+
+    // Ưu tiên mục đang bật Tự trả lời -> Đang theo dõi -> Các mục khác
+    candidates.sort((a, b) {
+      final sa = (a.autoReplyEnabled ? 4 : 0) + (a.isMonitored ? 2 : 0);
+      final sb = (b.autoReplyEnabled ? 4 : 0) + (b.isMonitored ? 2 : 0);
+      return sb.compareTo(sa);
+    });
+
+    isBatchLearningPersonas = true;
+    notifyListeners();
+    var learnedCount = 0;
+    var aiUsedCount = 0;
+
+    try {
+      for (final target in candidates) {
+        final curIdx = targets.indexWhere((t) => t.id == target.id);
+        if (curIdx < 0) continue;
+        if (targets[curIdx].aiPersonaNotes.trim().isNotEmpty) continue;
+
+        final localMsgs = await _loadLocalMessagesForTarget(target.name);
+        String? notes;
+
+        if (settings.hasConfiguredApi && localMsgs.length >= 2) {
+          learningPersonaTargetIds.add(target.id);
+          notifyListeners();
+          try {
+            final aiNotes = await _ai.learnConversationPersona(
+              settings: settings,
+              targetName: target.name,
+              isGroup: target.isGroup,
+              messages: localMsgs,
+            );
+            if (aiNotes.trim().isNotEmpty) {
+              notes = aiNotes.trim();
+              _lastAutoLearnedMsgCount[target.id] = localMsgs.length;
+              aiUsedCount++;
+            }
+          } catch (_) {
+            // Fallback sang khởi tạo cục bộ nếu API tạm lỗi/quá tải
+          } finally {
+            learningPersonaTargetIds.remove(target.id);
+          }
+          if (aiUsedCount > 0) {
+            await Future.delayed(const Duration(milliseconds: 900));
+          }
+        }
+
+        notes ??= _inferInitialPersonaFromTarget(target);
+
+        final saveIdx = targets.indexWhere((t) => t.id == target.id);
+        if (saveIdx >= 0 && targets[saveIdx].aiPersonaNotes.trim().isEmpty) {
+          targets[saveIdx] = targets[saveIdx].copyWith(
+            aiPersonaNotes: notes,
+            personaLearnedAt: DateTime.now(),
+          );
+          learnedCount++;
+        }
+      }
+
+      if (learnedCount > 0) {
+        await _storage.saveTargets(targets);
+        statusLog =
+            'Đã tự học sẵn phong cách giao tiếp cho $learnedCount mục trống'
+            '${aiUsedCount > 0 ? " ($aiUsedCount bằng AI từ lịch sử chat)" : ""}.';
+      }
+    } finally {
+      isBatchLearningPersonas = false;
+      notifyListeners();
+    }
+    return learnedCount;
+  }
+
   Future<void> _maybeAutoLearnPersonaFromLocal(MonitoredTarget target) async {
     if (!settings.hasConfiguredApi) return;
     if (!target.isMonitored && !target.autoReplyEnabled) return;
     if (learningPersonaTargetIds.contains(target.id)) return;
     final localMsgs = await _loadLocalMessagesForTarget(target.name);
     final prevCount = _lastAutoLearnedMsgCount[target.id] ?? 0;
-    final needsInitial = target.aiPersonaNotes.trim().isEmpty && localMsgs.length >= 4;
-    final needsRefresh = target.aiPersonaNotes.trim().isNotEmpty &&
+    final isBaselineOnly =
+        target.aiPersonaNotes.trim().isEmpty ||
+        target.aiPersonaNotes.startsWith('[Tự khởi tạo]');
+    final needsInitial = isBaselineOnly && localMsgs.length >= 3;
+    final needsRefresh = !isBaselineOnly &&
         localMsgs.length >= prevCount + 15;
     if (!needsInitial && !needsRefresh) return;
     _lastAutoLearnedMsgCount[target.id] = localMsgs.length;
