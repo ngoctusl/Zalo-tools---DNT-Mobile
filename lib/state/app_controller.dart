@@ -1666,17 +1666,83 @@ class AppController extends ChangeNotifier {
       );
     }
 
-    final intro = isGroup
-        ? '$srcPhrase vừa gửi văn bản.'
-        : '$srcPhrase vừa gửi cho bạn một văn bản.';
-    final forYouPart = forYouItems.isNotEmpty
-        ? 'Nội dung cho bạn: ${forYouItems.join(". ")}.'
-        : (isRelevantToUser
-            ? 'Bạn xem chi tiết trong văn bản để nắm thông tin liên quan.'
-            : 'Hiện chưa có việc riêng cần bạn xử lý ngay.');
-    return '$intro Nội dung chung: $generalText. $forYouPart'
-        .replaceAll('..', '.')
+    final cleanGeneral = _sanitizeVoiceText(generalText, allowReplyMention: false);
+    if (cleanGeneral.isEmpty && forYouItems.isEmpty) {
+      return '';
+    }
+    final parts = <String>[];
+    if (cleanGeneral.isNotEmpty) {
+      parts.add('$srcPhrase: $cleanGeneral');
+    }
+    if (forYouItems.isNotEmpty) {
+      final cleanForYou = forYouItems
+          .map((e) => _sanitizeVoiceText(e, allowReplyMention: false))
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (cleanForYou.isNotEmpty) {
+        parts.add('Việc của bạn: ${cleanForYou.join(". ")}');
+      }
+    }
+    return parts.join('. ').replaceAll('..', '.').trim();
+  }
+
+  String _sanitizeVoiceText(
+    String raw, {
+    required bool allowReplyMention,
+  }) {
+    var out = raw.trim();
+    if (out.isEmpty) return '';
+    // Loại bỏ URL, thẻ media ngoặc vuông, tên tệp có phần mở rộng, mã số công văn dài dòng
+    out = out
+        .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '')
+        .replaceAll(
+            RegExp(r'\[(hình ảnh|ảnh|file|tệp|sticker|video|âm thanh|ghi âm|danh thiếp|vị trí)\]',
+                caseSensitive: false),
+            '')
+        .replaceAll(
+            RegExp(r'[\w\-.]+\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z|jpe?g|png|webp|mp4|mov|mp3)',
+                caseSensitive: false),
+            '')
+        .replaceAll(
+            RegExp(r'(số\s*)?\d{1,5}\s*/\s*[A-ZĐ0-9\-]{2,20}',
+                caseSensitive: false),
+            '')
+        .replaceAll(
+            RegExp(r'(tệp|file|văn bản đính kèm)\s*["“]?[^"”.,;:]{2,60}["”]?',
+                caseSensitive: false),
+            '');
+
+    // Khi KHÔNG bật tự trả lời: cắt bỏ mọi câu đề xuất/nội dung trả lời bị lọt vào
+    if (!allowReplyMention) {
+      out = out.replaceAll(
+        RegExp(
+          r'(đã trả lời|tin trả lời|nội dung trả lời|đề xuất trả lời|gợi ý trả lời|trả lời như sau)\s*[:\-–]?.*$',
+          caseSensitive: false,
+          dotAll: true,
+        ),
+        '',
+      );
+    }
+
+    out = out
+        .replaceAll(RegExp(r'[*_`#•▪►▸]+'), ' ')
+        .replaceAll(RegExp(r'\s+([.,;:!?])'), r'$1')
+        .replaceAll(RegExp(r'\.{2,}'), '.')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+
+    // Bỏ qua nếu chỉ còn lời dẫn trống rỗng hoặc xã giao vô nghĩa
+    final norm = LocalSearchService.normalizeVi(out)
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (norm.length < 10) return '';
+    if (RegExp(
+      r'^(ok|oke|okay|vang|da|da vang|cam on|thanks|da nhan|vua gui mot tai lieu moi|vua gui mot van ban|khong co noi dung|khong co gi moi)$',
+    ).hasMatch(norm)) {
+      return '';
+    }
+    return out;
   }
 
   String _normalizeAssistantPronouns(String raw) {
@@ -1754,27 +1820,43 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    final allowReplySpoken =
+        (matchedTarget?.autoReplyEnabled == true) && !settings.globalAutoReplyPaused;
+    final cleanSummaryForVoice = _sanitizeVoiceText(
+      summary,
+      allowReplyMention: allowReplySpoken,
+    );
     final defaultSpoken = (fallbackSpoken != null && fallbackSpoken.trim().isNotEmpty)
         ? fallbackSpoken.trim()
-        : (isGrp
-            ? 'Nhóm $targetName vừa có tin nhắn mới cho bạn. $summary'
-            : '$targetName vừa nhắn cho bạn. $summary');
-    final baseSpoken = _normalizeAssistantPronouns(
+        : (cleanSummaryForVoice.isNotEmpty
+            ? (isGrp
+                ? 'Nhóm $targetName: $cleanSummaryForVoice'
+                : '$targetName: $cleanSummaryForVoice')
+            : '');
+    final rawBaseSpoken = _normalizeAssistantPronouns(
       settings.smartVoiceSummaryEnabled && voiceSummary.trim().isNotEmpty
           ? voiceSummary.trim()
           : defaultSpoken,
     );
-    final spoken = spokenReplySuffix.trim().isNotEmpty
-        ? '$baseSpoken. ${spokenReplySuffix.trim()}'
+    final baseSpoken = _sanitizeVoiceText(
+      rawBaseSpoken,
+      allowReplyMention: allowReplySpoken,
+    );
+    final cleanReplySuffix = allowReplySpoken ? spokenReplySuffix.trim() : '';
+    final spoken = cleanReplySuffix.isNotEmpty
+        ? (baseSpoken.isNotEmpty ? '$baseSpoken. $cleanReplySuffix' : cleanReplySuffix)
         : baseSpoken;
 
-    lastSmartVoiceSummary = spoken;
+    if (spoken.isNotEmpty) {
+      lastSmartVoiceSummary = spoken;
+    }
 
     if (!level.shouldNotify && !targetSpeakEnabled) {
       return;
     }
 
-    final allowVoice = targetSpeakEnabled &&
+    final allowVoice = spoken.isNotEmpty &&
+        targetSpeakEnabled &&
         (settings.instantVoiceNotifyEnabled || settings.smartVoiceSummaryEnabled);
 
     if ((urgentTasks.isNotEmpty || hasUrgentReminder) &&
@@ -2096,6 +2178,15 @@ class AppController extends ChangeNotifier {
         !LocalSearchService.needsDeepAnalysisAfterNativeReply(batch)) {
       statusLog =
           'Nền đã trả lời "${target.name}" — bỏ qua lượt phân tích trùng để tiết kiệm API.';
+      notifyListeners();
+      return;
+    }
+    final batchPlainText = batch.map((m) => m.text.trim()).join(' ').trim();
+    if (!canAutoReply &&
+        batch.every((m) => m.attachments.isEmpty) &&
+        _isShortChitchatMessage(batchPlainText)) {
+      statusLog =
+          'Bỏ qua tin xã giao ngắn từ "${target.name}" (không bật tự trả lời) để tiết kiệm API.';
       notifyListeners();
       return;
     }

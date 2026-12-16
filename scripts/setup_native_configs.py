@@ -2012,19 +2012,13 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 val willTryReply = lockAutoReply && !globalPaused && target.autoReplyEnabled
 
                 if (!willTryReply) {{
-                    if (target.speakNotification && !tempMuted) {{
-                        val spoken = "${{target.name}} vừa nhắn cho bạn: ${{batch.last().text}}"
-                        speakNative(spoken, target.voiceVolume, streamName, rate, boostDb, maxVol)
-                    }}
+                    // Không bật Tự trả lời: KHÔNG đọc thô nội dung tin nhắn/tên tệp ở nền Kotlin;
+                    // để Flutter tóm tắt bằng AI và chỉ đọc nội dung thực sự có ý nghĩa.
                     return@schedule
                 }}
 
                 val aiResult = callAiForReply(settingsJson, target, batch)
                 if (aiResult == null) {{
-                    if (target.speakNotification && !tempMuted) {{
-                        val spoken = "${{target.name}} vừa nhắn cho bạn: ${{batch.last().text}}"
-                        speakNative(spoken, target.voiceVolume, streamName, rate, boostDb, maxVol)
-                    }}
                     appendNativeLog(
                         applicationContext,
                         isError = true,
@@ -2039,10 +2033,6 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 val replyText = aiResult.first.trim()
                 val apiName = aiResult.second
                 if (replyText.isEmpty() || replyText.equals("NO_REPLY", ignoreCase = true)) {{
-                    if (target.speakNotification && !tempMuted) {{
-                        val spoken = "${{target.name}} vừa nhắn cho bạn: ${{batch.last().text}}"
-                        speakNative(spoken, target.voiceVolume, streamName, rate, boostDb, maxVol)
-                    }}
                     return@schedule
                 }}
 
