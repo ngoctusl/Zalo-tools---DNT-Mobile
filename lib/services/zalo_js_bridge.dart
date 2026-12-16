@@ -1055,6 +1055,111 @@ class ZaloJsBridge {
     }
   };
 
+  window.__zaloWatchBackfillMonitoredHistory = async function(monitoredList, maxPerGroup) {
+    try {
+      if (!Array.isArray(monitoredList) || monitoredList.length === 0) return 0;
+      var limitPer = Math.max(30, Math.min(300, Number(maxPerGroup) || 150));
+      var mgrs = getZaloWebpackManagers();
+      if (!mgrs || !mgrs.convMgr || typeof mgrs.convMgr.getAllMessagesOfConversation !== 'function') {
+        return 0;
+      }
+      var convMgr = mgrs.convMgr;
+      var friendMgr = mgrs.friendMgr;
+      var groupMgr = mgrs.groupMgr;
+      var myUid = resolveMyZaloUid(mgrs);
+
+      var scanned = 0;
+      var maxTargets = Math.min(monitoredList.length, 30);
+      for (var i = 0; i < maxTargets; i++) {
+        var item = monitoredList[i];
+        if (!item || !item.zaloId || !item.name) continue;
+        var zid = String(item.zaloId);
+        var tName = normalizeTitle(item.name);
+        var isGrp = !!item.isGroup;
+        var rawMsgs = null;
+        try {
+          rawMsgs = await convMgr.getAllMessagesOfConversation(zid);
+        } catch (e) {
+          continue;
+        }
+        var mArrRaw = Array.isArray(rawMsgs) ? rawMsgs : Object.keys(rawMsgs || {}).map(function(k) { return rawMsgs[k]; });
+        var mArr = mArrRaw.filter(function(m) { return messageBelongsToConversation(m, zid, isGrp, myUid); });
+        if (mArr.length === 0) continue;
+        mArr.sort(function(a, b) {
+          var ta = Number((a && (a.localDttm || a.sendDttm || a.serverTime)) || 0);
+          var tb = Number((b && (b.localDttm || b.sendDttm || b.serverTime)) || 0);
+          return ta - tb;
+        });
+        var sliceArr = mArr.slice(Math.max(0, mArr.length - limitPer));
+        var outMsgs = [];
+        for (var j = 0; j < sliceArr.length; j++) {
+          var m = sliceArr[j];
+          if (!m || typeof m !== 'object') continue;
+          var parsed = parseZaloRamMessageTextAndAtts(m);
+          if (!parsed.text && parsed.attachments.length === 0) continue;
+          var fromUid = String(m.fromUid || m.uidFrom || '').trim();
+          var toUid = String(m.toUid || m.idTo || '').trim();
+          var isSelf = Boolean(
+            m.isSelf === true ||
+            m.isOut === true ||
+            m.isMyMsg === true ||
+            m.isMe === true ||
+            (myUid && fromUid && fromUid === myUid) ||
+            fromUid === '0' ||
+            fromUid === '-1' ||
+            (!isGrp && zid && toUid === zid && fromUid !== zid)
+          );
+          var senderName = isSelf ? 'Tôi' : normalizeTitle(m.dName || '');
+          if (!senderName && fromUid && friendMgr && typeof friendMgr.getDName === 'function') {
+            try { senderName = normalizeTitle(friendMgr.getDName(fromUid) || ''); } catch (e) {}
+          }
+          if (!senderName) senderName = tName;
+
+          var isGroupAdmin = false;
+          var senderRole = '';
+          if (isGrp && !isSelf && fromUid && groupMgr) {
+            try {
+              if (typeof groupMgr.isGroupOwner === 'function' && groupMgr.isGroupOwner(zid, fromUid)) {
+                isGroupAdmin = true;
+                senderRole = 'Trưởng nhóm';
+              } else if (typeof groupMgr.isGroupAdmin === 'function' && groupMgr.isGroupAdmin(zid, fromUid)) {
+                isGroupAdmin = true;
+                senderRole = 'Phó nhóm';
+              }
+            } catch (e) {}
+          }
+          var msgId = String(m.msgId || m.cliMsgId || ('ram_' + simpleHash(zid + '|' + fromUid + '|' + parsed.text.slice(0, 50))));
+          var sentAtMs = Number(m.localDttm || m.sendDttm || m.serverTime || 0);
+          var timeLabel = formatHHMMFromMs(sentAtMs);
+          outMsgs.push({
+            id: msgId,
+            targetName: tName,
+            sender: senderName,
+            text: parsed.text,
+            timeLabel: timeLabel,
+            sentAtMs: sentAtMs,
+            isSelf: isSelf,
+            isGroupAdmin: isGroupAdmin,
+            senderRole: senderRole,
+            attachments: parsed.attachments
+          });
+        }
+        if (outMsgs.length > 0) {
+          scanned++;
+          postToFlutter({
+            type: 'history_backfill',
+            targetName: tName,
+            zaloId: zid,
+            messages: outMsgs
+          });
+        }
+      }
+      return scanned;
+    } catch (e) {
+      return 0;
+    }
+  };
+
   window.__zaloWatchScanConversations = async function(forceFullCatalog) {
     try {
       tryAutoClickActivateDialog();
@@ -2437,6 +2542,13 @@ class ZaloJsBridge {
     List<Map<String, dynamic>> monitoredTargets,
   ) {
     return 'window.__zaloWatchScanMonitoredInBackground(${jsonEncode(monitoredTargets)});';
+  }
+
+  static String buildBackfillMonitoredHistoryCall(
+    List<Map<String, dynamic>> monitoredTargets, {
+    int maxPerGroup = 150,
+  }) {
+    return 'window.__zaloWatchBackfillMonitoredHistory(${jsonEncode(monitoredTargets)}, $maxPerGroup);';
   }
 
   static String buildHighlightMessageCall(List<String> snippets) {

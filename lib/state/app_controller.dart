@@ -99,6 +99,11 @@ class AppController extends ChangeNotifier {
   bool isAnalyzing = false;
   bool isSyncingTargets = false;
   bool isDownloadingFile = false;
+  bool isBackfillingHistory = false;
+  bool _cancelBackfillRequested = false;
+  String backfillStatusText = '';
+  int backfillFilesDone = 0;
+  int backfillFilesTotal = 0;
   String loadingMessage = '';
 
   bool get isBusyLoading =>
@@ -996,6 +1001,10 @@ class AppController extends ChangeNotifier {
           rawMsgs,
           isBackgroundRamScan: true,
         );
+      } else if (type == 'history_backfill') {
+        final targetName = (data['targetName'] as String? ?? '').trim();
+        final rawMsgs = data['messages'] as List<dynamic>? ?? [];
+        await _processHistoryBackfill(targetName, rawMsgs);
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
       } else if (type == 'file_sent') {
@@ -3197,6 +3206,7 @@ class AppController extends ChangeNotifier {
     String sender = '',
     String? mimeHint,
     bool allowAutoReply = true,
+    bool silentBackfill = false,
   }) async {
     if (!settings.hasConfiguredApi) {
       statusLog =
@@ -3330,7 +3340,7 @@ class AppController extends ChangeNotifier {
 
       final targetLevel = _alertLevelForTarget(targetName);
       final newTasks = <WorkTask>[];
-      if (targetLevel.shouldAnalyzeAndSchedule && res.extractedTasks.isNotEmpty) {
+      if (!silentBackfill && targetLevel.shouldAnalyzeAndSchedule && res.extractedTasks.isNotEmpty) {
         for (final t in res.extractedTasks) {
           newTasks.add(
             WorkTask(
@@ -3349,7 +3359,7 @@ class AppController extends ChangeNotifier {
         await _mergeExtractedTasks(newTasks);
       }
 
-      if (targetLevel.shouldAnalyzeAndSchedule && res.reminders.isNotEmpty) {
+      if (!silentBackfill && targetLevel.shouldAnalyzeAndSchedule && res.reminders.isNotEmpty) {
         await _mergeExtractedReminders(res.reminders);
       }
 
@@ -3370,7 +3380,8 @@ class AppController extends ChangeNotifier {
       final matchedTargetObj = matchedTargetIdx >= 0 ? targets[matchedTargetIdx] : null;
       final docReplyKey = '${targetName.toLowerCase()}::${fileName.toLowerCase()}';
       final senderIsSelf = sender.trim().toLowerCase() == 'tôi';
-      final shouldDraftDocReply = allowAutoReply &&
+      final shouldDraftDocReply = !silentBackfill &&
+          allowAutoReply &&
           !senderIsSelf &&
           targetName != 'Phân tích thủ công' &&
           matchedTargetObj != null &&
@@ -3475,21 +3486,23 @@ class AppController extends ChangeNotifier {
         }
       }
 
-      await _dispatchSmartAlerts(
-        targetName: targetName,
-        summary: res.summary,
-        voiceSummary: fileSpoken,
-        fallbackSpoken: fileSpoken,
-        newTasks: newTasks,
-        newReminders: res.reminders,
-        alertLevel: targetLevel,
-        isRelevantToUser: res.isRelevantToUser,
-        importance: res.importance,
-        skipPhonePopup: docAutoReplied,
-        spokenReplySuffix: docAutoReplied && docReplyText.isNotEmpty
-            ? 'Đã trả lời $targetName: $docReplyText'
-            : '',
-      );
+      if (!silentBackfill) {
+        await _dispatchSmartAlerts(
+          targetName: targetName,
+          summary: res.summary,
+          voiceSummary: fileSpoken,
+          fallbackSpoken: fileSpoken,
+          newTasks: newTasks,
+          newReminders: res.reminders,
+          alertLevel: targetLevel,
+          isRelevantToUser: res.isRelevantToUser,
+          importance: res.importance,
+          skipPhonePopup: docAutoReplied,
+          spokenReplySuffix: docAutoReplied && docReplyText.isNotEmpty
+              ? 'Đã trả lời $targetName: $docReplyText'
+              : '',
+        );
+      }
 
       if (savedPath.isNotEmpty &&
           _pendingOpenFileName.isNotEmpty &&
@@ -5660,6 +5673,292 @@ class AppController extends ChangeNotifier {
     return removed;
   }
 
+  void stopHistoryBackfill() {
+    if (!isBackfillingHistory) return;
+    _cancelBackfillRequested = true;
+    backfillStatusText = 'Đang dừng nạp dữ liệu cũ...';
+    notifyListeners();
+  }
+
+  Future<void> _processHistoryBackfill(
+    String rawTargetName,
+    List<dynamic> rawMsgs,
+  ) async {
+    final targetName = rawTargetName.trim();
+    if (targetName.isEmpty || rawMsgs.isEmpty) return;
+    final targetIdx = targets.indexWhere(
+      (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+    );
+    if (targetIdx == -1 || !targets[targetIdx].isMonitored) return;
+
+    final now = DateTime.now();
+    final added = <ZaloMessage>[];
+    for (final raw in rawMsgs) {
+      if (raw is! Map<String, dynamic>) continue;
+      final id = (raw['id'] as String? ?? '').trim();
+      if (id.isEmpty) continue;
+      final rawSentMs = raw['sentAtMs'];
+      DateTime msgTime = now;
+      if (rawSentMs is num && rawSentMs > 1000000000000) {
+        msgTime = DateTime.fromMillisecondsSinceEpoch(rawSentMs.toInt());
+      }
+      final parsed = MessageFilterService.sanitizeMessage(
+        ZaloMessage.fromJson({
+          ...raw,
+          'targetName': targets[targetIdx].name,
+          'capturedAt': msgTime.toIso8601String(),
+        }),
+      );
+      final uniqueKey = '${targets[targetIdx].name}::${parsed.id}';
+      _processedMessageIds.add(uniqueKey);
+      if (!MessageFilterService.isUsefulMessage(parsed)) continue;
+      final sig = MessageFilterService.contentSignature(parsed);
+      if (_messageSignatures.contains(sig)) {
+        // Cập nhật URL đính kèm nếu tin cũ trong bộ nhớ bị thiếu URL
+        if (parsed.attachments.isNotEmpty) {
+          final existingIdx = messages.indexWhere(
+            (m) =>
+                m.targetName.toLowerCase() ==
+                    targets[targetIdx].name.toLowerCase() &&
+                MessageFilterService.contentSignature(m) == sig,
+          );
+          if (existingIdx >= 0 && messages[existingIdx].attachments.isEmpty) {
+            messages[existingIdx] = messages[existingIdx].copyWith(
+              attachments: parsed.attachments,
+            );
+          }
+        }
+        continue;
+      }
+      _messageSignatures.add(sig);
+      added.add(parsed);
+    }
+
+    if (added.isNotEmpty) {
+      unawaited(_vault.appendMessages(added));
+      unawaited(_localSearch.indexMessages(added));
+      messages = [...messages, ...added]
+        ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+      if (messages.length > 800) {
+        messages = messages.sublist(messages.length - 800);
+      }
+      await _storage.saveMessages(messages);
+      statusLog =
+          'Đã đồng bộ thêm ${added.length} tin nhắn lịch sử từ "${targets[targetIdx].name}".';
+      notifyListeners();
+    }
+  }
+
+  int _attachmentPriority(String fileName) {
+    final low = fileName.toLowerCase();
+    if (low.endsWith('.pdf') ||
+        low.endsWith('.docx') ||
+        low.endsWith('.doc') ||
+        low.endsWith('.xlsx') ||
+        low.endsWith('.xls') ||
+        low.endsWith('.txt') ||
+        low.endsWith('.csv')) {
+      return 0;
+    }
+    return 1;
+  }
+
+  Future<({int newFiles, int skipped})> syncOldMessagesAndFilesFromHistory({
+    int maxFilesPerRun = 40,
+    int maxMsgsPerGroup = 150,
+  }) async {
+    if (isBackfillingHistory) {
+      return (newFiles: 0, skipped: 0);
+    }
+    if (!settings.hasConfiguredApi) {
+      statusLog =
+          'Cần cấu hình ít nhất 1 API Key ở tab Cài đặt trước khi nạp lại tài liệu cũ.';
+      notifyListeners();
+      return (newFiles: 0, skipped: 0);
+    }
+
+    isBackfillingHistory = true;
+    _cancelBackfillRequested = false;
+    backfillFilesDone = 0;
+    backfillFilesTotal = 0;
+    backfillStatusText = 'Đang kéo tin nhắn lịch sử từ Zalo Web...';
+    notifyListeners();
+
+    var loadedCount = 0;
+    var skippedCount = 0;
+    try {
+      // Bước 1: Kéo lịch sử sâu (tối đa 150 tin/nhóm) từ bộ nhớ Zalo Web nếu đang kết nối
+      if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
+        final monitoredForBg = targets
+            .where((t) => t.isMonitored && t.zaloId.trim().isNotEmpty)
+            .map((t) => {
+                  'zaloId': t.zaloId.trim(),
+                  'name': t.name,
+                  'isGroup': t.isGroup,
+                })
+            .toList();
+        if (monitoredForBg.isNotEmpty) {
+          try {
+            await _webController!.evaluateJavascript(
+              source: ZaloJsBridge.initScript,
+            );
+            await _webController!.evaluateJavascript(
+              source: ZaloJsBridge.buildBackfillMonitoredHistoryCall(
+                monitoredForBg,
+                maxPerGroup: maxMsgsPerGroup,
+              ),
+            );
+            await Future.delayed(const Duration(milliseconds: 2200));
+          } catch (_) {}
+        }
+      }
+
+      if (_cancelBackfillRequested) {
+        return (newFiles: 0, skipped: 0);
+      }
+
+      // Bước 2: Quét tất cả file đính kèm từ tin nhắn đã lưu chưa có trong fileAnalyses
+      final existingKeys = fileAnalyses
+          .map((f) =>
+              '${f.sourceTarget.trim().toLowerCase()}::${f.fileName.trim().toLowerCase()}')
+          .toSet();
+      final monitoredNames = targets
+          .where((t) => t.isMonitored)
+          .map((t) => t.name.trim().toLowerCase())
+          .toSet();
+
+      final candidates = <({
+        String targetName,
+        String sender,
+        ZaloAttachment att,
+        DateTime at,
+      })>[];
+      final seenCandKeys = <String>{};
+
+      final sortedMsgs = List<ZaloMessage>.from(messages)
+        ..sort((a, b) => b.capturedAt.compareTo(a.capturedAt));
+      for (final m in sortedMsgs) {
+        if (m.isSelf || m.attachments.isEmpty) continue;
+        final tName = m.targetName.trim();
+        if (tName.isEmpty) continue;
+        if (monitoredNames.isNotEmpty &&
+            !monitoredNames.contains(tName.toLowerCase())) {
+          continue;
+        }
+        for (final att in m.attachments) {
+          if (!_isRealAnalyzableAttachment(att)) continue;
+          final key = '${tName.toLowerCase()}::${att.name.trim().toLowerCase()}';
+          if (existingKeys.contains(key) || !seenCandKeys.add(key)) continue;
+          if (att.localPath.trim().isEmpty &&
+              !(att.url.startsWith('http://') || att.url.startsWith('https://'))) {
+            skippedCount++;
+            continue;
+          }
+          candidates.add((
+            targetName: tName,
+            sender: m.sender,
+            att: att,
+            at: m.capturedAt,
+          ));
+        }
+      }
+
+      // Ưu tiên công văn/PDF/Word/Excel trước, sau đó đến ảnh mới nhất
+      candidates.sort((a, b) {
+        final pa = _attachmentPriority(a.att.name);
+        final pb = _attachmentPriority(b.att.name);
+        if (pa != pb) return pa.compareTo(pb);
+        return b.at.compareTo(a.at);
+      });
+
+      final batch = candidates.take(maxFilesPerRun).toList();
+      backfillFilesTotal = batch.length;
+      if (batch.isEmpty) {
+        backfillStatusText = 'Đã đồng bộ xong (không còn tệp cũ nào cần nạp thêm).';
+        statusLog = backfillStatusText;
+        notifyListeners();
+        return (newFiles: 0, skipped: skippedCount);
+      }
+
+      for (var i = 0; i < batch.length; i++) {
+        if (_cancelBackfillRequested) break;
+        final item = batch[i];
+        backfillFilesDone = i + 1;
+        backfillStatusText =
+            'Đang nạp tệp ${i + 1}/${batch.length}: ${item.att.name} (${item.targetName})';
+        notifyListeners();
+
+        Uint8List? bytes;
+        // Tầng 1: Đọc thẳng từ bộ nhớ máy (0 MB mạng) nếu file vẫn còn
+        if (item.att.localPath.trim().isNotEmpty) {
+          try {
+            final f = File(item.att.localPath.trim());
+            if (await f.exists()) {
+              bytes = await f.readAsBytes();
+            }
+          } catch (_) {}
+        }
+
+        // Tầng 2: Tải ngầm bằng Cookie Zalo Web nếu chưa có file trên máy
+        if ((bytes == null || bytes.isEmpty) &&
+            (item.att.url.startsWith('http://') ||
+                item.att.url.startsWith('https://'))) {
+          try {
+            final downloaded = await _downloadWithSessionCookies(item.att.url);
+            if (downloaded != null && downloaded.isNotEmpty) {
+              final low = item.att.name.toLowerCase();
+              final expectsMedia = low.endsWith('.jpg') ||
+                  low.endsWith('.jpeg') ||
+                  low.endsWith('.png') ||
+                  low.endsWith('.webp') ||
+                  low.endsWith('.pdf');
+              if (!expectsMedia ||
+                  FileParserService.isValidMultimodalImageOrPdf(downloaded)) {
+                bytes = downloaded;
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (bytes == null || bytes.isEmpty) {
+          skippedCount++;
+          continue;
+        }
+
+        _processedFileKeys.add('${item.targetName}::${item.att.name}');
+        try {
+          await analyzeFileBytes(
+            fileName: item.att.name,
+            bytes: bytes,
+            targetName: item.targetName,
+            sender: item.sender,
+            mimeHint: item.att.mimeType,
+            allowAutoReply: false,
+            silentBackfill: true,
+          );
+          loadedCount++;
+        } catch (_) {
+          skippedCount++;
+        }
+
+        if (!_cancelBackfillRequested && i + 1 < batch.length) {
+          await Future.delayed(const Duration(milliseconds: 650));
+        }
+      }
+
+      statusLog = _cancelBackfillRequested
+          ? 'Đã dừng nạp dữ liệu cũ (đã nạp $loadedCount tệp).'
+          : 'Hoàn tất nạp lại $loadedCount tệp cũ đúng nhóm (bỏ qua $skippedCount tệp hết hạn/không tải được).';
+      backfillStatusText = statusLog;
+      notifyListeners();
+      return (newFiles: loadedCount, skipped: skippedCount);
+    } finally {
+      isBackfillingHistory = false;
+      _cancelBackfillRequested = false;
+      notifyListeners();
+    }
+  }
+
   Future<int> clearAllFileAnalysesAndReload({
     bool alsoClearAutoKb = true,
     bool triggerRescan = true,
@@ -5676,13 +5975,11 @@ class AppController extends ChangeNotifier {
     }
 
     statusLog =
-        'Đã xóa $analysisCount tài liệu phân tích ($kbRemoved tệp Bộ não tự tải) để nạp lại.';
+        'Đã xóa $analysisCount tài liệu phân tích ($kbRemoved tệp Bộ não tự tải). Đang nạp lại dữ liệu cũ đúng nhóm...';
     notifyListeners();
 
-    if (triggerRescan &&
-        !settings.pauseZaloWebForPhoneNotif &&
-        _webController != null) {
-      unawaited(triggerScanNow(silent: true));
+    if (triggerRescan) {
+      unawaited(syncOldMessagesAndFilesFromHistory());
     }
     return analysisCount;
   }

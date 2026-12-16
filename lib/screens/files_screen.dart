@@ -203,6 +203,29 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
+  Future<void> _triggerBackfillHistory() async {
+    final c = widget.controller;
+    if (c.isBackfillingHistory) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Đang kéo tin nhắn cũ & nạp lại tài liệu đúng nhóm (chỉ lưu dữ liệu, không tự trả lời)...',
+        ),
+      ),
+    );
+    final res = await c.syncOldMessagesAndFilesFromHistory();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res.newFiles > 0
+              ? 'Đã nạp lại ${res.newFiles} tài liệu cũ vào đúng nhóm!'
+              : 'Đã đồng bộ xong (không có thêm tệp cũ mới nào cần tải).',
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmClearAllFiles() async {
     final c = widget.controller;
     final count = c.fileAnalyses.length;
@@ -298,6 +321,24 @@ class _FilesScreenState extends State<FilesScreen> {
                     : Icons.unfold_less_rounded,
               ),
               onPressed: () => _toggleCollapseAll(activeGroupNames),
+            ),
+          if (_segment == 0)
+            IconButton(
+              tooltip: c.isBackfillingHistory
+                  ? 'Dừng nạp dữ liệu cũ'
+                  : 'Nạp lại tin & file cũ đúng nhóm',
+              icon: Icon(
+                c.isBackfillingHistory
+                    ? Icons.stop_circle_outlined
+                    : Icons.history_rounded,
+              ),
+              onPressed: () {
+                if (c.isBackfillingHistory) {
+                  c.stopHistoryBackfill();
+                } else {
+                  _triggerBackfillHistory();
+                }
+              },
             ),
           if (_segment == 0 && c.fileAnalyses.isNotEmpty)
             IconButton(
@@ -456,18 +497,97 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
+  Widget _buildBackfillBanner(AppController c) {
+    if (!c.isBackfillingHistory) return const SizedBox.shrink();
+    final progress = c.backfillFilesTotal > 0
+        ? (c.backfillFilesDone / c.backfillFilesTotal).clamp(0.0, 1.0)
+        : null;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.primarySoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.primaryAdaptive.withOpacity(0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppTheme.primaryAdaptive,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  c.backfillStatusText.isNotEmpty
+                      ? c.backfillStatusText
+                      : 'Đang nạp lại tin nhắn & công văn cũ...',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: c.stopHistoryBackfill,
+                child: const Text('Dừng', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: progress,
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildFilesList(AppController c) {
     if (c.fileAnalyses.isEmpty) {
-      return AppEmptyState(
-        icon: Icons.insert_drive_file_rounded,
-        title: 'Chưa có tài liệu nào được phân tích',
-        message:
-            'Khi nhóm hoặc người dùng theo dõi gửi PDF, Word, Excel hoặc Ảnh, AI sẽ tự động tải, tóm tắt và cho phép mở xem ngay tại đây.',
-        action: FilledButton.icon(
-          onPressed: _pickAndAnalyzeLocalFile,
-          icon: const Icon(Icons.upload_file_rounded, size: 18),
-          label: const Text('Chọn file từ máy để phân tích'),
-        ),
+      return Column(
+        children: [
+          _buildBackfillBanner(c),
+          Expanded(
+            child: AppEmptyState(
+              icon: Icons.insert_drive_file_rounded,
+              title: 'Chưa có tài liệu nào được phân tích',
+              message:
+                  'Bấm nút bên dưới để kéo lại tin nhắn & công văn cũ từ các nhóm đang theo dõi (chỉ nạp dữ liệu, không tự trả lời), hoặc chọn file có sẵn trên máy.',
+              action: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FilledButton.icon(
+                    onPressed:
+                        c.isBackfillingHistory ? null : _triggerBackfillHistory,
+                    icon: const Icon(Icons.history_rounded, size: 18),
+                    label: Text(
+                      c.isBackfillingHistory
+                          ? 'Đang nạp lại file cũ...'
+                          : 'Nạp lại tin & file cũ từ Zalo',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _pickAndAnalyzeLocalFile,
+                    icon: const Icon(Icons.upload_file_rounded, size: 18),
+                    label: const Text('Chọn file từ máy để phân tích'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -478,7 +598,11 @@ class _FilesScreenState extends State<FilesScreen> {
     }
     final groupKeys = grouped.keys.toList();
 
-    return ListView.builder(
+    return Column(
+      children: [
+        _buildBackfillBanner(c),
+        Expanded(
+          child: ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
       itemCount: groupKeys.length,
       itemBuilder: (context, gIdx) {
@@ -743,6 +867,9 @@ class _FilesScreenState extends State<FilesScreen> {
           ),
         );
       },
+    ),
+        ),
+      ],
     );
   }
 
