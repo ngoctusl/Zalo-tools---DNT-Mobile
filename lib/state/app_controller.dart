@@ -1047,12 +1047,24 @@ class AppController extends ChangeNotifier {
             await _storage.saveTargets(targets);
           }
           if (sentText.trim().isNotEmpty) {
+            final finalTarget = targetName.isNotEmpty ? targetName : 'Zalo Web';
             unawaited(logAutoReply(
-              targetName: targetName.isNotEmpty ? targetName : 'Zalo Web',
+              targetName: finalTarget,
               replyText: sentText,
               triggerSummary: triggerSummary,
               usedApiName: usedApi,
             ));
+            if (settings.simulateZaloBubbleAfterReply) {
+              unawaited(
+                PhoneZaloListenerService.instance.showSimulatedBubble(
+                  targetName: finalTarget,
+                  incomingSummary: triggerSummary,
+                  replyText: sentText.trim(),
+                  usedApiName: usedApi,
+                  isGroup: idx >= 0 ? targets[idx].isGroup : false,
+                ),
+              );
+            }
           }
           statusLog = 'Đã tự động trả lời: "$sentText"';
         }
@@ -3825,10 +3837,13 @@ class AppController extends ChangeNotifier {
     if (incomingMessages.isNotEmpty && _isShortChitchatMessage(incomingCombined)) {
       return const _SharedSourceBundle();
     }
-    final isSchoolOrWorkQuestion = RegExp(
-      r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này|tuần trước|tuần rồi|tháng trước|tháng rồi|vụ gì|chuyện gì|tình hình|thông báo)',
-      caseSensitive: false,
-    ).hasMatch(incomingCombined);
+    final mentionedPeople =
+        LocalSearchService.extractMentionedPeople(incomingCombined);
+    final isSchoolOrWorkQuestion = mentionedPeople.isNotEmpty ||
+        RegExp(
+          r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này|tuần trước|tuần rồi|tháng trước|tháng rồi|thời điểm này|gần đây|dạo này|tổng kết|hoạt động|sự kiện|có tin gì|năm ngoái|đ/c|đồng chí|nhắn gì|gửi gì|vụ gì|chuyện gì|tình hình|thông báo)',
+          caseSensitive: false,
+        ).hasMatch(incomingCombined);
     final allowedIds = target.allowedSharedSourceIds.toSet();
     final mutualGroupIds = <String>{};
     if (!target.isGroup) {
@@ -3857,6 +3872,9 @@ class AppController extends ChangeNotifier {
       }
       if (target.canUseSharedSources && s.isSharedSource) {
         if (allowedIds.isEmpty || allowedIds.contains(s.id)) return true;
+      }
+      if (mentionedPeople.isNotEmpty && s.isGroup && (s.isMonitored || s.isSharedSource)) {
+        return true;
       }
       if (isSchoolOrWorkQuestion && s.isMonitored && s.isGroup) {
         final lowS = s.name.toLowerCase();
@@ -3946,6 +3964,62 @@ class AppController extends ChangeNotifier {
         .map((m) => '${m.sender} ${m.text}')
         .join(' ')
         .trim();
+
+    if (mentionedPeople.isNotEmpty && sources.isNotEmpty) {
+      final personHits = <ZaloMessage>[];
+      final personSeenIds = <String>{};
+      for (final src in sources) {
+        final srcLow = src.name.toLowerCase();
+        final vaultMsgs = await _vault.loadTargetMessages(src.name);
+        final pool = vaultMsgs.isNotEmpty
+            ? vaultMsgs
+            : messages.where((m) => m.targetName.toLowerCase() == srcLow).toList();
+        for (final m in pool) {
+          if (m.isSelf) continue;
+          if (timeRange != null &&
+              (m.capturedAt.isBefore(timeRange.from) ||
+                  m.capturedAt.isAfter(timeRange.to))) {
+            continue;
+          }
+          final matchedSender = mentionedPeople.any(
+            (p) => LocalSearchService.senderMatchesPerson(m.sender, p),
+          );
+          final matchedText = mentionedPeople.any(
+            (p) => LocalSearchService.senderMatchesPerson(m.text, p),
+          );
+          if (matchedSender || matchedText) {
+            if (personSeenIds.add(m.id)) {
+              personHits.add(m);
+            }
+          }
+        }
+      }
+      if (personHits.isNotEmpty) {
+        personHits.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+        final tailHits = personHits.length > 18
+            ? personHits.sublist(personHits.length - 18)
+            : personHits;
+        buf.writeln(
+          '[TIN NHẮN / THÔNG BÁO TỪ NGƯỜI ĐƯỢC NHẮC (${mentionedPeople.join(", ")})'
+          '${timeRange != null ? " — ${timeRange.label}" : ""}]:',
+        );
+        for (final m in tailHits) {
+          final dtLabel =
+              '${m.capturedAt.day.toString().padLeft(2, '0')}/${m.capturedAt.month.toString().padLeft(2, '0')}/${m.capturedAt.year} ${m.timeLabel}';
+          final attNote = m.attachments.isEmpty
+              ? ''
+              : ' [Đính kèm: ${m.attachments.map((a) => a.name).join(", ")}]';
+          buf.writeln('  • [${m.targetName} | $dtLabel] ${m.sender}: ${m.text}$attNote');
+        }
+        buf.writeln();
+      } else {
+        buf.writeln(
+          '[TRA CỨU NGƯỜI ĐƯỢC NHẮC (${mentionedPeople.join(", ")})'
+          '${timeRange != null ? " — ${timeRange.label}" : ""}]: Không thấy tin nhắn nào khớp trong các nhóm chung (${sources.map((s) => s.name).join(", ")}).',
+        );
+        buf.writeln();
+      }
+    }
 
     for (final src in sources) {
       if (buf.length >= maxTotalChars) break;
@@ -6019,12 +6093,62 @@ class AppController extends ChangeNotifier {
     await _storage.saveAiChatMessages(aiChatMessages);
 
     try {
+      // Nạp thêm toàn bộ lịch sử tin nhắn đã lưu trong Vault của nhóm liên quan
+      // (tránh thiếu tin mốc hoặc ảnh gửi sau tin mốc khi bộ nhớ RAM chỉ giữ 60 tin/nhóm).
+      final mergedById = <String, ZaloMessage>{
+        for (final m in messages) m.id: m,
+      };
+      final vaultTargetsToLoad = <String>{};
+      if (scopeTargetName != null && scopeTargetName.trim().isNotEmpty) {
+        vaultTargetsToLoad.add(scopeTargetName.trim());
+      } else {
+        final normQ = LocalSearchService.normalizeVi(cleanQ);
+        final mentionedPeopleQ =
+            LocalSearchService.extractMentionedPeople(cleanQ);
+        final timeRangeQ =
+            LocalSearchService.parseVietnameseTimeRange(cleanQ, DateTime.now());
+        final isSchoolQ = RegExp(
+          r'(nhom nha truong|nhom truong|nha truong|thcs|muong bam|\bbgh\b|truong|hoat dong|tong ket)',
+          caseSensitive: false,
+        ).hasMatch(normQ);
+        for (final t in targets) {
+          final tNorm = LocalSearchService.normalizeVi(t.name);
+          if (tNorm.length >= 3 && normQ.contains(tNorm)) {
+            vaultTargetsToLoad.add(t.name);
+          } else if (isSchoolQ &&
+              (t.isSharedSource ||
+                  tNorm.contains('thcs') ||
+                  tNorm.contains('muong bam') ||
+                  tNorm.contains('nha truong') ||
+                  tNorm.contains('bgh'))) {
+            vaultTargetsToLoad.add(t.name);
+          } else if ((mentionedPeopleQ.isNotEmpty || timeRangeQ != null) &&
+              t.isGroup &&
+              (t.isSharedSource || t.isMonitored)) {
+            vaultTargetsToLoad.add(t.name);
+          }
+          if (vaultTargetsToLoad.length >= 6) break;
+        }
+      }
+      for (final tName in vaultTargetsToLoad) {
+        try {
+          final vMsgs = await _vault.loadTargetMessages(tName);
+          final tail =
+              vMsgs.length > 350 ? vMsgs.sublist(vMsgs.length - 350) : vMsgs;
+          for (final vm in tail) {
+            mergedById[vm.id] = vm;
+          }
+        } catch (_) {}
+      }
+      final enrichedMessages = mergedById.values.toList()
+        ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+
       final res = await _ai.askDirectQuestion(
         settings: settings,
         question: cleanQ,
         history: historySnapshot,
         targets: targets,
-        messages: messages,
+        messages: enrichedMessages,
         tasks: tasks,
         reminders: reminders,
         fileAnalyses: fileAnalyses,
@@ -6216,6 +6340,19 @@ class AppController extends ChangeNotifier {
     statusLog = enabled
         ? 'Đã BẬT tự động trả lời AI (kể cả màn hình khóa).'
         : 'Đã TẮT tự động trả lời AI.';
+    notifyListeners();
+  }
+
+  Future<void> enableContinuousZaloWebWithBubbleMode() async {
+    await updateSettings(
+      settings.copyWith(
+        pauseZaloWebForPhoneNotif: false,
+        autoPauseZaloWeb: false,
+        simulateZaloBubbleAfterReply: true,
+      ),
+    );
+    statusLog =
+        'Đã bật Zalo Web liên tục + Bóng chat giả lập sau mỗi lần trả lời.';
     notifyListeners();
   }
 

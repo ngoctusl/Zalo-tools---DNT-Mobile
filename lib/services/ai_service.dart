@@ -1237,29 +1237,307 @@ Hãy viết một bản tổng hợp công việc ngắn gọn, rõ ràng theo m
       }
     }
 
-    // 4. Tin nhắn Zalo đã lưu
+    // 4. Tin nhắn Zalo đã lưu + Bộ phân tích dòng thời gian / đếm ảnh & người gửi chính xác
+    bool isImageAttachment(ZaloAttachment a) {
+      final mt = a.mimeType.trim().toLowerCase();
+      if (mt.startsWith('image/')) return true;
+      return RegExp(r'\.(jpe?g|png|webp|gif|bmp|heic)$', caseSensitive: false)
+          .hasMatch(a.name.trim());
+    }
+
+    int countImagesInMsg(ZaloMessage m) {
+      if (m.attachments.isNotEmpty) {
+        final imgAtts = m.attachments.where(isImageAttachment).length;
+        if (imgAtts > 0) return imgAtts;
+      }
+      final low = m.text.trim().toLowerCase();
+      if (low.contains('[hình ảnh]') ||
+          low.contains('[ảnh]') ||
+          low.contains('đã gửi ảnh') ||
+          low.contains('đã gửi hình ảnh') ||
+          RegExp(r'\b[\w\-]+\.(jpe?g|png|webp)\b', caseSensitive: false)
+              .hasMatch(low)) {
+        return 1;
+      }
+      return 0;
+    }
+
+    String formatMsgLine(ZaloMessage m) {
+      final senderLabel = m.isSelf ? 'Tôi' : m.sender;
+      final attPart = m.attachments.isEmpty
+          ? ''
+          : ' [Đính kèm (${m.attachments.length}): ${m.attachments.map((a) => '${isImageAttachment(a) ? "Ảnh" : "File"}:${a.name}').join(", ")}]';
+      final body = m.text.trim().isEmpty && m.attachments.isNotEmpty
+          ? '[Gửi tệp/hình ảnh]'
+          : m.text.trim();
+      return '[${m.targetName} | ${m.timeLabel}] $senderLabel: $body$attPart';
+    }
+
+    final directTimeRange =
+        LocalSearchService.parseVietnameseTimeRange(question, DateTime.now());
+    final directPeople = LocalSearchService.extractMentionedPeople(question);
+
+    // Tự dự đoán nhóm mục tiêu khi người dùng đang chọn "Tất cả dữ liệu"
+    final inferredTargetLowers = <String>{};
+    if (cleanScope.isNotEmpty) {
+      inferredTargetLowers.add(scopeLower);
+    } else {
+      final isSchoolMention = RegExp(
+        r'(nhom nha truong|nhom truong|nha truong|thcs|muong bam|\bbgh\b)',
+        caseSensitive: false,
+      ).hasMatch(foldedQ);
+      for (final t in targets) {
+        final tFold = _foldVietnamese(t.name);
+        final tLow = t.name.trim().toLowerCase();
+        if (tFold.length >= 3 && foldedQ.contains(tFold)) {
+          inferredTargetLowers.add(tLow);
+        } else if (isSchoolMention &&
+            (t.isSharedSource ||
+                tFold.contains('thcs') ||
+                tFold.contains('muong bam') ||
+                tFold.contains('nha truong') ||
+                tFold.contains('bgh'))) {
+          inferredTargetLowers.add(tLow);
+        }
+      }
+    }
+
     final scopedMessages = messages.where((m) {
       if (cleanScope.isEmpty) return true;
       return m.targetName.trim().toLowerCase() == scopeLower;
     }).toList();
+
     if (scopedMessages.isNotEmpty) {
-      final matchedMsgs = scopedMessages
-          .where((m) => scoreText('${m.targetName} ${m.sender} ${m.text}') > 0)
-          .toList();
-      final recentMsgs = scopedMessages.length > 25
-          ? scopedMessages.sublist(scopedMessages.length - 25)
+      // 4a. Nếu câu hỏi liên quan mốc thời gian / đếm số ảnh / hỏi "sau tin nhắn..." / "là của những ai"
+      final isTimelineOrCountQuery = RegExp(
+        r'(sau tin nhan|truoc tin nhan|tu tin nhan|sau thong bao|bao nhieu hinh|bao nhieu anh|bao nhieu file|bao nhieu tin|la cua nhung ai|ai da gui|ai da nop|nhung ai gui|thong ke)',
+        caseSensitive: false,
+      ).hasMatch(foldedQ);
+
+      if (isTimelineOrCountQuery) {
+        final candidatePool = inferredTargetLowers.isNotEmpty
+            ? scopedMessages
+                .where((m) => inferredTargetLowers
+                    .contains(m.targetName.trim().toLowerCase()))
+                .toList()
+            : scopedMessages;
+
+        // Trích tên người được nhắc sau danh xưng ("cô Thương", "thầy Hùng", "đ/c Thương"...)
+        final personMentions = <String>[];
+        for (final m in RegExp(
+          r'\b(?:co|thay|anh|chi|chu|bac|em|dong chi|dc|d/c)\s+([a-z]{2,16}(?:\s+[a-z]{2,16})?)\b',
+        ).allMatches(foldedQ)) {
+          final p = (m.group(1) ?? '').trim();
+          if (p.isNotEmpty &&
+              !const {'nay', 'do', 'kia', 'nao', 'truong', 'nhom'}.contains(p)) {
+            personMentions.add(p);
+          }
+        }
+
+        // Lọc từ khóa nội dung để tìm tin nhắn mốc (loại từ nối hỏi đếm chung chung)
+        const stopTokens = {
+          'co', 'bao', 'nhieu', 'hinh', 'anh', 'duoc', 'gui', 'trong', 'nhom',
+          'nha', 'truong', 'sau', 'truoc', 'tin', 'nhan', 'cua', 'nhung', 'ai',
+          'la', 'nay', 'do', 'thi', 'va', 'cac', 'cho', 'de', 've', 'mot',
+        };
+        final anchorTokens = qTokens
+            .where((t) => t.length >= 2 && !stopTokens.contains(t))
+            .toList();
+
+        ZaloMessage? bestAnchor;
+        var bestAnchorScore = 0;
+        for (final m in candidatePool) {
+          final senderFold = _foldVietnamese(m.sender);
+          final textFold = _foldVietnamese(m.text);
+          var sc = 0;
+          for (final tok in anchorTokens) {
+            if (textFold.contains(tok)) {
+              sc += tok.length >= 4 ? 4 : 2;
+            } else if (senderFold.contains(tok)) {
+              sc += 3;
+            }
+          }
+          for (final pm in personMentions) {
+            if (senderFold.contains(pm)) sc += 14;
+            if (textFold.contains(pm)) sc += 6;
+          }
+          // Ưu tiên tin mốc mới hơn khi điểm bằng nhau
+          if (sc > bestAnchorScore ||
+              (sc > 0 &&
+                  sc == bestAnchorScore &&
+                  bestAnchor != null &&
+                  m.capturedAt.isAfter(bestAnchor.capturedAt))) {
+            bestAnchorScore = sc;
+            bestAnchor = m;
+          }
+        }
+
+        if (bestAnchor != null && bestAnchorScore >= 6) {
+          final anchorGroupLow = bestAnchor.targetName.trim().toLowerCase();
+          final groupTimeline = scopedMessages
+              .where((m) => m.targetName.trim().toLowerCase() == anchorGroupLow)
+              .toList()
+            ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+          final anchorIdx =
+              groupTimeline.indexWhere((m) => m.id == bestAnchor!.id);
+          if (anchorIdx >= 0) {
+            final askBefore = foldedQ.contains('truoc tin nhan');
+            final slice = askBefore
+                ? groupTimeline.sublist(
+                    (anchorIdx - 120).clamp(0, anchorIdx), anchorIdx)
+                : groupTimeline.sublist(
+                    anchorIdx + 1,
+                    (anchorIdx + 1 + 150).clamp(anchorIdx + 1, groupTimeline.length),
+                  );
+
+            var totalImages = 0;
+            var totalFiles = 0;
+            final imagesBySender = <String, int>{};
+            final msgsBySender = <String, int>{};
+
+            for (final m in slice) {
+              final sName = m.isSelf ? 'Tôi' : m.sender.trim();
+              msgsBySender[sName] = (msgsBySender[sName] ?? 0) + 1;
+              final imgCnt = countImagesInMsg(m);
+              if (imgCnt > 0) {
+                totalImages += imgCnt;
+                imagesBySender[sName] = (imagesBySender[sName] ?? 0) + imgCnt;
+              }
+              final fileCnt =
+                  m.attachments.where((a) => !isImageAttachment(a)).length;
+              totalFiles += fileCnt;
+            }
+
+            contextBuf.writeln(
+                '\n--- THỐNG KÊ CHÍNH XÁC THEO DÒNG THỜI GIAN NHÓM "${bestAnchor.targetName}" ---');
+            contextBuf.writeln(
+                'Tin nhắn mốc tìm thấy: ${formatMsgLine(bestAnchor)}');
+            contextBuf.writeln(
+                'Phạm vi thống kê: ${slice.length} tin nhắn gửi ${askBefore ? "TRƯỚC" : "SAU"} tin mốc này.');
+            contextBuf.writeln(
+                'Tổng số hình ảnh: $totalImages ảnh | Tổng số tệp khác: $totalFiles tệp.');
+            if (imagesBySender.isNotEmpty) {
+              contextBuf.writeln('Chi tiết hình ảnh theo từng người gửi:');
+              for (final entry in imagesBySender.entries) {
+                contextBuf.writeln(
+                    '  • ${entry.key}: ${entry.value} hình ảnh');
+              }
+            }
+            if (slice.isNotEmpty) {
+              contextBuf.writeln('Danh sách tin nhắn theo thứ tự thời gian:');
+              var sliceBudget = 6500;
+              for (final m in slice) {
+                final line = formatMsgLine(m);
+                if (sliceBudget - line.length < 0) break;
+                contextBuf.writeln(line);
+                sliceBudget -= line.length;
+              }
+            }
+            usedSources.add(
+                'Dòng thời gian (${bestAnchor.targetName}: ${slice.length} tin, $totalImages ảnh)');
+          }
+        }
+      }
+
+      // 4a-bis. Nếu câu hỏi nhắc tới người cụ thể ("khang", "đ/c hùng") hoặc mốc thời gian ("tháng trước", "năm ngoái")
+      if (directPeople.isNotEmpty) {
+        final personMsgs = scopedMessages.where((m) {
+          if (m.isSelf) return false;
+          if (directTimeRange != null &&
+              (m.capturedAt.isBefore(directTimeRange.from) ||
+                  m.capturedAt.isAfter(directTimeRange.to))) {
+            return false;
+          }
+          return directPeople.any((p) =>
+              LocalSearchService.senderMatchesPerson(m.sender, p) ||
+              LocalSearchService.senderMatchesPerson(m.text, p));
+        }).toList()
+          ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+
+        if (personMsgs.isNotEmpty) {
+          final tail = personMsgs.length > 30
+              ? personMsgs.sublist(personMsgs.length - 30)
+              : personMsgs;
+          contextBuf.writeln(
+              '\n--- TIN NHẮN / THÔNG BÁO TỪ NGƯỜI ĐƯỢC NHẮC (${directPeople.join(", ")}'
+              '${directTimeRange != null ? " • ${directTimeRange.label}" : ""}) ---');
+          for (final m in tail) {
+            final dtFull =
+                '${m.capturedAt.day.toString().padLeft(2, '0')}/${m.capturedAt.month.toString().padLeft(2, '0')}/${m.capturedAt.year} ${m.timeLabel}';
+            contextBuf.writeln('[${m.targetName} | $dtFull] ${m.sender}: ${m.text}'
+                '${m.attachments.isEmpty ? "" : " [Đính kèm: ${m.attachments.map((a) => a.name).join(", ")}]"}');
+          }
+          usedSources.add('Theo người (${directPeople.join(", ")}: ${tail.length} tin)');
+        }
+      }
+
+      if (directTimeRange != null) {
+        final inRangeMsgs = (inferredTargetLowers.isNotEmpty
+                ? scopedMessages.where((m) => inferredTargetLowers
+                    .contains(m.targetName.trim().toLowerCase()))
+                : scopedMessages)
+            .where((m) =>
+                !m.capturedAt.isBefore(directTimeRange.from) &&
+                !m.capturedAt.isAfter(directTimeRange.to))
+            .toList()
+          ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+
+        if (inRangeMsgs.isNotEmpty) {
+          final tail = inRangeMsgs.length > 35
+              ? inRangeMsgs.sublist(inRangeMsgs.length - 35)
+              : inRangeMsgs;
+          contextBuf.writeln(
+              '\n--- DỮ LIỆU TRONG KHOẢNG THỜI GIAN "${directTimeRange.label}" (${inRangeMsgs.length} tin) ---');
+          for (final m in tail) {
+            contextBuf.writeln(formatMsgLine(m));
+          }
+          usedSources.add('Thời gian (${directTimeRange.label}: ${inRangeMsgs.length} tin)');
+        }
+      }
+
+      // 4b. Xếp hạng tin nhắn liên quan theo điểm khớp giảm dần (không lấy 25 tin cũ nhất)
+      final scoredMsgs = scopedMessages
+          .map((m) {
+            final baseSc = scoreText(
+                '${m.targetName} ${m.sender} ${m.text} ${m.attachments.map((a) => a.name).join(" ")}');
+            final grpBonus = inferredTargetLowers
+                    .contains(m.targetName.trim().toLowerCase())
+                ? 4
+                : 0;
+            return (msg: m, score: baseSc > 0 ? baseSc + grpBonus : 0);
+          })
+          .where((e) => e.score > 0)
+          .toList()
+        ..sort((a, b) {
+          if (b.score != a.score) return b.score.compareTo(a.score);
+          return b.msg.capturedAt.compareTo(a.msg.capturedAt);
+        });
+
+      final recentPool = inferredTargetLowers.isNotEmpty
+          ? scopedMessages
+              .where((m) => inferredTargetLowers
+                  .contains(m.targetName.trim().toLowerCase()))
+              .toList()
           : scopedMessages;
+      final recentMsgs = recentPool.length > 35
+          ? recentPool.sublist(recentPool.length - 35)
+          : recentPool;
+
       final combined = <ZaloMessage>[];
       final seenIds = <String>{};
-      for (final m in [...matchedMsgs.take(25), ...recentMsgs]) {
+      for (final m in [
+        ...scoredMsgs.take(30).map((e) => e.msg),
+        ...recentMsgs,
+      ]) {
         if (seenIds.add(m.id)) combined.add(m);
       }
+      combined.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+
       if (combined.isNotEmpty) {
         contextBuf.writeln('\n--- TIN NHẮN ZALO GẦN ĐÂY / LIÊN QUAN ---');
-        var mBudget = 5000;
+        var mBudget = 7000;
         for (final m in combined) {
-          final line =
-              '[${m.targetName} | ${m.timeLabel}] ${m.isSelf ? "Tôi" : m.sender}: ${m.text}';
+          final line = formatMsgLine(m);
           if (mBudget - line.length < 0) break;
           contextBuf.writeln(line);
           mBudget -= line.length;

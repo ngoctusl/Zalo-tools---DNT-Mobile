@@ -598,6 +598,7 @@ class LocalSearchService {
     int? fromMs,
     int? toMs,
     int limit = 8,
+    bool allowRecentFallback = false,
   }) async {
     final db = _db;
     final targetKey = targetName.trim().toLowerCase();
@@ -615,7 +616,7 @@ class LocalSearchService {
       } else {
         rows = const [];
       }
-      if (rows.isEmpty) {
+      if (rows.isEmpty && (fromMs == null || allowRecentFallback)) {
         rows = await db.query(
           'session_summaries',
           where: 'target_key = ?',
@@ -630,7 +631,7 @@ class LocalSearchService {
         final ts = (row['created_at'] as num?)?.toInt() ?? 0;
         final dt = DateTime.fromMillisecondsSinceEpoch(ts);
         final label =
-            '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')} '
+            '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year} '
             '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
         final sum = (row['summary'] as String? ?? '').trim();
         final kp = (row['key_points'] as String? ?? '').trim();
@@ -643,12 +644,107 @@ class LocalSearchService {
     }
   }
 
-  /// Nhận diện mốc thời gian tiếng Việt trong câu hỏi để lọc tóm tắt & tài liệu đúng giai đoạn.
+  /// Nhận diện mốc thời gian tiếng Việt đa dạng (từ hôm nay, dạo gần đây, N tháng trước, năm ngoái, năm YYYY, học kỳ...).
   static ({DateTime from, DateTime to, String label})? parseVietnameseTimeRange(
     String query,
     DateTime now,
   ) {
-    final q = normalizeVi(query).toLowerCase();
+    final q = normalizeVi(query)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9/\-\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    // 1. Tháng cụ thể kèm năm: "thang 10 nam ngoai", "thang 3/2025", "thang 11 nam 2025"
+    final monthWithLastYear = RegExp(
+      r'\bthang\s*(1[0-2]|0?[1-9])\s*(?:nam\s*(ngoai|truoc|vua roi))\b',
+    ).firstMatch(q);
+    if (monthWithLastYear != null) {
+      final m = int.tryParse(monthWithLastYear.group(1) ?? '');
+      if (m != null && m >= 1 && m <= 12) {
+        final y = now.year - 1;
+        final nextM = m == 12 ? 1 : m + 1;
+        final nextY = m == 12 ? y + 1 : y;
+        return (
+          from: DateTime(y, m, 1),
+          to: DateTime(nextY, nextM, 1).subtract(const Duration(seconds: 1)),
+          label: 'Tháng $m/$y',
+        );
+      }
+    }
+
+    final monthWithExplicitYear = RegExp(
+      r'\bthang\s*(1[0-2]|0?[1-9])\s*(?:/|-|nam)\s*(20\d{2})\b',
+    ).firstMatch(q);
+    if (monthWithExplicitYear != null) {
+      final m = int.tryParse(monthWithExplicitYear.group(1) ?? '');
+      final y = int.tryParse(monthWithExplicitYear.group(2) ?? '');
+      if (m != null && y != null && m >= 1 && m <= 12) {
+        final nextM = m == 12 ? 1 : m + 1;
+        final nextY = m == 12 ? y + 1 : y;
+        return (
+          from: DateTime(y, m, 1),
+          to: DateTime(nextY, nextM, 1).subtract(const Duration(seconds: 1)),
+          label: 'Tháng $m/$y',
+        );
+      }
+    }
+
+    // 2. "N thang truoc / cach day N thang / N tuan truoc / N ngay truoc"
+    final nMonthsAgo = RegExp(
+      r'\b(\d{1,2})\s*thang\s*(truoc|qua|vua qua|gan day|nay)\b',
+    ).firstMatch(q);
+    if (nMonthsAgo != null) {
+      final n = (int.tryParse(nMonthsAgo.group(1) ?? '') ?? 1).clamp(1, 36);
+      final totalMonths = now.year * 12 + (now.month - 1) - n;
+      final targetY = totalMonths ~/ 12;
+      final targetM = (totalMonths % 12) + 1;
+      if (nMonthsAgo.group(2) == 'nay' || nMonthsAgo.group(2) == 'gan day' || nMonthsAgo.group(2) == 'qua') {
+        return (
+          from: DateTime(targetY, targetM, now.day.clamp(1, 28)),
+          to: now,
+          label: '$n tháng gần đây',
+        );
+      }
+      final nextM = targetM == 12 ? 1 : targetM + 1;
+      final nextY = targetM == 12 ? targetY + 1 : targetY;
+      return (
+        from: DateTime(targetY, targetM, 1),
+        to: DateTime(nextY, nextM, 1).subtract(const Duration(seconds: 1)),
+        label: 'Tháng $targetM/$targetY ($n tháng trước)',
+      );
+    }
+
+    if (RegExp(r'\b(vai thang truoc|may thang truoc|may thang qua|vai thang gan day)\b')
+        .hasMatch(q)) {
+      return (
+        from: now.subtract(const Duration(days: 120)),
+        to: now,
+        label: 'Vài tháng gần đây (~4 tháng)',
+      );
+    }
+
+    final nWeeksAgo = RegExp(r'\b(\d{1,2})\s*tuan\s*(truoc|qua|nay)\b').firstMatch(q);
+    if (nWeeksAgo != null) {
+      final n = (int.tryParse(nWeeksAgo.group(1) ?? '') ?? 1).clamp(1, 52);
+      return (
+        from: now.subtract(Duration(days: n * 7)),
+        to: now,
+        label: '$n tuần qua',
+      );
+    }
+
+    final nDaysAgo = RegExp(r'\b(\d{1,3})\s*(ngay|hom)\s*(truoc|qua|nay)\b').firstMatch(q);
+    if (nDaysAgo != null) {
+      final n = (int.tryParse(nDaysAgo.group(1) ?? '') ?? 1).clamp(1, 365);
+      return (
+        from: now.subtract(Duration(days: n)),
+        to: now,
+        label: '$n ngày qua',
+      );
+    }
+
+    // 3. Tháng trước / Tháng này / Tháng 1..12
     if (RegExp(r'\b(thang roi|thang truoc|thang vua roi|thang qua)\b')
         .hasMatch(q)) {
       final prevMonth = now.month == 1 ? 12 : now.month - 1;
@@ -657,13 +753,6 @@ class LocalSearchService {
       final to = DateTime(now.year, now.month, 1)
           .subtract(const Duration(seconds: 1));
       return (from: from, to: to, label: 'Tháng $prevMonth/$prevYear');
-    }
-    if (RegExp(r'\b(thang nay)\b').hasMatch(q)) {
-      return (
-        from: DateTime(now.year, now.month, 1),
-        to: now,
-        label: 'Tháng ${now.month}/${now.year}',
-      );
     }
     final monthMatch = RegExp(r'\bthang\s*(1[0-2]|0?[1-9])\b').firstMatch(q);
     if (monthMatch != null) {
@@ -679,6 +768,68 @@ class LocalSearchService {
         );
       }
     }
+    if (RegExp(r'\b(thang nay|hoat dong thang|tong ket thang)\b').hasMatch(q)) {
+      return (
+        from: DateTime(now.year, now.month, 1),
+        to: now,
+        label: 'Tháng ${now.month}/${now.year}',
+      );
+    }
+
+    // 4. Năm ngoái / Năm YYYY / Học kỳ / Đầu năm / Cuối năm
+    if (RegExp(r'\b(nam ngoai|nam truoc|nam vua roi|ca nam truoc)\b').hasMatch(q)) {
+      final y = now.year - 1;
+      return (
+        from: DateTime(y, 1, 1),
+        to: DateTime(y, 12, 31, 23, 59, 59),
+        label: 'Năm $y',
+      );
+    }
+    final explicitYear = RegExp(r'\bnam\s*(20\d{2})\b').firstMatch(q);
+    if (explicitYear != null) {
+      final y = int.tryParse(explicitYear.group(1) ?? '');
+      if (y != null) {
+        return (
+          from: DateTime(y, 1, 1),
+          to: DateTime(y, 12, 31, 23, 59, 59),
+          label: 'Năm $y',
+        );
+      }
+    }
+    if (RegExp(r'\b(hoc ky 1|hk1|ky 1)\b').hasMatch(q)) {
+      final startY = now.month >= 9 ? now.year : now.year - 1;
+      return (
+        from: DateTime(startY, 9, 1),
+        to: DateTime(startY, 12, 31, 23, 59, 59),
+        label: 'Học kỳ I ($startY)',
+      );
+    }
+    if (RegExp(r'\b(hoc ky 2|hk2|ky 2)\b').hasMatch(q)) {
+      final y = now.month >= 9 ? now.year : now.year;
+      return (
+        from: DateTime(y, 1, 1),
+        to: DateTime(y, 5, 31, 23, 59, 59),
+        label: 'Học kỳ II ($y)',
+      );
+    }
+    if (RegExp(r'\b(dau nam)\b').hasMatch(q)) {
+      final y = now.month <= 3 ? now.year - 1 : now.year;
+      return (
+        from: DateTime(y, 1, 1),
+        to: DateTime(y, 4, 30, 23, 59, 59),
+        label: 'Đầu năm $y',
+      );
+    }
+    if (RegExp(r'\b(cuoi nam)\b').hasMatch(q)) {
+      final y = now.month < 10 ? now.year - 1 : now.year;
+      return (
+        from: DateTime(y, 10, 1),
+        to: DateTime(y, 12, 31, 23, 59, 59),
+        label: 'Cuối năm $y',
+      );
+    }
+
+    // 5. Tuần / Hôm qua / Hôm nay / Dạo gần đây / Thời điểm này
     if (RegExp(r'\b(tuan roi|tuan truoc|tuan vua roi|tuan qua)\b')
         .hasMatch(q)) {
       final startOfThisWeek = DateTime(now.year, now.month, now.day)
@@ -701,7 +852,16 @@ class LocalSearchService {
         label: 'Hôm qua',
       );
     }
-    if (RegExp(r'\b(hom nay|sang nay|chieu nay)\b').hasMatch(q)) {
+    if (RegExp(
+      r'\b(thoi diem nay|hien tai|luc nay|dao nay|dao gan day|gan day|moi day|may hom nay|vai hom nay|may ngay nay)\b',
+    ).hasMatch(q)) {
+      return (
+        from: now.subtract(const Duration(days: 14)),
+        to: now,
+        label: 'Dạo gần đây (14 ngày qua)',
+      );
+    }
+    if (RegExp(r'\b(hom nay|sang nay|chieu nay|toi nay)\b').hasMatch(q)) {
       return (
         from: DateTime(now.year, now.month, now.day),
         to: now,
@@ -711,29 +871,130 @@ class LocalSearchService {
     return null;
   }
 
+  /// Trích xuất tên người được nhắc trong câu hỏi (VD: "khang", "đ/c hùng", "cô thương").
+  static List<String> extractMentionedPeople(String query) {
+    final norm = normalizeVi(query)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9/\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (norm.isEmpty) return const [];
+
+    const stopWords = {
+      'nay', 'do', 'kia', 'nao', 'truong', 'nhom', 'nha', 'minh', 'ban', 'toi',
+      'ngay', 'hom', 'thang', 'tuan', 'nam', 'ngoai', 'vua', 'qua', 'gi', 'khong',
+      'ko', 'co', 'tin', 'nhan', 'viec', 'thong', 'bao', 'moi', 'het', 'chua',
+      'roi', 'sau', 'truoc', 'giao', 'vien', 'hoc', 'sinh', 'phu', 'huynh',
+      'hieu', 'pho', 'lop', 'to', 'day', 'nguoi', 'ai', 'sao', 'the', 'van',
+      'tai', 'lieu', 'file', 'anh', 'cong', 'ke', 'hoach', 'quyet', 'dinh',
+      'lich', 'hop', 'cao', 'thi', 'dua', 'hoat', 'dong', 'su', 'kien',
+      'chuyen', 'vu', 'de', 'gui', 'nop', 'so', 'phong', 'bo', 'uy', 'ubnd',
+      'hdnd', 'bgh', 'tcm', 'pgd', 'sgd',
+    };
+    const titleSafeNames = {'tuan', 'nam', 'anh', 'minh', 'thang'};
+
+    final found = <String>[];
+    void addCandidate(String raw, {bool fromTitle = false}) {
+      final parts = raw
+          .trim()
+          .split(' ')
+          .where(
+            (p) =>
+                p.length >= 2 &&
+                (!stopWords.contains(p) || (fromTitle && titleSafeNames.contains(p))),
+          )
+          .toList();
+      if (parts.isEmpty) return;
+      final joined = parts.join(' ');
+      if (joined.length >= 2 && !found.contains(joined)) {
+        found.add(joined);
+      }
+    }
+
+    // Mẫu 0 (có dấu chính xác): "cô <tên>" để tránh nhầm "có <từ>" ("có công văn gì") thành "cô"!
+    final lowerOrig = query.toLowerCase();
+    for (final m in RegExp(
+      r'(?:^|\s)cô\s+([^\s.,;?!]{2,16}(?:\s+[^\s.,;?!]{2,16})?)',
+    ).allMatches(lowerOrig)) {
+      final cleanP = normalizeVi(m.group(1) ?? '')
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z\s]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      addCandidate(cleanP, fromTitle: true);
+    }
+
+    // Mẫu 1: Danh xưng + 1-2 từ tên ("d/c hung", "dong chi le thuong", "thay tu", "chu hung")
+    for (final m in RegExp(
+      r'\b(?:thay|anh|chi|chu|bac|em|ong|ba|dong chi|d/c|dc)\s+([a-z]{2,14}(?:\s+[a-z]{2,14})?)\b',
+    ).allMatches(norm)) {
+      addCandidate(m.group(1) ?? '', fromTitle: true);
+    }
+
+    // Mẫu 2: Tên đứng trước động từ nhắn/gửi/báo ("khang co nhan", "hung gui", "thuong bao")
+    for (final m in RegExp(
+      r'\b([a-z]{2,14})\s+(?:co\s+)?(?:nhan|gui|bao|dan|hoi|noi|nhac|thong bao|dang)\b',
+    ).allMatches(norm)) {
+      addCandidate(m.group(1) ?? '');
+    }
+
+    // Mẫu 3: "tu <tên>" / "cua <tên>" ("thong bao tu hung", "tin nhan cua khang")
+    for (final m in RegExp(
+      r'\b(?:tu|cua)\s+(?:co|thay|anh|chi|chu|bac|em|dong chi|d/c|dc)?\s*([a-z]{2,14})\b',
+    ).allMatches(norm)) {
+      addCandidate(m.group(1) ?? '');
+    }
+
+    return found;
+  }
+
+  /// So khớp tên người hiển thị trên Zalo (VD: "A Khang Gv MB", "Chú Hùng HT MB")
+  /// với tên người được nhắc trong câu hỏi (VD: "khang", "hùng").
+  static bool senderMatchesPerson(String senderName, String queryPerson) {
+    final sNorm = normalizeVi(senderName)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final qNorm = normalizeVi(queryPerson)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (sNorm.isEmpty || qNorm.isEmpty) return false;
+    if (sNorm == qNorm) return true;
+    final qTokens = qNorm.split(' ').where((t) => t.length >= 2).toList();
+    if (qTokens.isEmpty) return false;
+    return qTokens.every(
+      (qt) => RegExp(r'\b' + RegExp.escape(qt) + r'\b').hasMatch(sNorm),
+    );
+  }
+
   static const Set<String> _genericOverviewTokens = {
     'truong', 'thcs', 'thpt', 'thang', 'tuan', 'ngay', 'hom', 'qua',
     'nay', 'roi', 'truoc', 'vua', 'vu', 'chuyen', 'viec', 'thong',
-    'bao', 'moi', 'gi', 'khong', 'ko', 'co', 'nao', 'nhom',
+    'bao', 'moi', 'gi', 'khong', 'ko', 'co', 'nao', 'nhom', 'nha',
     'lop', 'to', 'bgh', 'cong', 'doan', 'chi', 'bo', 'dong',
     'nghiep', 'tai', 'lieu', 'van', 'ban', 'ke', 'hoach', 'lich',
-    'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong', 'dien', 'bien',
-    'su', 'kien', 'noi', 'bat', 'dac', 'biet', 'xay', 'ra',
-    'nhi', 'the', 'sao', 'chua', 'het', 'xem',
+    'hop', 'tinh', 'hinh', 'tom', 'tat', 'tong', 'ket', 'hoat',
+    'dien', 'bien', 'su', 'kien', 'noi', 'bat', 'dac', 'biet',
+    'xay', 'ra', 'nhi', 'the', 'sao', 'chua', 'het', 'xem',
+    'thoi', 'diem', 'hien', 'tai', 'dao', 'gan', 'day', 'nam', 'ngoai',
   };
 
-  /// Phân biệt câu hỏi tổng quan ("tháng rồi trường có vụ gì không", "tuần trước có thông báo gì")
-  /// với câu hỏi tra cứu chi tiết ("mẫu biên bản số 12", "em Hùng nghỉ phép").
+  /// Phân biệt câu hỏi tổng quan ("tháng rồi trường có vụ gì không", "tổng kết hoạt động tháng")
+  /// với câu hỏi tra cứu chi tiết ("dạo gần đây khang có nhắn gì không", "mẫu biên bản số 12").
   static bool isBroadOverviewQuery(String query) {
+    if (extractMentionedPeople(query).isNotEmpty) return false;
     final norm = normalizeVi(query).toLowerCase();
     final hasBroadPhrase = RegExp(
-      r'\b(co vu gi|co chuyen gi|co gi moi|co viec gi|co thong bao gi|co lich gi|co cong van gi|tinh hinh|tom tat|tong hop|dien bien|co van de gi|co su kien gi)\b',
+      r'\b(co vu gi|co chuyen gi|co gi moi|co viec gi|co tin gi|co thong bao gi|co lich gi|co cong van gi|tinh hinh|tom tat|tong hop|tong ket|hoat dong|dien bien|co van de gi|co su kien gi)\b',
     ).hasMatch(norm);
     final hasTimeRange = parseVietnameseTimeRange(query, DateTime.now()) != null;
     if (!hasBroadPhrase && !hasTimeRange) return false;
     final tokens = tokenize(query)
         .where((t) => !_genericOverviewTokens.contains(t) && t.length >= 2)
-        .where((t) => !RegExp(r'^\d{1,2}$').hasMatch(t))
+        .where((t) => !RegExp(r'^\d{1,4}$').hasMatch(t))
         .toList();
     return tokens.length <= 1;
   }

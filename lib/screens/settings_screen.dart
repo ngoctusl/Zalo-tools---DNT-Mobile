@@ -45,6 +45,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _phoneNotifListener;
   late bool _lockScreenAutoReply;
   late bool _pauseZaloWeb;
+  late bool _simulateZaloBubble;
   late AutoSaveZaloFileMode _autoSaveZaloFileMode;
   late MessageNotifyThreshold _minNotifyImportance;
   int _knowledgeSegment = 0; // 0 = Của bạn, 1 = Tự động tải
@@ -81,6 +82,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _phoneNotifListener = s.phoneNotifListenerEnabled;
     _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
     _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
+    _simulateZaloBubble = s.simulateZaloBubbleAfterReply;
     _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
     _minNotifyImportance = s.minNotifyImportance;
   }
@@ -177,6 +179,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       phoneNotifListenerEnabled: _phoneNotifListener,
       lockScreenAutoReplyEnabled: _lockScreenAutoReply,
       pauseZaloWebForPhoneNotif: _pauseZaloWeb,
+      simulateZaloBubbleAfterReply: _simulateZaloBubble,
       autoSaveZaloFileMode: _autoSaveZaloFileMode,
       minNotifyImportance: _minNotifyImportance,
     );
@@ -593,6 +596,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _phoneNotifListener = s.phoneNotifListenerEnabled;
       _lockScreenAutoReply = s.lockScreenAutoReplyEnabled;
       _pauseZaloWeb = s.pauseZaloWebForPhoneNotif;
+      _simulateZaloBubble = s.simulateZaloBubbleAfterReply;
       _autoSaveZaloFileMode = s.autoSaveZaloFileMode;
       _minNotifyImportance = s.minNotifyImportance;
     });
@@ -2186,6 +2190,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: _pauseZaloWeb,
                       onChanged: (v) => setState(() => _pauseZaloWeb = v),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Bóng chat Zalo giả lập sau khi trả lời',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Sau khi AI đọc tin và trả lời xong, hiện bóng chat nổi trên ĐT (bấm mở thẳng Zalo)',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _simulateZaloBubble,
+                      onChanged: (v) =>
+                          setState(() => _simulateZaloBubble = v),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await widget.controller
+                              .enableContinuousZaloWebWithBubbleMode();
+                          if (!mounted) return;
+                          setState(() {
+                            _pauseZaloWeb = false;
+                            _simulateZaloBubble = true;
+                          });
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Đã bật Zalo Web liên tục + Bóng chat giả lập!',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.chat_bubble_outline_rounded,
+                            size: 16),
+                        label: const Text(
+                          'Bật Zalo Web liên tục + Bóng chat giả lập',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(

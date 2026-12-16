@@ -141,6 +141,28 @@ class PhoneZaloListenerService {
     }
   }
 
+  Future<bool> showSimulatedBubble({
+    required String targetName,
+    required String incomingSummary,
+    required String replyText,
+    String usedApiName = 'Zalo Web',
+    bool isGroup = false,
+  }) async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('showSimulatedBubble', {
+        'targetName': targetName,
+        'incomingSummary': incomingSummary,
+        'replyText': replyText,
+        'usedApiName': usedApiName,
+        'isGroup': isGroup,
+      });
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> sendQuickReply({
     required String key,
     required String title,

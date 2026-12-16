@@ -85,6 +85,7 @@ def configure_android():
                 '        <intent>\n'
                 '            <action android:name="android.intent.action.TTS_SERVICE" />\n'
                 '        </intent>\n'
+                '        <package android:name="com.zing.zalo" />\n'
                 '    </queries>\n'
                 '</manifest>'
             )
@@ -116,6 +117,13 @@ def configure_android():
                 '            android:name=".ZaloKeepAliveService"\n'
                 '            android:exported="false"\n'
                 '            android:foregroundServiceType="dataSync" />\n'
+                '        <activity\n'
+                '            android:name=".ZaloBubbleActivity"\n'
+                '            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"\n'
+                '            android:allowEmbedded="true"\n'
+                '            android:resizeableActivity="true"\n'
+                '            android:documentLaunchMode="always"\n'
+                '            android:exported="false" />\n'
                 '    </application>'
             )
             content = content.replace("    </application>", services_xml, 1)
@@ -1026,6 +1034,26 @@ class MainActivity : FlutterActivity() {{
                     try {{ nativeTts?.stop() }} catch (_: Exception) {{}}
                     result.success(true)
                 }}
+                "showSimulatedBubble" -> {{
+                    val targetName = call.argument<String>("targetName") ?: ""
+                    val incomingSummary = call.argument<String>("incomingSummary") ?: ""
+                    val replyText = call.argument<String>("replyText") ?: ""
+                    val usedApiName = call.argument<String>("usedApiName") ?: "Zalo Web"
+                    val isGroup = call.argument<Boolean>("isGroup") ?: false
+                    if (targetName.isNotBlank() && replyText.isNotBlank()) {{
+                        ZaloNotificationListenerService.showSimulatedBubbleNotification(
+                            this,
+                            targetName,
+                            incomingSummary,
+                            replyText,
+                            usedApiName,
+                            isGroup
+                        )
+                        result.success(true)
+                    }} else {{
+                        result.success(false)
+                    }}
+                }}
                 else -> result.notImplemented()
             }}
         }}
@@ -1121,6 +1149,9 @@ import android.app.PendingIntent
 import android.app.Person
 import android.app.RemoteInput
 import androidx.core.app.NotificationCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -1433,6 +1464,38 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }}
 
         private const val AUTO_REPLY_CHANNEL_ID = "zalo_dnt_auto_reply_v1"
+        private const val SIMULATED_BUBBLE_CHANNEL_ID = "zalo_dnt_bubble_v2"
+        private val cachedZaloIntents = ConcurrentHashMap<String, PendingIntent>()
+
+        fun cacheZaloContentIntent(targetName: String, pi: PendingIntent?) {{
+            val k = targetName.trim().lowercase()
+            if (k.isNotEmpty() && pi != null) {{
+                cachedZaloIntents[k] = pi
+            }}
+        }}
+
+        fun openZaloConversation(context: Context, targetName: String): Boolean {{
+            val k = targetName.trim().lowercase()
+            val cached = cachedZaloIntents[k]
+            if (cached != null) {{
+                try {{
+                    cached.send()
+                    return true
+                }} catch (_: Exception) {{}}
+            }}
+            return try {{
+                val launch = context.packageManager.getLaunchIntentForPackage("com.zing.zalo")
+                if (launch != null) {{
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    context.startActivity(launch)
+                    true
+                }} else {{
+                    false
+                }}
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
 
         private fun conversationNotificationId(targetName: String): Int {{
             val key = targetName.trim().lowercase()
@@ -1450,59 +1513,141 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             replyText: String,
             usedApiName: String
         ) {{
+            showSimulatedBubbleNotification(
+                context = context,
+                targetName = targetName,
+                incomingSummary = incomingSummary,
+                replyText = replyText,
+                usedApiName = usedApiName,
+                isGroup = false
+            )
+        }}
+
+        fun showSimulatedBubbleNotification(
+            context: Context,
+            targetName: String,
+            incomingSummary: String,
+            replyText: String,
+            usedApiName: String,
+            isGroup: Boolean = false
+        ) {{
             if (ZaloKeepAliveService.isNotificationsTempMuted(context)) return
             try {{
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(AUTO_REPLY_CHANNEL_ID) == null) {{
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(SIMULATED_BUBBLE_CHANNEL_ID) == null) {{
                     val ch = NotificationChannel(
-                        AUTO_REPLY_CHANNEL_ID,
-                        "Tin nhắn & Phản hồi AI Zalo",
+                        SIMULATED_BUBBLE_CHANNEL_ID,
+                        "Bóng chat Zalo giả lập (AI)",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {{
-                        description = "Hiển thị gọn gàng cả tin nhắn đến và nội dung AI đã tự động trả lời"
+                        description = "Hiện bóng chat & thông báo sau khi AI đọc và trả lời xong tin nhắn Zalo"
                         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                        setSound(null, null)
-                        enableVibration(false)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+                            setAllowBubbles(true)
+                        }}
                     }}
                     nm.createNotificationChannel(ch)
                 }}
-                val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+
+                val convId = conversationNotificationId(targetName)
+                val shortcutId = "zalo_bubble_$convId"
+                val icon = IconCompat.createWithResource(context, context.applicationInfo.icon)
+
+                val senderPerson = androidx.core.app.Person.Builder()
+                    .setName(targetName)
+                    .setIcon(icon)
+                    .setImportant(true)
+                    .build()
+                val mePerson = androidx.core.app.Person.Builder()
+                    .setName("Tôi (AI)")
+                    .setIcon(icon)
+                    .build()
+
+                val bubbleIntent = Intent(context, ZaloBubbleActivity::class.java).apply {{
+                    action = Intent.ACTION_VIEW
+                    putExtra("targetName", targetName)
+                    putExtra("incomingSummary", incomingSummary)
+                    putExtra("replyText", replyText)
+                    putExtra("usedApiName", usedApiName)
+                    putExtra("isGroup", isGroup)
+                }}
+                val bubbleFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {{
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                }} else {{
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }}
+                val bubblePi = PendingIntent.getActivity(context, convId, bubbleIntent, bubbleFlags)
+
                 val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 }} else {{
                     PendingIntent.FLAG_UPDATE_CURRENT
                 }}
-                val pi = if (openIntent != null) PendingIntent.getActivity(context, 0, openIntent, piFlags) else null
 
-                val title = "🤖 Đã trả lời • $targetName"
-                val bigBody = if (incomingSummary.isNotBlank()) {{
-                    "📩 Tin đến: $incomingSummary\\n💬 AI đã trả lời: $replyText"
-                }} else {{
-                    "💬 AI đã trả lời: $replyText"
+                val shortcut = ShortcutInfoCompat.Builder(context, shortcutId)
+                    .setShortLabel(targetName)
+                    .setLongLabel("Zalo • $targetName")
+                    .setIcon(icon)
+                    .setPerson(senderPerson)
+                    .setLongLived(true)
+                    .setIntent(bubbleIntent)
+                    .build()
+                try {{
+                    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+                }} catch (_: Exception) {{}}
+
+                val bubbleData = NotificationCompat.BubbleMetadata.Builder(bubblePi, icon)
+                    .setDesiredHeight(420)
+                    .setAutoExpandBubble(false)
+                    .setSuppressNotification(false)
+                    .build()
+
+                val nowMs = System.currentTimeMillis()
+                val msgStyle = NotificationCompat.MessagingStyle(mePerson)
+                    .setGroupConversation(isGroup)
+                    .apply {{
+                        if (isGroup) setConversationTitle(targetName)
+                        if (incomingSummary.isNotBlank()) {{
+                            addMessage(incomingSummary, nowMs - 1000L, senderPerson)
+                        }}
+                        addMessage("🤖 $replyText", nowMs, mePerson)
+                    }}
+
+                val cachedZaloPi = cachedZaloIntents[targetName.trim().lowercase()]
+                val openZaloPi = cachedZaloPi ?: run {{
+                    val zaloLaunch = context.packageManager.getLaunchIntentForPackage("com.zing.zalo")
+                        ?: Intent(context, ZaloBubbleActivity::class.java).apply {{
+                            putExtra("targetName", targetName)
+                            putExtra("incomingSummary", incomingSummary)
+                            putExtra("replyText", replyText)
+                            putExtra("autoOpenZalo", true)
+                        }}
+                    PendingIntent.getActivity(context, convId + 50000, zaloLaunch, piFlags)
                 }}
+
                 val muteIntent = Intent(context, ZaloKeepAliveService::class.java).apply {{
                     action = ZaloKeepAliveService.ACTION_TOGGLE_MUTE_NOTIF
                 }}
                 val mutePi = PendingIntent.getService(context, 102, muteIntent, piFlags)
-                val notif = NotificationCompat.Builder(context, AUTO_REPLY_CHANNEL_ID)
+
+                val notif = NotificationCompat.Builder(context, SIMULATED_BUBBLE_CHANNEL_ID)
                     .setSmallIcon(context.applicationInfo.icon)
-                    .setContentTitle(title)
-                    .setContentText("💬 $replyText")
+                    .setContentTitle("💬 $targetName")
+                    .setContentText("🤖 $replyText")
                     .setSubText(usedApiName)
-                    .setStyle(
-                        NotificationCompat.BigTextStyle()
-                            .setBigContentTitle(title)
-                            .bigText(bigBody)
-                            .setSummaryText("$targetName • Đã tự trả lời")
-                    )
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setStyle(msgStyle)
+                    .setShortcutId(shortcutId)
+                    .setBubbleMetadata(bubbleData)
+                    .addPerson(senderPerson)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .addAction(0, "Mở Zalo", openZaloPi)
                     .addAction(0, "Tạm tắt T.báo", mutePi)
                     .setAutoCancel(true)
-                    .setSilent(true)
-                    .apply {{ if (pi != null) setContentIntent(pi) }}
+                    .setContentIntent(openZaloPi)
                     .build()
-                nm.notify(conversationNotificationId(targetName), notif)
+                nm.notify(convId, notif)
             }} catch (_: Exception) {{}}
         }}
 
@@ -2609,6 +2754,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }}
 
+        cacheZaloContentIntent(title, notif.contentIntent)
         val now = System.currentTimeMillis()
         selfEchoCache.entries.removeIf {{ now - it.value > 120000L }}
         val normTitle = normalizeTitle(title)
@@ -2828,7 +2974,175 @@ class ZaloKeepAliveService : Service() {{
 }}
 """
     (target.parent / "ZaloKeepAliveService.kt").write_text(keepalive_kt, encoding="utf-8")
-    print("[OK] Generated ZaloNotificationListenerService.kt and ZaloKeepAliveService.kt")
+
+    bubble_kt = f"""package {pkg_name}
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+class ZaloBubbleActivity : Activity() {{
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+
+        val targetName = intent.getStringExtra("targetName") ?: "Zalo"
+        val incoming = intent.getStringExtra("incomingSummary") ?: ""
+        val replyText = intent.getStringExtra("replyText") ?: ""
+        val usedApi = intent.getStringExtra("usedApiName") ?: "Zalo Web"
+        val autoOpen = intent.getBooleanExtra("autoOpenZalo", false)
+
+        if (autoOpen) {{
+            ZaloNotificationListenerService.openZaloConversation(this, targetName)
+            finish()
+            return
+        }}
+
+        val dp = resources.displayMetrics.density
+        fun px(v: Int): Int = (v * dp).toInt()
+
+        val root = LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F1F5F9"))
+        }}
+
+        val header = LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0068FF"))
+            setPadding(px(16), px(14), px(16), px(14))
+        }}
+        header.addView(TextView(this).apply {{
+            text = "💬 $targetName"
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+        }})
+        header.addView(TextView(this).apply {{
+            text = "Bóng chat giả lập • $usedApi"
+            setTextColor(Color.parseColor("#DBEAFE"))
+            textSize = 12f
+        }})
+        root.addView(header)
+
+        val scroll = ScrollView(this).apply {{
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }}
+        val body = LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(14), px(14), px(14), px(14))
+        }}
+
+        if (incoming.isNotBlank()) {{
+            val inCard = LinearLayout(this).apply {{
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {{
+                    setColor(Color.WHITE)
+                    cornerRadius = px(12).toFloat()
+                }}
+                setPadding(px(12), px(10), px(12), px(10))
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                lp.bottomMargin = px(10)
+                layoutParams = lp
+            }}
+            inCard.addView(TextView(this).apply {{
+                text = "📩 Tin nhắn mới"
+                setTextColor(Color.parseColor("#475569"))
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+            }})
+            inCard.addView(TextView(this).apply {{
+                text = incoming
+                setTextColor(Color.parseColor("#0F172A"))
+                textSize = 14f
+                setPadding(0, px(4), 0, 0)
+            }})
+            body.addView(inCard)
+        }}
+
+        if (replyText.isNotBlank()) {{
+            val outCard = LinearLayout(this).apply {{
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {{
+                    setColor(Color.parseColor("#E0F2FE"))
+                    cornerRadius = px(12).toFloat()
+                }}
+                setPadding(px(12), px(10), px(12), px(10))
+            }}
+            outCard.addView(TextView(this).apply {{
+                text = "🤖 AI đã trả lời"
+                setTextColor(Color.parseColor("#0369A1"))
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+            }})
+            outCard.addView(TextView(this).apply {{
+                text = replyText
+                setTextColor(Color.parseColor("#0F172A"))
+                textSize = 14f
+                setPadding(0, px(4), 0, 0)
+            }})
+            body.addView(outCard)
+        }}
+
+        scroll.addView(body)
+        root.addView(scroll)
+
+        val footer = LinearLayout(this).apply {{
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
+            setPadding(px(12), px(10), px(12), px(10))
+        }}
+
+        val btnZalo = Button(this).apply {{
+            text = "Mở Zalo"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {{
+                setColor(Color.parseColor("#0068FF"))
+                cornerRadius = px(8).toFloat()
+            }}
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {{
+                marginEnd = px(8)
+            }}
+            setOnClickListener {{
+                ZaloNotificationListenerService.openZaloConversation(this@ZaloBubbleActivity, targetName)
+            }}
+        }}
+        val btnApp = Button(this).apply {{
+            text = "Mở Trợ lý AI"
+            setTextColor(Color.parseColor("#0F172A"))
+            background = GradientDrawable().apply {{
+                setColor(Color.parseColor("#E2E8F0"))
+                cornerRadius = px(8).toFloat()
+            }}
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {{
+                val launch = packageManager.getLaunchIntentForPackage(packageName)
+                if (launch != null) startActivity(launch)
+            }}
+        }}
+        footer.addView(btnZalo)
+        footer.addView(btnApp)
+        root.addView(footer)
+
+        setContentView(root)
+    }}
+}}
+"""
+    (target.parent / "ZaloBubbleActivity.kt").write_text(bubble_kt, encoding="utf-8")
+    print("[OK] Generated ZaloNotificationListenerService.kt, ZaloKeepAliveService.kt and ZaloBubbleActivity.kt")
 
 
 

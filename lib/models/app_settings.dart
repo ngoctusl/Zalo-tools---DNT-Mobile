@@ -428,6 +428,7 @@ class AppSettings {
   final bool pauseZaloWebForPhoneNotif;
   final bool globalAutoReplyPaused;
   final bool autoPauseZaloWeb;
+  final bool simulateZaloBubbleAfterReply;
   final List<KnowledgeFile> globalKnowledgeFiles;
   final AutoSaveZaloFileMode autoSaveZaloFileMode;
   final MessageNotifyThreshold minNotifyImportance;
@@ -473,6 +474,7 @@ class AppSettings {
     this.pauseZaloWebForPhoneNotif = true,
     this.globalAutoReplyPaused = false,
     this.autoPauseZaloWeb = true,
+    this.simulateZaloBubbleAfterReply = true,
     this.globalKnowledgeFiles = const [],
     this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
     this.minNotifyImportance = MessageNotifyThreshold.all,
@@ -593,6 +595,7 @@ class AppSettings {
     bool? pauseZaloWebForPhoneNotif,
     bool? globalAutoReplyPaused,
     bool? autoPauseZaloWeb,
+    bool? simulateZaloBubbleAfterReply,
     List<KnowledgeFile>? globalKnowledgeFiles,
     AutoSaveZaloFileMode? autoSaveZaloFileMode,
     MessageNotifyThreshold? minNotifyImportance,
@@ -649,6 +652,8 @@ class AppSettings {
       globalAutoReplyPaused:
           globalAutoReplyPaused ?? this.globalAutoReplyPaused,
       autoPauseZaloWeb: autoPauseZaloWeb ?? this.autoPauseZaloWeb,
+      simulateZaloBubbleAfterReply:
+          simulateZaloBubbleAfterReply ?? this.simulateZaloBubbleAfterReply,
       globalKnowledgeFiles: globalKnowledgeFiles ?? this.globalKnowledgeFiles,
       autoSaveZaloFileMode: autoSaveZaloFileMode ?? this.autoSaveZaloFileMode,
       minNotifyImportance: minNotifyImportance ?? this.minNotifyImportance,
@@ -692,6 +697,7 @@ class AppSettings {
         'pauseZaloWebForPhoneNotif': pauseZaloWebForPhoneNotif,
         'globalAutoReplyPaused': globalAutoReplyPaused,
         'autoPauseZaloWeb': autoPauseZaloWeb,
+        'simulateZaloBubbleAfterReply': simulateZaloBubbleAfterReply,
         'globalKnowledgeFiles':
             globalKnowledgeFiles.map((e) => e.toJson()).toList(),
         'autoSaveZaloFileMode': autoSaveZaloFileMode.name,
@@ -791,6 +797,8 @@ class AppSettings {
       globalAutoReplyPaused:
           json['globalAutoReplyPaused'] as bool? ?? false,
       autoPauseZaloWeb: json['autoPauseZaloWeb'] as bool? ?? true,
+      simulateZaloBubbleAfterReply:
+          json['simulateZaloBubbleAfterReply'] as bool? ?? true,
       autoSaveZaloFileMode: AutoSaveZaloFileMode.values.firstWhere(
         (e) => e.name == (json['autoSaveZaloFileMode'] as String? ?? ''),
         orElse: () => AutoSaveZaloFileMode.relevantAndOfficialDocs,
