@@ -5620,10 +5620,14 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool _isAutoZaloKbFile(KnowledgeFile f) {
+    return f.isAutoDownloaded || f.id.startsWith('kb_zalo_');
+  }
+
   Future<int> clearAutoDownloadedKnowledgeFiles() async {
     var removed = 0;
     final nextGlobal = settings.globalKnowledgeFiles.where((f) {
-      if (f.isAutoDownloaded) {
+      if (_isAutoZaloKbFile(f)) {
         removed++;
         return false;
       }
@@ -5633,7 +5637,7 @@ class AppController extends ChangeNotifier {
     var targetsChanged = false;
     final nextTargets = targets.map((t) {
       final before = t.knowledgeFiles.length;
-      final kept = t.knowledgeFiles.where((f) => !f.isAutoDownloaded).toList();
+      final kept = t.knowledgeFiles.where((f) => !_isAutoZaloKbFile(f)).toList();
       if (kept.length != before) {
         removed += (before - kept.length);
         targetsChanged = true;
@@ -5641,6 +5645,9 @@ class AppController extends ChangeNotifier {
       }
       return t;
     }).toList();
+
+    _processedFileKeys.clear();
+    _autoRepliedFileKeys.clear();
 
     if (nextGlobal.length != settings.globalKnowledgeFiles.length) {
       await updateSettings(settings.copyWith(globalKnowledgeFiles: nextGlobal));
@@ -5651,6 +5658,33 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
     return removed;
+  }
+
+  Future<int> clearAllFileAnalysesAndReload({
+    bool alsoClearAutoKb = true,
+    bool triggerRescan = true,
+  }) async {
+    final analysisCount = fileAnalyses.length;
+    fileAnalyses = [];
+    await _storage.saveFileAnalyses(fileAnalyses);
+    _processedFileKeys.clear();
+    _autoRepliedFileKeys.clear();
+
+    var kbRemoved = 0;
+    if (alsoClearAutoKb) {
+      kbRemoved = await clearAutoDownloadedKnowledgeFiles();
+    }
+
+    statusLog =
+        'Đã xóa $analysisCount tài liệu phân tích ($kbRemoved tệp Bộ não tự tải) để nạp lại.';
+    notifyListeners();
+
+    if (triggerRescan &&
+        !settings.pauseZaloWebForPhoneNotif &&
+        _webController != null) {
+      unawaited(triggerScanNow(silent: true));
+    }
+    return analysisCount;
   }
 
   bool isFileInKnowledgeBase(FileAnalysis analysis) {

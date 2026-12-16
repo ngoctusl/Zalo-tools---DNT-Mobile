@@ -203,6 +203,42 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
+  Future<void> _confirmClearAllFiles() async {
+    final c = widget.controller;
+    final count = c.fileAnalyses.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa hết tài liệu để nạp lại?'),
+        content: Text(
+          'Xóa toàn bộ $count tài liệu đã phân tích và các công văn tự động lưu sai nhóm (giữ nguyên file do bạn tự tải lên). App sẽ đặt lại bộ nhớ đệm để tự động tải và phân loại lại đúng nhóm khi quét Zalo Web.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xóa hết & Nạp lại'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final removed = await c.clearAllFileAnalysesAndReload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã xóa $removed tài liệu và đặt lại bộ nhớ nạp file.',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _confirmClearMessages() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -262,6 +298,12 @@ class _FilesScreenState extends State<FilesScreen> {
                     : Icons.unfold_less_rounded,
               ),
               onPressed: () => _toggleCollapseAll(activeGroupNames),
+            ),
+          if (_segment == 0 && c.fileAnalyses.isNotEmpty)
+            IconButton(
+              tooltip: 'Xóa hết tài liệu & nạp lại',
+              icon: const Icon(Icons.delete_sweep_rounded),
+              onPressed: _confirmClearAllFiles,
             ),
           if (_segment == 1 && c.messages.isNotEmpty) ...[
             IconButton(
