@@ -1,7 +1,10 @@
+import 'package:flutter/services.dart';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../app_version.dart';
 import '../models/app_settings.dart';
 import '../models/knowledge_file.dart';
+import '../services/phone_zalo_listener_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -2213,6 +2216,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (v) =>
                           setState(() => _lockScreenAutoReply = v),
                     ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: _showNotifDebugInspectorDialog,
+                        icon: const Icon(Icons.bug_report_outlined, size: 17),
+                        label: const Text(
+                          'Soi cấu trúc thông báo Zalo (Debug)',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     _buildSubSectionHeader(
                         Icons.web_rounded, 'Tùy chọn khi mở Zalo Web'),
@@ -2463,6 +2477,183 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 16),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showNotifDebugInspectorDialog() async {
+    var snaps = await PhoneZaloListenerService.instance.getNotifDebugSnapshots();
+    var learned = await PhoneZaloListenerService.instance.getLearnedNotifChannels();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final jsonDump = const JsonEncoder.withIndent('  ').convert({
+            'learnedMessageChannels': learned,
+            'snapshots': snaps,
+          });
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.radar_rounded, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cấu trúc thông báo Zalo (${snaps.length})',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              height: 400,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      learned.isEmpty
+                          ? 'Kênh tin nhắn tự học: Chưa có (sẽ tự học ngay khi có tin Zalo kèm QuickReply)'
+                          : 'Kênh tin nhắn đã tự học (${learned.length}): ${learned.join(", ")}',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Expanded(
+                    child: snaps.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Chưa ghi nhận thông báo Zalo nào từ lúc mở app.\nKhi có tin nhắn Zalo mới gửi tới máy, mở lại mục này để xem channelId, cờ nhóm và cấu trúc MessagingStyle.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: snaps.length,
+                      separatorBuilder: (_, __) => const Divider(height: 12),
+                      itemBuilder: (_, idx) {
+                        final item = snaps[idx];
+                        final decision = (item['decision'] ?? '').toString();
+                        final isAccepted = decision.startsWith('accepted');
+                        final ch = (item['channelId'] ?? '').toString();
+                        final cat = (item['category'] ?? '').toString();
+                        final isGrp = item['isGroupConversation'] == true;
+                        final cnt = item['extractedCount'] ?? 0;
+                        final hasReply = item['hasReplyAction'] == true;
+                        final title = (item['title'] ?? '').toString();
+                        final keys = (item['extraKeys'] is List)
+                            ? (item['extraKeys'] as List).join(', ')
+                            : '';
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  isAccepted
+                                      ? Icons.check_circle_rounded
+                                      : Icons.block_rounded,
+                                  size: 15,
+                                  color: isAccepted
+                                      ? const Color(0xFF10B981)
+                                      : const Color(0xFFEF4444),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    title.isEmpty ? '(Không tiêu đề)' : title,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  decision,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isAccepted
+                                        ? const Color(0xFF059669)
+                                        : const Color(0xFFDC2626),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'channel: ${ch.isEmpty ? "(trống)" : ch} • cat: ${cat.isEmpty ? "(trống)" : cat}\n'
+                              'Nhóm: ${isGrp ? "Có" : "1-1"} • Tin tách được: $cnt • QuickReply: ${hasReply ? "Có" : "Không"}',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            if (keys.isNotEmpty)
+                              Text(
+                                'keys: $keys',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  await PhoneZaloListenerService.instance
+                      .clearNotifDebugSnapshots();
+                  setDlgState(() => snaps = []);
+                },
+                child: const Text('Xóa'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  final fresh = await PhoneZaloListenerService.instance
+                      .getNotifDebugSnapshots();
+                  final freshLearned = await PhoneZaloListenerService.instance
+                      .getLearnedNotifChannels();
+                  setDlgState(() {
+                    snaps = fresh;
+                    learned = freshLearned;
+                  });
+                },
+                child: const Text('Làm mới'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: jsonDump));
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Đã sao chép JSON cấu trúc thông báo.'),
+                      ),
+                    );
+                  }
+                },
+                child: const Text('Sao chép'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Đóng'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

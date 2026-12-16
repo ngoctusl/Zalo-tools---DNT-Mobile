@@ -221,4 +221,39 @@ class PhoneZaloListenerService {
       return false;
     }
   }
+
+  Future<List<Map<String, dynamic>>> getNotifDebugSnapshots() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('getNotifDebugSnapshots');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+          .toList();
+    } catch (e) {
+      debugPrint('PhoneZaloListenerService.getNotifDebugSnapshots warning: $e');
+      return const [];
+    }
+  }
+
+  Future<void> clearNotifDebugSnapshots() async {
+    try {
+      await _channel.invokeMethod<bool>('clearNotifDebugSnapshots');
+    } catch (e) {
+      debugPrint('PhoneZaloListenerService.clearNotifDebugSnapshots warning: $e');
+    }
+  }
+
+  Future<List<String>> getLearnedNotifChannels() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('getLearnedNotifChannels');
+      if (raw == null) return const [];
+      return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    } catch (e) {
+      debugPrint('PhoneZaloListenerService.getLearnedNotifChannels warning: $e');
+      return const [];
+    }
+  }
 }

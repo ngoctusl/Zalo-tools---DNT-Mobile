@@ -976,6 +976,16 @@ class MainActivity : FlutterActivity() {{
                 "drainNativeReplyLogs" -> {{
                     result.success(ZaloNotificationListenerService.drainNativeReplyLogs(this))
                 }}
+                "getNotifDebugSnapshots" -> {{
+                    result.success(ZaloNotificationListenerService.getDebugSnapshots())
+                }}
+                "clearNotifDebugSnapshots" -> {{
+                    ZaloNotificationListenerService.clearDebugSnapshots()
+                    result.success(true)
+                }}
+                "getLearnedNotifChannels" -> {{
+                    result.success(ZaloNotificationListenerService.getLearnedChannels(this))
+                }}
                 "isNotificationsTempMuted" -> {{
                     result.success(ZaloKeepAliveService.isNotificationsTempMuted(this))
                 }}
@@ -1207,11 +1217,146 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         private fun normalizeTitle(raw: String): String =
             stripCountSuffix(raw).lowercase().replace(Regex("[ \\t\\n\\r]+"), " ")
 
+        private val debugSnapshots = java.util.Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+
+        fun getDebugSnapshots(): List<Map<String, Any>> {{
+            synchronized(debugSnapshots) {{
+                return debugSnapshots.map {{ HashMap(it) }}
+            }}
+        }}
+
+        fun clearDebugSnapshots() {{
+            synchronized(debugSnapshots) {{
+                debugSnapshots.clear()
+            }}
+        }}
+
+        private const val LEARNED_CH_PREFS = "zalo_learned_msg_channels_v1"
+        private const val LEARNED_CH_KEY = "channels"
+        private val learnedMsgChannels = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        @Volatile
+        private var learnedChannelsLoaded = false
+
+        private fun ensureLearnedChannelsLoaded(context: Context) {{
+            if (learnedChannelsLoaded) return
+            synchronized(learnedMsgChannels) {{
+                if (learnedChannelsLoaded) return
+                try {{
+                    val sp = context.getSharedPreferences(LEARNED_CH_PREFS, Context.MODE_PRIVATE)
+                    val saved = sp.getStringSet(LEARNED_CH_KEY, emptySet()) ?: emptySet()
+                    learnedMsgChannels.addAll(saved.filter {{ it.isNotBlank() }})
+                }} catch (_: Exception) {{}}
+                learnedChannelsLoaded = true
+            }}
+        }}
+
+        private fun learnMessageChannel(context: Context, channelId: String) {{
+            val clean = channelId.trim()
+            if (clean.isEmpty()) return
+            ensureLearnedChannelsLoaded(context)
+            var added = false
+            synchronized(learnedMsgChannels) {{
+                if (learnedMsgChannels.add(clean)) {{
+                    added = true
+                }}
+            }}
+            if (added) {{
+                try {{
+                    val sp = context.getSharedPreferences(LEARNED_CH_PREFS, Context.MODE_PRIVATE)
+                    val copy = synchronized(learnedMsgChannels) {{ HashSet(learnedMsgChannels) }}
+                    sp.edit().putStringSet(LEARNED_CH_KEY, copy).apply()
+                }} catch (_: Exception) {{}}
+            }}
+        }}
+
+        fun getLearnedChannels(context: Context): List<String> {{
+            ensureLearnedChannelsLoaded(context)
+            synchronized(learnedMsgChannels) {{
+                return learnedMsgChannels.sorted()
+            }}
+        }}
+
+        private fun recordDebugSnapshot(
+            pkg: String,
+            channelId: String,
+            category: String,
+            flags: Int,
+            isGroupSummary: Boolean,
+            isGroupConv: Boolean,
+            title: String,
+            convTitle: String,
+            extraKeys: List<String>,
+            extractedCount: Int,
+            hasReplyAction: Boolean,
+            decision: String
+        ) {{
+            val snap = mapOf<String, Any>(
+                "ts" to System.currentTimeMillis(),
+                "pkg" to pkg,
+                "channelId" to channelId,
+                "category" to category,
+                "flags" to flags,
+                "isGroupSummary" to isGroupSummary,
+                "isGroupConversation" to isGroupConv,
+                "title" to title,
+                "conversationTitle" to convTitle,
+                "extraKeys" to extraKeys.take(20),
+                "extractedCount" to extractedCount,
+                "hasReplyAction" to hasReplyAction,
+                "decision" to decision
+            )
+            synchronized(debugSnapshots) {{
+                debugSnapshots.add(0, snap)
+                while (debugSnapshots.size > 25) {{
+                    debugSnapshots.removeAt(debugSnapshots.size - 1)
+                }}
+            }}
+        }}
+
+        private fun isBlockedNonMessageChannelOrCategory(notification: Notification): String? {{
+            val cat = (notification.category ?: "").lowercase()
+            if (cat in setOf("call", "progress", "service", "status", "promo", "recommendation", "transport", "alarm", "sys")) {{
+                return "blocked_category:$cat"
+            }}
+            val ch = if (Build.VERSION.SDK_INT >= 26) (notification.channelId ?: "").lowercase() else ""
+            if (ch.isNotEmpty()) {{
+                val badTokens = listOf("call", "voip", "ring", "download", "upload", "sync", "backup", "birthday", "feed", "diary", "promo", "service", "foreground", "media_player")
+                for (tok in badTokens) {{
+                    if (ch.contains(tok)) return "blocked_channel:$ch"
+                }}
+            }}
+            return null
+        }}
+
         private fun isNoiseLine(raw: String): Boolean {{
             val low = raw.trim().lowercase()
             if (low.isEmpty()) return true
-            if (low.startsWith("bạn:") || low.startsWith("tôi:") || low == "đang gọi..." || low == "cuộc gọi đến") return true
+            if (low.startsWith("bạn:") || low.startsWith("tôi:") || low.startsWith("me:")) return true
+            val noiseExactOrSub = listOf(
+                "đang gọi",
+                "cuộc gọi đến",
+                "cuộc gọi nhỡ",
+                "cuộc gọi video",
+                "cuộc gọi thoại",
+                "đã thu hồi tin nhắn",
+                "đã thu hồi một tin nhắn",
+                "hôm nay là sinh nhật",
+                "đã bày tỏ cảm xúc",
+                "đã thích tin nhắn",
+                "đã thả cảm xúc",
+                "đang nhập...",
+                "đang tải tệp",
+                "đang gửi tệp",
+                "đã tham gia nhóm",
+                "đã rời nhóm",
+                "đã đổi tên nhóm",
+                "đã đổi ảnh nhóm"
+            )
+            for (n in noiseExactOrSub) {{
+                if (low.contains(n)) return true
+            }}
             if (Regex("^[0-9]+[ \\t]+tin nhắn mới").containsMatchIn(low)) return true
+            if (Regex("^bạn có[ \\t]+[0-9]+[ \\t]+tin nhắn").containsMatchIn(low)) return true
             if (Regex("^có[ \\t]+[0-9]+[ \\t]+tin nhắn").containsMatchIn(low)) return true
             return false
         }}
@@ -2288,15 +2433,60 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if (!zaloPackages.contains(pkg)) return
 
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-
+        val channelId = if (Build.VERSION.SDK_INT >= 26) (notification.channelId ?: "") else ""
+        val category = notification.category ?: ""
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val extras = notification.extras ?: return
-        val rawTitle = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
-            ?: extras.getCharSequence(Notification.EXTRA_TITLE)
-            ?: "").toString().trim()
+        val extraKeys = try {{ extras.keySet().sorted() }} catch (_: Exception) {{ emptyList() }}
+        val convTitleRaw = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: "").toString().trim()
+        val plainTitleRaw = (extras.getCharSequence(Notification.EXTRA_TITLE) ?: "").toString().trim()
+        val rawTitle = if (convTitleRaw.isNotEmpty()) convTitleRaw else plainTitleRaw
         val title = stripCountSuffix(rawTitle)
+        val isGroupConv = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) || convTitleRaw.isNotEmpty()
+        val earlyHasReply = notification.actions?.any {{ a -> a.remoteInputs?.isNotEmpty() == true }} == true
+
+        if (isGroupSummary) {{
+            recordDebugSnapshot(pkg, channelId, category, notification.flags, true, isGroupConv, title, convTitleRaw, extraKeys, 0, earlyHasReply, "dropped:group_summary")
+            return
+        }}
+        if (isOngoing) {{
+            recordDebugSnapshot(pkg, channelId, category, notification.flags, false, isGroupConv, title, convTitleRaw, extraKeys, 0, earlyHasReply, "dropped:ongoing")
+            return
+        }}
+        ensureLearnedChannelsLoaded(applicationContext)
+        val isAlreadyLearnedCh = channelId.isNotEmpty() && learnedMsgChannels.contains(channelId)
+        val hasMessagingBundle = extras.containsKey(Notification.EXTRA_MESSAGES)
+        val blockedReason = if (isAlreadyLearnedCh) null else isBlockedNonMessageChannelOrCategory(notification)
+        if (blockedReason != null) {{
+            recordDebugSnapshot(pkg, channelId, category, notification.flags, false, isGroupConv, title, convTitleRaw, extraKeys, 0, earlyHasReply, "dropped:$blockedReason")
+            return
+        }}
+        // Tự học channelId tin nhắn thật ngay khi phát hiện thông báo có nút QuickReply (RemoteInput) hoặc MessagingStyle
+        if (channelId.isNotEmpty() && (earlyHasReply || hasMessagingBundle)) {{
+            learnMessageChannel(applicationContext, channelId)
+        }} else if (channelId.isNotEmpty() && learnedMsgChannels.isNotEmpty() && !isAlreadyLearnedCh) {{
+            val chLow = channelId.lowercase()
+            val looksLikeMsg = chLow.contains("msg") || chLow.contains("chat") || chLow.contains("message") || chLow.contains("group") || chLow.contains("inbox")
+            if (!looksLikeMsg) {{
+                recordDebugSnapshot(pkg, channelId, category, notification.flags, false, isGroupConv, title, convTitleRaw, extraKeys, 0, earlyHasReply, "dropped:unlearned_non_reply_channel:$channelId")
+                return
+            }}
+        }}
         if (title.isEmpty()) return
+
+        var selfDisplayName = (extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME) ?: "").toString().trim()
+        if (selfDisplayName.isEmpty() && Build.VERSION.SDK_INT >= 28) {{
+            try {{
+                val mePerson = if (Build.VERSION.SDK_INT >= 33) {{
+                    extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON, Person::class.java)
+                }} else {{
+                    @Suppress("DEPRECATION")
+                    extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON) as? Person
+                }}
+                selfDisplayName = mePerson?.name?.toString()?.trim() ?: ""
+            }} catch (_: Exception) {{}}
+        }}
 
         val extracted = mutableListOf<Map<String, Any>>()
 
@@ -2322,6 +2512,10 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                             b.getParcelable("sender_person") as? Person
                         }}
                         msgSender = person?.name?.toString()?.trim() ?: ""
+                    }}
+                    val lowSender = msgSender.lowercase()
+                    if (lowSender in setOf("bạn", "tôi", "me", "you") || (selfDisplayName.isNotEmpty() && msgSender.equals(selfDisplayName, ignoreCase = true))) {{
+                        continue
                     }}
                     if (msgSender.isEmpty()) msgSender = title
                     val msgTime = b.getLong("time", sbn.postTime)
@@ -2479,6 +2673,11 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }}
 
+        recordDebugSnapshot(
+            pkg, channelId, category, notification.flags, false, isGroupConv,
+            title, convTitleRaw, extraKeys, freshItems.size, hasReplyAction,
+            if (handledByNative) "accepted:native_reply" else "accepted:flutter"
+        )
         val lastItem = freshItems.last()
         MainActivity.dispatchZaloNotification(
             mapOf(
@@ -2487,6 +2686,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 "sender" to ((lastItem["sender"] as? String) ?: title),
                 "text" to ((lastItem["text"] as? String) ?: ""),
                 "messages" to freshItems,
+                "isGroupConversation" to isGroupConv,
+                "channelId" to channelId,
                 "hasReplyAction" to hasReplyAction,
                 "handledByNative" to handledByNative,
                 "timestamp" to sbn.postTime
