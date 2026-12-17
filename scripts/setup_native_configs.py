@@ -3266,7 +3266,7 @@ class ZaloKeepAliveService : Service() {{
 
         fun getMutedMessageSigs(context: Context): List<String> {{
             return try {{
-                val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(KEY_MUTED_MSG_SIGS, "[]") ?: "[]"
                 val arr = org.json.JSONArray(raw)
                 val out = mutableListOf<String>()
@@ -3290,7 +3290,7 @@ class ZaloKeepAliveService : Service() {{
                     while (current.size > 200) current.removeAt(0)
                     val arr = org.json.JSONArray()
                     current.forEach {{ arr.put(it) }}
-                    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit().putString(KEY_MUTED_MSG_SIGS, arr.toString()).apply()
                 }}
             }} catch (_: Exception) {{}}
@@ -3304,7 +3304,7 @@ class ZaloKeepAliveService : Service() {{
                 if (current.removeAll {{ it == clean }}) {{
                     val arr = org.json.JSONArray()
                     current.forEach {{ arr.put(it) }}
-                    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit().putString(KEY_MUTED_MSG_SIGS, arr.toString()).apply()
                 }}
             }} catch (_: Exception) {{}}
@@ -3318,7 +3318,7 @@ class ZaloKeepAliveService : Service() {{
             snippet: String
         ) {{
             try {{
-                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val raw = prefs.getString(KEY_PENDING_ALERT_ACTIONS, "[]") ?: "[]"
                 val arr = org.json.JSONArray(raw)
                 val obj = org.json.JSONObject().apply {{
@@ -3337,7 +3337,7 @@ class ZaloKeepAliveService : Service() {{
 
         fun consumePendingAlertActions(context: Context): List<Map<String, String>> {{
             return try {{
-                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val raw = prefs.getString(KEY_PENDING_ALERT_ACTIONS, "[]") ?: "[]"
                 prefs.edit().remove(KEY_PENDING_ALERT_ACTIONS).apply()
                 val arr = org.json.JSONArray(raw)
