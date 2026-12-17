@@ -1293,6 +1293,12 @@ class _TasksScreenState extends State<TasksScreen> {
                           color: AppTheme.primaryAdaptive,
                           icon: _categoryIcon(t.category),
                         ),
+                        if (c.isTaskNotificationMuted(t))
+                          AppTagPill(
+                            label: 'Đã tắt TB',
+                            color: AppTheme.danger,
+                            icon: Icons.notifications_off_rounded,
+                          ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1306,6 +1312,39 @@ class _TasksScreenState extends State<TasksScreen> {
                           ),
                         ),
                         const Spacer(),
+                        Builder(
+                          builder: (btnCtx) {
+                            final isMuted = c.isTaskNotificationMuted(t);
+                            return IconButton(
+                              tooltip: isMuted
+                                  ? 'Đã tắt thông báo tin này (bấm để bật lại)'
+                                  : 'Tắt thông báo cho tin này',
+                              icon: Icon(
+                                isMuted
+                                    ? Icons.notifications_off_rounded
+                                    : Icons.notifications_active_outlined,
+                                size: 18,
+                                color: isMuted ? AppTheme.danger : null,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () async {
+                                final mutedNow =
+                                    await c.toggleTaskNotificationMuted(t);
+                                if (!btnCtx.mounted) return;
+                                ScaffoldMessenger.of(btnCtx).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      mutedNow
+                                          ? '🔕 Đã tắt thông báo cho tin này'
+                                          : '🔔 Đã bật lại thông báo cho tin này',
+                                    ),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
                         IconButton(
                           tooltip: 'Đọc công việc bằng giọng Việt',
                           icon: const Icon(Icons.volume_up_rounded, size: 18),

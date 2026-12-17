@@ -39,6 +39,14 @@ class ReminderService {
     String? title,
     int? notificationId,
   })? onCompleteFromNotification;
+  void Function({
+    String? reminderId,
+    String? targetName,
+    String? title,
+    String? snippet,
+    int? notificationId,
+  })? onMuteMessageFromNotification;
+  final Set<String> _mutedMessageSigs = {};
   final List<Timer> _urgentVoiceTimers = [];
   final Map<String, List<Timer>> _urgentTimersByTarget = {};
   final Map<int, List<Timer>> _urgentTimersByBaseId = {};
@@ -117,6 +125,26 @@ class ReminderService {
               try {
                 _plugin.cancel(resp.id!);
               } catch (_) {}
+            }
+            _rememberMutedMessageSig(target, title, snippet);
+            if (onMuteMessageFromNotification != null) {
+              onMuteMessageFromNotification!.call(
+                reminderId: reminderId.isNotEmpty ? reminderId : null,
+                targetName: target.isNotEmpty ? target : null,
+                title: title.isNotEmpty ? title : null,
+                snippet: snippet.isNotEmpty ? snippet : null,
+                notificationId: notifBaseId,
+              );
+            } else {
+              unawaited(
+                _persistMutedMessageInPrefs(
+                  reminderId: reminderId,
+                  notificationId: notifBaseId,
+                  targetName: target,
+                  title: title,
+                  snippet: snippet,
+                ),
+              );
             }
             return;
           }
@@ -199,6 +227,7 @@ class ReminderService {
     }
 
     _startForegroundVoiceWatcher();
+    await syncMutedSigsFromStorage();
     _initialized = true;
   }
 
@@ -225,7 +254,20 @@ class ReminderService {
       }
     } catch (_) {}
 
+    var snippet = '';
+    try {
+      if (payload.startsWith('{')) {
+        final map = jsonDecode(payload) as Map<String, dynamic>;
+        snippet = (map['snippet'] ?? '').toString().trim();
+      }
+    } catch (_) {}
+
     final plugin = FlutterLocalNotificationsPlugin();
+    try {
+      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      await plugin.initialize(const InitializationSettings(android: androidInit));
+    } catch (_) {}
+
     final idsToCancel = <int>{};
     if (resp.id != null) idsToCancel.add(resp.id!);
     if (urgentBaseId != null) {
@@ -248,12 +290,27 @@ class ReminderService {
       await _nativeTtsChannel.invokeMethod('stopTts');
     } catch (_) {}
 
-    if (resp.actionId == 'mark_done') {
+    if (resp.actionId == 'ack_read') {
+      await _persistMutedMessageInPrefs(
+        reminderId: reminderId,
+        notificationId: notifBaseId,
+        targetName: target,
+        title: title,
+        snippet: snippet,
+      );
+    } else if (resp.actionId == 'mark_done') {
       await _persistCompletedInPrefs(
         reminderId: reminderId,
         taskId: taskId,
         targetName: target,
         title: title,
+      );
+      await _persistMutedMessageInPrefs(
+        reminderId: reminderId,
+        notificationId: notifBaseId,
+        targetName: target,
+        title: title,
+        snippet: snippet,
       );
     } else if (resp.actionId == 'temp_mute') {
       try {
@@ -336,6 +393,199 @@ class ReminderService {
       if (changed || taskChanged) {
         await prefs.setBool('zalo_ai_bg_action_dirty', true);
       }
+    } catch (_) {}
+  }
+
+  static String _buildMsgMuteSig(String target, String title, String snippet) {
+    final t = target.trim().toLowerCase();
+    final raw = (title.trim().isNotEmpty ? title.trim() : snippet.trim())
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), ' ');
+    final clipped = raw.length > 80 ? raw.substring(0, 80) : raw;
+    return '$t::$clipped';
+  }
+
+  void _rememberMutedMessageSig(String target, String title, String snippet) {
+    final sig = _buildMsgMuteSig(target, title, snippet);
+    if (sig.length > 3) {
+      _mutedMessageSigs.add(sig);
+    }
+  }
+
+  Future<void> syncMutedSigsFromStorage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList('zalo_ai_muted_msg_sigs_v1') ?? const [];
+      _mutedMessageSigs.addAll(list.where((e) => e.trim().length > 3));
+    } catch (_) {}
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final nativeList = await _nativeTtsChannel
+            .invokeMethod<List<dynamic>>('getNativeMutedSigs');
+        if (nativeList != null) {
+          for (final item in nativeList) {
+            final s = item.toString().trim();
+            if (s.length > 3) _mutedMessageSigs.add(s);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  bool isMessageMutedSync(String targetName, String title, String snippet) {
+    final sig = _buildMsgMuteSig(targetName, title, snippet);
+    if (sig.length <= 3) return false;
+    return _mutedMessageSigs.contains(sig);
+  }
+
+  Future<void> setMessageMuted({
+    required String targetName,
+    required String title,
+    required String snippet,
+    required bool muted,
+  }) async {
+    final sig = _buildMsgMuteSig(targetName, title, snippet);
+    if (sig.length <= 3) return;
+    if (muted) {
+      _mutedMessageSigs.add(sig);
+    } else {
+      _mutedMessageSigs.remove(sig);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = List<String>.from(
+        prefs.getStringList('zalo_ai_muted_msg_sigs_v1') ?? const [],
+      );
+      if (muted) {
+        if (!existing.contains(sig)) {
+          existing.add(sig);
+          if (existing.length > 200) {
+            existing.removeRange(0, existing.length - 200);
+          }
+        }
+      } else {
+        existing.removeWhere((e) => e == sig);
+      }
+      await prefs.setStringList('zalo_ai_muted_msg_sigs_v1', existing);
+    } catch (_) {}
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _nativeTtsChannel.invokeMethod('setNativeMessageMuted', {
+          'sig': sig,
+          'muted': muted,
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<bool> _showNativeAlertWithInlineButtons({
+    required int notifId,
+    required String channelId,
+    required String channelName,
+    required String title,
+    required String body,
+    required String summary,
+    required String target,
+    required String rawTitle,
+    required String snippet,
+    bool includeDone = true,
+    bool urgent = false,
+    bool onlyAlertOnce = false,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final sig = _buildMsgMuteSig(target, rawTitle, snippet);
+      final ok = await _nativeTtsChannel.invokeMethod<bool>(
+        'showAlertWithInlineButtons',
+        {
+          'notifId': notifId,
+          'channelId': channelId,
+          'channelName': channelName,
+          'title': title,
+          'body': body,
+          'summary': summary,
+          'target': target,
+          'rawTitle': rawTitle,
+          'snippet': snippet,
+          'sig': sig,
+          'includeDone': includeDone,
+          'urgent': urgent,
+          'onlyAlertOnce': onlyAlertOnce,
+        },
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isMessageMuted(
+    String targetName,
+    String title,
+    String snippet,
+  ) async {
+    final sig = _buildMsgMuteSig(targetName, title, snippet);
+    if (sig.length <= 3) return false;
+    if (_mutedMessageSigs.contains(sig)) return true;
+    await syncMutedSigsFromStorage();
+    return _mutedMessageSigs.contains(sig);
+  }
+
+  static Future<void> _persistMutedMessageInPrefs({
+    required String reminderId,
+    required int? notificationId,
+    required String targetName,
+    required String title,
+    required String snippet,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final sig = _buildMsgMuteSig(targetName, title, snippet);
+      if (sig.length > 3) {
+        final existing =
+            List<String>.from(prefs.getStringList('zalo_ai_muted_msg_sigs_v1') ?? const []);
+        if (!existing.contains(sig)) {
+          existing.add(sig);
+          if (existing.length > 200) {
+            existing.removeRange(0, existing.length - 200);
+          }
+          await prefs.setStringList('zalo_ai_muted_msg_sigs_v1', existing);
+        }
+      }
+
+      final normTarget = targetName.trim().toLowerCase();
+      final normTitle = title.trim().toLowerCase();
+      final remRaw = prefs.getString('zalo_ai_reminders_v1');
+      if (remRaw != null && remRaw.isNotEmpty) {
+        final decoded = jsonDecode(remRaw);
+        var changed = false;
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final id = (item['id'] ?? '').toString().trim();
+              final nId = (item['notificationId'] as num?)?.toInt();
+              final t = (item['title'] ?? '').toString().trim().toLowerCase();
+              final src =
+                  (item['sourceTarget'] ?? '').toString().trim().toLowerCase();
+              final idMatch = reminderId.isNotEmpty && id == reminderId;
+              final nIdMatch = notificationId != null && nId == notificationId;
+              final textMatch = normTitle.isNotEmpty &&
+                  (t == normTitle ||
+                      t.contains(normTitle) ||
+                      normTitle.contains(t)) &&
+                  (normTarget.isEmpty || src == normTarget);
+              if (idMatch || nIdMatch || textMatch) {
+                item['enabled'] = false;
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            await prefs.setString('zalo_ai_reminders_v1', jsonEncode(decoded));
+          }
+        }
+      }
+      await prefs.setBool('zalo_ai_bg_action_dirty', true);
     } catch (_) {}
   }
 
@@ -558,7 +808,7 @@ class ReminderService {
           ? const [
               AndroidNotificationAction(
                 'ack_read',
-                '✓ Đã xem',
+                '🔕 Tắt thông báo',
                 cancelNotification: true,
                 showsUserInterface: false,
               ),
@@ -627,6 +877,7 @@ class ReminderService {
     double voiceVolume = 1.0,
   }) async {
     await initialize();
+    if (await isMessageMuted(sourceTarget, title, body)) return;
     _speechRate = speechRate.clamp(0.25, 0.85);
     if (showPopup) {
       final notifId = conversationNotificationId(
@@ -641,16 +892,32 @@ class ReminderService {
         onlyAlertOnce: true,
         includeAckAction: true,
       );
-      try {
-        await _plugin.show(
-          notifId,
-          '💬 $title',
-          formattedBody,
-          details,
-          payload: jsonEncode({'target': sourceTarget, 'snippet': body, 'spoken': spokenText}),
-        );
-      } catch (e) {
-        debugPrint('notifyInstantVoice show error: $e');
+      final shownNative = await _showNativeAlertWithInlineButtons(
+        notifId: notifId,
+        channelId: 'zalo_dnt_voice_vi_v3',
+        channelName: 'Đọc giọng nói Tiếng Việt Zalo',
+        title: '💬 $title',
+        body: formattedBody,
+        summary: '$sourceTarget • Tin nhắn mới',
+        target: sourceTarget,
+        rawTitle: title,
+        snippet: body,
+        includeDone: true,
+        urgent: false,
+        onlyAlertOnce: true,
+      );
+      if (!shownNative) {
+        try {
+          await _plugin.show(
+            notifId,
+            '💬 $title',
+            formattedBody,
+            details,
+            payload: jsonEncode({'target': sourceTarget, 'title': title, 'snippet': body, 'spoken': spokenText}),
+          );
+        } catch (e) {
+          debugPrint('notifyInstantVoice show error: $e');
+        }
       }
     }
     if (speakNow && spokenText.trim().isNotEmpty) {
@@ -699,7 +966,7 @@ class ReminderService {
       actions: const [
         AndroidNotificationAction(
           'ack_read',
-          '✓ Đã đọc',
+          '🔕 Tắt thông báo',
           cancelNotification: true,
           showsUserInterface: false,
         ),
@@ -721,6 +988,21 @@ class ReminderService {
       presentBadge: false,
       presentSound: false,
     );
+    final shownNative = await _showNativeAlertWithInlineButtons(
+      notifId: notifId,
+      channelId: 'zalo_dnt_auto_reply_v1',
+      channelName: 'Tin nhắn & Phản hồi AI Zalo',
+      title: title,
+      body: bigBody,
+      summary: summary,
+      target: cleanTarget,
+      rawTitle: title,
+      snippet: cleanReply,
+      includeDone: false,
+      urgent: false,
+      onlyAlertOnce: true,
+    );
+    if (!shownNative) {
     try {
       await _plugin.show(
         notifId,
@@ -734,6 +1016,7 @@ class ReminderService {
       );
     } catch (e) {
       debugPrint('showAutoReplyNotification error: $e');
+    }
     }
   }
 
@@ -772,6 +1055,7 @@ class ReminderService {
     double voiceVolume = 1.0,
   }) async {
     await initialize();
+    if (await isMessageMuted(sourceTarget, title, body)) return;
     if (!kIsWeb && Platform.isAndroid) {
       try {
         final muted = await _nativeTtsChannel
@@ -805,17 +1089,33 @@ class ReminderService {
       if (reminderId != null && reminderId.isNotEmpty) 'reminderId': reminderId,
     });
 
-    // Lần 1/3: phát ngay lập tức
-    try {
-      await _plugin.show(
-        baseId,
-        '🚨 VIỆC GẤP (1/3): $title',
-        body,
-        details,
-        payload: basePayload,
-      );
-    } catch (e) {
-      debugPrint('Urgent alert 1/3 failed: $e');
+    // Lần 1/3: phát ngay lập tức với nút bấm trực tiếp bên ngoài thông báo
+    final shownUrgentNative = await _showNativeAlertWithInlineButtons(
+      notifId: baseId,
+      channelId: 'zalo_dnt_alarm_vi_v3',
+      channelName: 'Báo thức khẩn cấp Zalo',
+      title: '🚨 VIỆC GẤP (1/3): $title',
+      body: body,
+      summary: '$sourceTarget • Nhắc khẩn cấp',
+      target: sourceTarget,
+      rawTitle: title,
+      snippet: body,
+      includeDone: true,
+      urgent: true,
+      onlyAlertOnce: false,
+    );
+    if (!shownUrgentNative) {
+      try {
+        await _plugin.show(
+          baseId,
+          '🚨 VIỆC GẤP (1/3): $title',
+          body,
+          details,
+          payload: basePayload,
+        );
+      } catch (e) {
+        debugPrint('Urgent alert 1/3 failed: $e');
+      }
     }
     if (speakVoice && spokenText.trim().isNotEmpty) {
       await speakVietnamese(

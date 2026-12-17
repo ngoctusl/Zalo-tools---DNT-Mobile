@@ -103,12 +103,14 @@ class PhoneZaloListenerService {
   void Function(PhoneZaloNotifEvent event)? _onNotification;
   void Function(Map<String, bool> state)? _onQuickControlsChanged;
   void Function(String target)? _onOpenQuickTarget;
+  void Function(Map<String, String> action)? _onNativeAlertAction;
   bool _initialized = false;
 
   Future<void> initialize({
     required void Function(PhoneZaloNotifEvent event) onNotification,
     void Function(Map<String, bool> state)? onQuickControlsChanged,
     void Function(String target)? onOpenQuickTarget,
+    void Function(Map<String, String> action)? onNativeAlertAction,
   }) async {
     _onNotification = onNotification;
     if (onQuickControlsChanged != null) {
@@ -116,6 +118,9 @@ class PhoneZaloListenerService {
     }
     if (onOpenQuickTarget != null) {
       _onOpenQuickTarget = onOpenQuickTarget;
+    }
+    if (onNativeAlertAction != null) {
+      _onNativeAlertAction = onNativeAlertAction;
     }
     if (!_initialized) {
       _initialized = true;
@@ -142,6 +147,15 @@ class PhoneZaloListenerService {
           if (target.isNotEmpty) {
             _onOpenQuickTarget?.call(target);
           }
+        } else if (call.method == 'onNativeAlertAction' &&
+            call.arguments is Map) {
+          final raw = call.arguments as Map<dynamic, dynamic>;
+          _onNativeAlertAction?.call({
+            'action': (raw['action'] ?? '').toString(),
+            'target': (raw['target'] ?? '').toString(),
+            'title': (raw['title'] ?? '').toString(),
+            'snippet': (raw['snippet'] ?? '').toString(),
+          });
         }
         return null;
       });
@@ -354,6 +368,28 @@ class PhoneZaloListenerService {
       return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
     } catch (e) {
       debugPrint('PhoneZaloListenerService.getLearnedNotifChannels warning: $e');
+      return const [];
+    }
+  }
+
+  Future<List<Map<String, String>>> consumePendingAlertActions() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('consumePendingAlertActions');
+      if (raw == null) return const [];
+      final out = <Map<String, String>>[];
+      for (final item in raw) {
+        if (item is Map) {
+          out.add({
+            'action': (item['action'] ?? '').toString(),
+            'target': (item['target'] ?? '').toString(),
+            'title': (item['title'] ?? '').toString(),
+            'snippet': (item['snippet'] ?? '').toString(),
+          });
+        }
+      }
+      return out;
+    } catch (_) {
       return const [];
     }
   }

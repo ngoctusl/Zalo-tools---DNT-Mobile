@@ -357,6 +357,26 @@ class MainActivity : FlutterActivity() {{
             }}
         }}
 
+        fun dispatchAlertAction(
+            context: Context,
+            actionType: String,
+            target: String,
+            title: String,
+            snippet: String
+        ) {{
+            val payload = mapOf(
+                "action" to actionType,
+                "target" to target,
+                "title" to title,
+                "snippet" to snippet
+            )
+            mainHandler.post {{
+                try {{
+                    zaloNotifChannel?.invokeMethod("onNativeAlertAction", payload)
+                }} catch (_: Exception) {{}}
+            }}
+        }}
+
         fun dispatchOpenQuickTarget(target: String) {{
             val clean = target.trim()
             if (clean.isEmpty()) return
@@ -1096,6 +1116,56 @@ class MainActivity : FlutterActivity() {{
                     }}
                     ZaloKeepAliveService.refreshNotification(this)
                     result.success(true)
+                }}
+                "showAlertWithInlineButtons" -> {{
+                    val notifId = call.argument<Int>("notifId") ?: (System.currentTimeMillis() % 100000).toInt()
+                    val channelId = call.argument<String>("channelId") ?: "zalo_dnt_alerts_inline_v1"
+                    val channelName = call.argument<String>("channelName") ?: "Thông báo Zalo Tools"
+                    val title = call.argument<String>("title") ?: ""
+                    val body = call.argument<String>("body") ?: ""
+                    val summary = call.argument<String>("summary") ?: ""
+                    val target = call.argument<String>("target") ?: ""
+                    val rawTitle = call.argument<String>("rawTitle") ?: title
+                    val snippet = call.argument<String>("snippet") ?: body
+                    val sig = call.argument<String>("sig") ?: ""
+                    val includeDone = call.argument<Boolean>("includeDone") ?: true
+                    val urgent = call.argument<Boolean>("urgent") ?: false
+                    val onlyAlertOnce = call.argument<Boolean>("onlyAlertOnce") ?: false
+                    val ok = ZaloKeepAliveService.showAlertWithInlineButtons(
+                        context = this,
+                        notifId = notifId,
+                        channelId = channelId,
+                        channelName = channelName,
+                        title = title,
+                        body = body,
+                        summary = summary,
+                        target = target,
+                        rawTitle = rawTitle,
+                        snippet = snippet,
+                        sig = sig,
+                        includeDone = includeDone,
+                        urgent = urgent,
+                        onlyAlertOnce = onlyAlertOnce
+                    )
+                    result.success(ok)
+                }}
+                "getNativeMutedSigs" -> {{
+                    result.success(ZaloKeepAliveService.getMutedMessageSigs(this))
+                }}
+                "setNativeMessageMuted" -> {{
+                    val sig = call.argument<String>("sig") ?: ""
+                    val muted = call.argument<Boolean>("muted") ?: true
+                    if (sig.isNotBlank()) {{
+                        if (muted) {{
+                            ZaloKeepAliveService.addMutedMessageSig(this, sig)
+                        }} else {{
+                            ZaloKeepAliveService.removeMutedMessageSig(this, sig)
+                        }}
+                    }}
+                    result.success(true)
+                }}
+                "consumePendingAlertActions" -> {{
+                    result.success(ZaloKeepAliveService.consumePendingAlertActions(this))
                 }}
                 "consumePendingOpenTarget" -> {{
                     val t = pendingOpenTarget
@@ -2964,6 +3034,10 @@ class ZaloKeepAliveService : Service() {{
         const val ACTION_TOGGLE_MUTE_NOTIF = "com.dnt.zalowatch.ACTION_TOGGLE_MUTE_NOTIF"
         const val ACTION_TOGGLE_VOICE_MUTE = "com.dnt.zalowatch.ACTION_TOGGLE_VOICE_MUTE"
         const val ACTION_TOGGLE_AUTO_REPLY = "com.dnt.zalowatch.ACTION_TOGGLE_AUTO_REPLY"
+        const val ACTION_ALERT_MUTE_ITEM = "com.dnt.zalowatch.ACTION_ALERT_MUTE_ITEM"
+        const val ACTION_ALERT_MARK_DONE = "com.dnt.zalowatch.ACTION_ALERT_MARK_DONE"
+        private const val KEY_MUTED_MSG_SIGS = "muted_msg_sigs_json"
+        private const val KEY_PENDING_ALERT_ACTIONS = "pending_alert_actions_json"
 
         fun isNotificationsTempMuted(context: Context): Boolean {{
             return try {{
@@ -3101,32 +3175,53 @@ class ZaloKeepAliveService : Service() {{
             val openAiPi = PendingIntent.getActivity(context, 204, openAiIntent, pendingFlags)
 
             val rv = RemoteViews(context.packageName, R.layout.notif_keep_alive_bar).apply {{
-                setTextViewText(R.id.btn_toggle_notif, if (isNotifMuted) "🔕 Tắt TB" else "🔔 T.báo")
+                if (openPi != null) {{
+                    setOnClickPendingIntent(R.id.btn_brand_open, openPi)
+                }}
+
+                setImageViewResource(
+                    R.id.ic_notif,
+                    if (isNotifMuted) R.drawable.ic_notif_bell_off else R.drawable.ic_notif_bell_on
+                )
+                setTextViewText(R.id.tv_notif, if (isNotifMuted) "Tắt TB" else "T.báo")
+                setTextColor(R.id.tv_notif, if (isNotifMuted) 0xFFFFE4E6.toInt() else 0xFFF0F9FF.toInt())
                 setInt(
                     R.id.btn_toggle_notif,
                     "setBackgroundResource",
-                    if (isNotifMuted) R.drawable.bg_notif_btn_red else R.drawable.bg_notif_btn_green
+                    if (isNotifMuted) R.drawable.bg_notif_tile_muted else R.drawable.bg_notif_tile_active
                 )
                 setOnClickPendingIntent(R.id.btn_toggle_notif, toggleNotifPi)
 
-                setTextViewText(R.id.btn_toggle_voice, if (isVoiceMuted) "🔇 Im" else "🔊 Giọng")
+                setImageViewResource(
+                    R.id.ic_voice,
+                    if (isVoiceMuted) R.drawable.ic_notif_voice_off else R.drawable.ic_notif_voice_on
+                )
+                setTextViewText(R.id.tv_voice, if (isVoiceMuted) "Đang im" else "Giọng")
+                setTextColor(R.id.tv_voice, if (isVoiceMuted) 0xFFFFE4E6.toInt() else 0xFFF0F9FF.toInt())
                 setInt(
                     R.id.btn_toggle_voice,
                     "setBackgroundResource",
-                    if (isVoiceMuted) R.drawable.bg_notif_btn_red else R.drawable.bg_notif_btn_sky
+                    if (isVoiceMuted) R.drawable.bg_notif_tile_muted else R.drawable.bg_notif_tile_active
                 )
                 setOnClickPendingIntent(R.id.btn_toggle_voice, toggleVoicePi)
 
-                setTextViewText(R.id.btn_toggle_auto, if (isAutoPaused) "⏸ Tắt AI" else "🤖 Auto")
+                setImageViewResource(
+                    R.id.ic_auto,
+                    if (isAutoPaused) R.drawable.ic_notif_auto_off else R.drawable.ic_notif_auto_on
+                )
+                setTextViewText(R.id.tv_auto, if (isAutoPaused) "Tạm dừng" else "Auto Rep")
+                setTextColor(R.id.tv_auto, if (isAutoPaused) 0xFFFFE4E6.toInt() else 0xFFF0F9FF.toInt())
                 setInt(
                     R.id.btn_toggle_auto,
                     "setBackgroundResource",
-                    if (isAutoPaused) R.drawable.bg_notif_btn_amber else R.drawable.bg_notif_btn_blue
+                    if (isAutoPaused) R.drawable.bg_notif_tile_muted else R.drawable.bg_notif_tile_active
                 )
                 setOnClickPendingIntent(R.id.btn_toggle_auto, toggleAutoPi)
 
-                setTextViewText(R.id.btn_open_ai, "✨ Hỏi AI")
-                setInt(R.id.btn_open_ai, "setBackgroundResource", R.drawable.bg_notif_btn_purple)
+                setImageViewResource(R.id.ic_ai, R.drawable.ic_notif_sparkle_ai)
+                setTextViewText(R.id.tv_ai, "Hỏi AI")
+                setTextColor(R.id.tv_ai, 0xFFFFFFFF.toInt())
+                setInt(R.id.btn_open_ai, "setBackgroundResource", R.drawable.bg_notif_tile_ai)
                 setOnClickPendingIntent(R.id.btn_open_ai, openAiPi)
             }}
 
@@ -3147,7 +3242,6 @@ class ZaloKeepAliveService : Service() {{
                 .setShowWhen(false)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
                 .setCustomContentView(rv)
                 .setCustomBigContentView(rv)
                 .apply {{ if (openPi != null) setContentIntent(openPi) }}
@@ -3167,6 +3261,220 @@ class ZaloKeepAliveService : Service() {{
                 context.startForegroundService(intent)
             }} else {{
                 context.startService(intent)
+            }}
+        }}
+
+        fun getMutedMessageSigs(context: Context): List<String> {{
+            return try {{
+                val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_MUTED_MSG_SIGS, "[]") ?: "[]"
+                val arr = org.json.JSONArray(raw)
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {{
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) out.add(s)
+                }}
+                out
+            }} catch (_: Exception) {{
+                emptyList()
+            }}
+        }}
+
+        fun addMutedMessageSig(context: Context, sig: String) {{
+            val clean = sig.trim()
+            if (clean.isEmpty()) return
+            try {{
+                val current = getMutedMessageSigs(context).toMutableList()
+                if (!current.contains(clean)) {{
+                    current.add(clean)
+                    while (current.size > 200) current.removeAt(0)
+                    val arr = org.json.JSONArray()
+                    current.forEach {{ arr.put(it) }}
+                    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_MUTED_MSG_SIGS, arr.toString()).apply()
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun removeMutedMessageSig(context: Context, sig: String) {{
+            val clean = sig.trim()
+            if (clean.isEmpty()) return
+            try {{
+                val current = getMutedMessageSigs(context).toMutableList()
+                if (current.removeAll {{ it == clean }}) {{
+                    val arr = org.json.JSONArray()
+                    current.forEach {{ arr.put(it) }}
+                    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_MUTED_MSG_SIGS, arr.toString()).apply()
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun enqueuePendingAlertAction(
+            context: Context,
+            actionType: String,
+            target: String,
+            title: String,
+            snippet: String
+        ) {{
+            try {{
+                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_PENDING_ALERT_ACTIONS, "[]") ?: "[]"
+                val arr = org.json.JSONArray(raw)
+                val obj = org.json.JSONObject().apply {{
+                    put("action", actionType)
+                    put("target", target)
+                    put("title", title)
+                    put("snippet", snippet)
+                }}
+                arr.put(obj)
+                while (arr.length() > 60) {{
+                    arr.remove(0)
+                }}
+                prefs.edit().putString(KEY_PENDING_ALERT_ACTIONS, arr.toString()).apply()
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun consumePendingAlertActions(context: Context): List<Map<String, String>> {{
+            return try {{
+                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_PENDING_ALERT_ACTIONS, "[]") ?: "[]"
+                prefs.edit().remove(KEY_PENDING_ALERT_ACTIONS).apply()
+                val arr = org.json.JSONArray(raw)
+                val out = mutableListOf<Map<String, String>>()
+                for (i in 0 until arr.length()) {{
+                    val o = arr.optJSONObject(i) ?: continue
+                    out.add(
+                        mapOf(
+                            "action" to o.optString("action", ""),
+                            "target" to o.optString("target", ""),
+                            "title" to o.optString("title", ""),
+                            "snippet" to o.optString("snippet", "")
+                        )
+                    )
+                }}
+                out
+            }} catch (_: Exception) {{
+                emptyList()
+            }}
+        }}
+
+        fun showAlertWithInlineButtons(
+            context: Context,
+            notifId: Int,
+            channelId: String,
+            channelName: String,
+            title: String,
+            body: String,
+            summary: String,
+            target: String,
+            rawTitle: String,
+            snippet: String,
+            sig: String,
+            includeDone: Boolean,
+            urgent: Boolean,
+            onlyAlertOnce: Boolean
+        ): Boolean {{
+            return try {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                    if (nm.getNotificationChannel(channelId) == null) {{
+                        val ch = NotificationChannel(
+                            channelId,
+                            channelName,
+                            if (urgent) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
+                        ).apply {{
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                            enableVibration(urgent)
+                        }}
+                        nm.createNotificationChannel(ch)
+                    }}
+                }}
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                }} else {{
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }}
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {{
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }} ?: Intent(context, MainActivity::class.java)
+                val openPi = PendingIntent.getActivity(context, (notifId and 0x7FFF) + 40000, launchIntent, piFlags)
+
+                val muteIntent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_ALERT_MUTE_ITEM
+                    putExtra("notifId", notifId)
+                    putExtra("sig", sig)
+                    putExtra("target", target)
+                    putExtra("title", rawTitle)
+                    putExtra("snippet", snippet)
+                }}
+                val mutePi = PendingIntent.getBroadcast(context, (notifId and 0x7FFF) * 2 + 1, muteIntent, piFlags)
+
+                val doneIntent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_ALERT_MARK_DONE
+                    putExtra("notifId", notifId)
+                    putExtra("sig", sig)
+                    putExtra("target", target)
+                    putExtra("title", rawTitle)
+                    putExtra("snippet", snippet)
+                }}
+                val donePi = PendingIntent.getBroadcast(context, (notifId and 0x7FFF) * 2 + 2, doneIntent, piFlags)
+
+                val res = context.resources
+                val pkg = context.packageName
+                val compactId = res.getIdentifier("layout_notif_alert_compact", "layout", pkg)
+                val expandedId = res.getIdentifier("layout_notif_alert_expanded", "layout", pkg)
+                if (compactId == 0 || expandedId == 0) return false
+
+                fun bindViews(rv: RemoteViews, isExpanded: Boolean) {{
+                    val titleId = res.getIdentifier("tv_alert_title", "id", pkg)
+                    val bodyId = res.getIdentifier("tv_alert_body", "id", pkg)
+                    val summaryId = res.getIdentifier("tv_alert_summary", "id", pkg)
+                    val muteBtnId = res.getIdentifier("btn_alert_mute", "id", pkg)
+                    val doneBtnId = res.getIdentifier("btn_alert_done", "id", pkg)
+                    if (titleId != 0) rv.setTextViewText(titleId, title)
+                    if (bodyId != 0) rv.setTextViewText(bodyId, body)
+                    if (isExpanded && summaryId != 0) {{
+                        if (summary.isNotBlank()) {{
+                            rv.setViewVisibility(summaryId, android.view.View.VISIBLE)
+                            rv.setTextViewText(summaryId, summary)
+                        }} else {{
+                            rv.setViewVisibility(summaryId, android.view.View.GONE)
+                        }}
+                    }}
+                    if (muteBtnId != 0) rv.setOnClickPendingIntent(muteBtnId, mutePi)
+                    if (doneBtnId != 0) {{
+                        if (includeDone) {{
+                            rv.setViewVisibility(doneBtnId, android.view.View.VISIBLE)
+                            rv.setOnClickPendingIntent(doneBtnId, donePi)
+                        }} else {{
+                            rv.setViewVisibility(doneBtnId, android.view.View.GONE)
+                        }}
+                    }}
+                }}
+
+                val compactRv = RemoteViews(pkg, compactId)
+                val expandedRv = RemoteViews(pkg, expandedId)
+                bindViews(compactRv, false)
+                bindViews(expandedRv, true)
+
+                val builder = NotificationCompat.Builder(context, channelId)
+                    .setSmallIcon(context.applicationInfo.icon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setContentIntent(openPi)
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(expandedRv)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(onlyAlertOnce)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setPriority(if (urgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+
+                nm.notify(notifId, builder.build())
+                true
+            }} catch (_: Exception) {{
+                false
             }}
         }}
 
@@ -3252,6 +3560,56 @@ class ZaloKeepAliveActionReceiver : BroadcastReceiver() {{
                     if (next) "⏸ Đã tạm dừng AI tự trả lời" else "🤖 Đã bật lại AI tự trả lời",
                     Toast.LENGTH_SHORT
                 ).show()
+            }}
+            ZaloKeepAliveService.ACTION_ALERT_MUTE_ITEM -> {{
+                val notifId = intent.getIntExtra("notifId", -1)
+                val sig = intent.getStringExtra("sig") ?: ""
+                val target = intent.getStringExtra("target") ?: ""
+                val title = intent.getStringExtra("title") ?: ""
+                val snippet = intent.getStringExtra("snippet") ?: ""
+                try {{
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (notifId > 0) {{
+                        nm?.cancel(notifId)
+                        for (i in -3..3) {{
+                            val cand = notifId + i
+                            if (cand > 0 && cand != 9901) {{
+                                try {{ nm?.cancel(cand) }} catch (_: Exception) {{}}
+                            }}
+                        }}
+                    }}
+                }} catch (_: Exception) {{}}
+                if (sig.isNotBlank()) {{
+                    ZaloKeepAliveService.addMutedMessageSig(appCtx, sig)
+                }}
+                ZaloKeepAliveService.enqueuePendingAlertAction(appCtx, "mute_item", target, title, snippet)
+                MainActivity.dispatchAlertAction(appCtx, "mute_item", target, title, snippet)
+                Toast.makeText(appCtx, "🔕 Đã tắt thông báo tin này", Toast.LENGTH_SHORT).show()
+            }}
+            ZaloKeepAliveService.ACTION_ALERT_MARK_DONE -> {{
+                val notifId = intent.getIntExtra("notifId", -1)
+                val sig = intent.getStringExtra("sig") ?: ""
+                val target = intent.getStringExtra("target") ?: ""
+                val title = intent.getStringExtra("title") ?: ""
+                val snippet = intent.getStringExtra("snippet") ?: ""
+                try {{
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (notifId > 0) {{
+                        nm?.cancel(notifId)
+                        for (i in -3..3) {{
+                            val cand = notifId + i
+                            if (cand > 0 && cand != 9901) {{
+                                try {{ nm?.cancel(cand) }} catch (_: Exception) {{}}
+                            }}
+                        }}
+                    }}
+                }} catch (_: Exception) {{}}
+                if (sig.isNotBlank()) {{
+                    ZaloKeepAliveService.addMutedMessageSig(appCtx, sig)
+                }}
+                ZaloKeepAliveService.enqueuePendingAlertAction(appCtx, "mark_done", target, title, snippet)
+                MainActivity.dispatchAlertAction(appCtx, "mark_done", target, title, snippet)
+                Toast.makeText(appCtx, "✅ Đã đánh dấu hoàn thành", Toast.LENGTH_SHORT).show()
             }}
         }}
     }}
@@ -3522,30 +3880,93 @@ def configure_ios():
 
 
 def configure_notification_bar_resources():
-    """Tạo layout RemoteViews và drawable nút pill cho thanh điều khiển 4 nút trên thông báo chạy nền."""
+    """Tạo thanh điều khiển 4 nút đồng bộ thẩm mỹ kính mờ HyperOS: 1 bảng màu nhất quán, icon tròn mềm mại và logo kính mờ tinh tế."""
     res_dir = ROOT / "android/app/src/main/res"
     drawable_dir = res_dir / "drawable"
     layout_dir = res_dir / "layout"
     drawable_dir.mkdir(parents=True, exist_ok=True)
     layout_dir.mkdir(parents=True, exist_ok=True)
 
-    pill_colors = {
-        "bg_notif_btn_green.xml": "#16A34A",
-        "bg_notif_btn_sky.xml": "#0284C7",
-        "bg_notif_btn_blue.xml": "#2563EB",
-        "bg_notif_btn_purple.xml": "#7C3AED",
-        "bg_notif_btn_red.xml": "#DC2626",
-        "bg_notif_btn_amber.xml": "#D97706",
+    # Unified cohesive glassmorphic tile drawables:
+    # - brand: soft frosted dark-glass emblem matching HyperOS card
+    # - active: unified cool aqua-indigo translucent glass (all 3 ON toggles share 1 sleek family)
+    # - muted: unified soft coral-rose translucent glass (all 3 OFF/Tạm dừng toggles share 1 family)
+    # - ai: signature dreamy violet-blue glass accent for Hỏi AI
+    tile_styles = {
+        "bg_notif_brand_badge.xml": ("#4038BDF8", "#306366F1", "#D9E0F2FE", "14dp"),
+        "bg_notif_tile_active.xml": ("#4738BDF8", "#2E6366F1", "#78BAE6FD", "15dp"),
+        "bg_notif_tile_muted.xml": ("#4DFB7185", "#33E11D48", "#80FDA4AF", "15dp"),
+        "bg_notif_tile_ai.xml": ("#CC7C3AED", "#CC3B82F6", "#99DDD6FE", "15dp"),
     }
-    for fname, color_hex in pill_colors.items():
+    for fname, (start_c, end_c, stroke_c, rad) in tile_styles.items():
         (drawable_dir / fname).write_text(
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-            f'    <solid android:color="{color_hex}" />\n'
-            '    <corners android:radius="10dp" />\n'
+            f'    <gradient android:type="linear" android:angle="315" android:startColor="{start_c}" android:endColor="{end_c}" />\n'
+            f'    <stroke android:width="{"1.4dp" if fname == "bg_notif_brand_badge.xml" else "1dp"}" android:color="{stroke_c}" />\n'
+            f'    <corners android:radius="{rad}" />\n'
             '</shape>\n',
             encoding="utf-8",
         )
+
+    # Crisp unified vector icons (24dp viewport)
+    vectors = {
+        "ic_notif_bell_on.xml": (
+            "#F0F9FF",
+            "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.9,2 2,2zM18,16v-5c0,-3.07 -1.63,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.64,5.36 6,7.92 6,11v5l-1.29,1.29c-0.63,0.63 -0.19,1.71 0.7,1.71h13.17c0.89,0 1.34,-1.08 0.71,-1.71L18,16z",
+        ),
+        "ic_notif_bell_off.xml": (
+            "#FFE4E6",
+            "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.9,2 2,2zM18,11c0,-3.07 -1.63,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68c-0.24,0.06 -0.47,0.15 -0.69,0.23L18,13.1V11zM5.41,3.35L4,4.76l2.81,2.81C6.29,8.57 6,9.74 6,11v5l-1.29,1.29c-0.63,0.63 -0.19,1.71 0.7,1.71h11.73l2.1,2.1 1.41,-1.41L5.41,3.35z",
+        ),
+        "ic_notif_voice_on.xml": (
+            "#F0F9FF",
+            "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z",
+        ),
+        "ic_notif_voice_off.xml": (
+            "#FFE4E6",
+            "M16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v2.21l2.45,2.45c0.03,-0.2 0.05,-0.41 0.05,-0.63zM19,12c0,0.94 -0.2,1.82 -0.54,2.64l1.51,1.51C20.63,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27 7.73,9H3v6h4l5,5v-6.73l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21 21,19.73l-9,-9L4.27,3zM12,4L9.91,6.09 12,8.18V4z",
+        ),
+        "ic_notif_auto_on.xml": (
+            "#F0F9FF",
+            "M10,9V5l-7,7 7,7v-4.1c5,0 8.5,1.6 11,5.1 -1,-5 -4,-10 -11,-11z",
+        ),
+        "ic_notif_auto_off.xml": (
+            "#FFE4E6",
+            "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM11,16H9V8h2V16zM15,16h-2V8h2V16z",
+        ),
+        "ic_notif_sparkle_ai.xml": (
+            "#FFFFFF",
+            "M12,2L14.2,8.6L21,10.5L14.2,12.4L12,19L9.8,12.4L3,10.5L9.8,8.6L12,2zM19,15l1.1,2.9L23,19l-2.9,1.1L19,23l-1.1,-2.9L15,19l2.9,-1.1L19,15z",
+        ),
+    }
+    for fname, (fill_hex, path_data) in vectors.items():
+        (drawable_dir / fname).write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+            '    android:width="20dp"\n'
+            '    android:height="20dp"\n'
+            '    android:viewportWidth="24"\n'
+            '    android:viewportHeight="24">\n'
+            f'    <path android:fillColor="{fill_hex}" android:pathData="{path_data}" />\n'
+            '</vector>\n',
+            encoding="utf-8",
+        )
+
+    # Exact Zalo squircle-hugging speech bubble contour (matching Tools DNT app icon) in frosted #E0F2FE glass
+    (drawable_dir / "ic_notif_brand_zalo.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+        '    android:width="48dp"\n'
+        '    android:height="48dp"\n'
+        '    android:viewportWidth="48"\n'
+        '    android:viewportHeight="48">\n'
+        '    <path\n'
+        '        android:fillColor="#30FFFFFF"\n'
+        '        android:pathData="M13.5,1.2L33.5,1.2C41.5,1.2 46.8,6.5 46.8,14.5L46.8,33.5C46.8,37.0 45.4,39.8 42.8,41.5C38.0,43.8 31.4,44.6 25.0,44.0C19.8,43.5 15.8,42.0 13.0,40.0C11.2,41.0 8.8,41.7 6.4,41.7C8.0,40.4 9.2,38.6 9.0,36.6C8.8,34.4 6.8,31.7 5.6,28.0C3.6,21.4 4.4,12.2 9.6,4.4C10.8,2.7 12.1,1.7 13.5,1.2Z" />\n'
+        '</vector>\n',
+        encoding="utf-8",
+    )
 
     bar_xml = """<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -3553,81 +3974,363 @@ def configure_notification_bar_resources():
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:paddingTop="2dp"
-    android:paddingBottom="2dp">
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
 
-    <TextView
+    <FrameLayout
+        android:id="@+id/btn_brand_open"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_notif_brand_badge">
+
+        <ImageView
+            android:id="@+id/ic_brand"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:src="@drawable/ic_notif_brand_zalo"
+            android:contentDescription="Tools DNT" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:paddingStart="4dp"
+            android:paddingBottom="1dp"
+            android:gravity="end"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="Tools"
+                android:textColor="#F0F9FF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="DNT"
+                android:textColor="#BAE6FD"
+                android:textSize="6.8sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <LinearLayout
         android:id="@+id/btn_toggle_notif"
         android:layout_width="0dp"
-        android:layout_height="32dp"
+        android:layout_height="46dp"
         android:layout_weight="1"
-        android:layout_marginEnd="4dp"
-        android:background="@drawable/bg_notif_btn_green"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_notif_tile_active"
         android:gravity="center"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="🔔 T.báo"
-        android:textColor="#FFFFFF"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        android:orientation="vertical"
+        android:paddingStart="3dp"
+        android:paddingEnd="3dp">
 
-    <TextView
+        <ImageView
+            android:id="@+id/ic_notif"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:src="@drawable/ic_notif_bell_on"
+            android:contentDescription="Thông báo" />
+
+        <TextView
+            android:id="@+id/tv_notif"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="T.báo"
+            android:textColor="#F0F9FF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/btn_toggle_voice"
         android:layout_width="0dp"
-        android:layout_height="32dp"
+        android:layout_height="46dp"
         android:layout_weight="1"
-        android:layout_marginEnd="4dp"
-        android:background="@drawable/bg_notif_btn_sky"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_notif_tile_active"
         android:gravity="center"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="🔊 Giọng"
-        android:textColor="#FFFFFF"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        android:orientation="vertical"
+        android:paddingStart="3dp"
+        android:paddingEnd="3dp">
 
-    <TextView
+        <ImageView
+            android:id="@+id/ic_voice"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:src="@drawable/ic_notif_voice_on"
+            android:contentDescription="Giọng đọc" />
+
+        <TextView
+            android:id="@+id/tv_voice"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="Giọng"
+            android:textColor="#F0F9FF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/btn_toggle_auto"
         android:layout_width="0dp"
-        android:layout_height="32dp"
+        android:layout_height="46dp"
         android:layout_weight="1"
-        android:layout_marginEnd="4dp"
-        android:background="@drawable/bg_notif_btn_blue"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_notif_tile_active"
         android:gravity="center"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="🤖 Auto"
-        android:textColor="#FFFFFF"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        android:orientation="vertical"
+        android:paddingStart="3dp"
+        android:paddingEnd="3dp">
 
-    <TextView
+        <ImageView
+            android:id="@+id/ic_auto"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:src="@drawable/ic_notif_auto_on"
+            android:contentDescription="Auto Rep" />
+
+        <TextView
+            android:id="@+id/tv_auto"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="Auto Rep"
+            android:textColor="#F0F9FF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/btn_open_ai"
         android:layout_width="0dp"
-        android:layout_height="32dp"
+        android:layout_height="46dp"
         android:layout_weight="1"
-        android:background="@drawable/bg_notif_btn_purple"
+        android:background="@drawable/bg_notif_tile_ai"
         android:gravity="center"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="✨ Hỏi AI"
-        android:textColor="#FFFFFF"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        android:orientation="vertical"
+        android:paddingStart="3dp"
+        android:paddingEnd="3dp">
+
+        <ImageView
+            android:id="@+id/ic_ai"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:src="@drawable/ic_notif_sparkle_ai"
+            android:contentDescription="Hỏi AI" />
+
+        <TextView
+            android:id="@+id/tv_ai"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="Hỏi AI"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
 </LinearLayout>
 """
     (layout_dir / "notif_keep_alive_bar.xml").write_text(bar_xml, encoding="utf-8")
-    print("[OK] Generated 4-button notification control bar XML resources")
+    # Inline alert notification button pills & compact/expanded RemoteViews (visible WITHOUT long-pressing!)
+    (drawable_dir / "bg_notif_alert_btn_mute.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+        '    <solid android:color="#40FB7185" />\n'
+        '    <stroke android:width="1dp" android:color="#8CFDA4AF" />\n'
+        '    <corners android:radius="10dp" />\n'
+        '</shape>\n',
+        encoding="utf-8",
+    )
+    (drawable_dir / "bg_notif_alert_btn_done.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+        '    <solid android:color="#4010B981" />\n'
+        '    <stroke android:width="1dp" android:color="#8C6EE7B7" />\n'
+        '    <corners android:radius="10dp" />\n'
+        '</shape>\n',
+        encoding="utf-8",
+    )
 
+    alert_compact_xml = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:id="@+id/tv_alert_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Thông báo Zalo Tools"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/tv_alert_body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text=""
+        android:textColor="#E2E8F0"
+        android:textSize="11.5sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/btn_alert_mute"
+            android:layout_width="0dp"
+            android:layout_height="28dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_notif_alert_btn_mute"
+            android:gravity="center"
+            android:text="🔕 Tắt thông báo"
+            android:textColor="#FFE4E6"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_done"
+            android:layout_width="0dp"
+            android:layout_height="28dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_notif_alert_btn_done"
+            android:gravity="center"
+            android:text="✅ Hoàn thành"
+            android:textColor="#D1FAE5"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>
+"""
+    (layout_dir / "layout_notif_alert_compact.xml").write_text(alert_compact_xml, encoding="utf-8")
+
+    alert_expanded_xml = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
+
+    <TextView
+        android:id="@+id/tv_alert_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Thông báo Zalo Tools"
+        android:textColor="#FFFFFF"
+        android:textSize="13.5sp"
+        android:textStyle="bold"
+        android:maxLines="2"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/tv_alert_summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text=""
+        android:textColor="#94A3B8"
+        android:textSize="10.5sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/tv_alert_body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:text=""
+        android:textColor="#F1F5F9"
+        android:textSize="12sp"
+        android:maxLines="6"
+        android:ellipsize="end" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/btn_alert_mute"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_notif_alert_btn_mute"
+            android:gravity="center"
+            android:text="🔕 Tắt thông báo"
+            android:textColor="#FFE4E6"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_done"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_notif_alert_btn_done"
+            android:gravity="center"
+            android:text="✅ Hoàn thành"
+            android:textColor="#D1FAE5"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>
+"""
+    (layout_dir / "layout_notif_alert_expanded.xml").write_text(alert_expanded_xml, encoding="utf-8")
+
+    print("[OK] Generated unified frosted-glass notification bar XML + inline alert layouts")
 
 if __name__ == "__main__":
     patch_pub_cache_proguard()
