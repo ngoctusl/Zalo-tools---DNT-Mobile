@@ -9,15 +9,16 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
+import '../models/app_settings.dart';
+import '../models/reminder_item.dart';
+
 @pragma('vm:entry-point')
 Future<void> notificationTapBackground(NotificationResponse resp) async {
   WidgetsFlutterBinding.ensureInitialized();
   await ReminderService.handleBackgroundNotificationAction(resp);
 }
-import 'package:timezone/data/latest_all.dart' as tz_data;
-import 'package:timezone/timezone.dart' as tz;
-import '../models/app_settings.dart';
-import '../models/reminder_item.dart';
 
 class ReminderService {
   ReminderService._();
