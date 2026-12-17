@@ -219,6 +219,13 @@ class ReminderService {
     if (spokenClean.isEmpty) return;
     if (!kIsWeb && Platform.isAndroid) {
       try {
+        final notifMuted = await _nativeTtsChannel
+            .invokeMethod<bool>('isNotificationsTempMuted');
+        final voiceMuted =
+            await _nativeTtsChannel.invokeMethod<bool>('isVoiceTempMuted');
+        if (notifMuted == true || voiceMuted == true) return;
+      } catch (_) {}
+      try {
         final ok = await _nativeTtsChannel.invokeMethod<bool>('speakTts', {
           'text': spokenClean,
           'volume': safeVol,

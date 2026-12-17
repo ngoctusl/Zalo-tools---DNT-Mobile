@@ -101,12 +101,22 @@ class PhoneZaloListenerService {
       MethodChannel('zalo_tools_dnt/zalo_notif');
 
   void Function(PhoneZaloNotifEvent event)? _onNotification;
+  void Function(Map<String, bool> state)? _onQuickControlsChanged;
+  void Function(String target)? _onOpenQuickTarget;
   bool _initialized = false;
 
   Future<void> initialize({
     required void Function(PhoneZaloNotifEvent event) onNotification,
+    void Function(Map<String, bool> state)? onQuickControlsChanged,
+    void Function(String target)? onOpenQuickTarget,
   }) async {
     _onNotification = onNotification;
+    if (onQuickControlsChanged != null) {
+      _onQuickControlsChanged = onQuickControlsChanged;
+    }
+    if (onOpenQuickTarget != null) {
+      _onOpenQuickTarget = onOpenQuickTarget;
+    }
     if (!_initialized) {
       _initialized = true;
       _channel.setMethodCallHandler((call) async {
@@ -117,6 +127,20 @@ class PhoneZaloListenerService {
           if (ev.title.isNotEmpty &&
               (ev.text.isNotEmpty || ev.messages.isNotEmpty)) {
             _onNotification?.call(ev);
+          }
+        } else if (call.method == 'onQuickControlsChanged' &&
+            call.arguments is Map) {
+          final raw = call.arguments as Map<dynamic, dynamic>;
+          _onQuickControlsChanged?.call({
+            'notifMuted': raw['notifMuted'] == true,
+            'voiceMuted': raw['voiceMuted'] == true,
+            'autoReplyPaused': raw['autoReplyPaused'] == true,
+          });
+        } else if (call.method == 'openQuickTarget' &&
+            call.arguments is String) {
+          final target = (call.arguments as String).trim();
+          if (target.isNotEmpty) {
+            _onOpenQuickTarget?.call(target);
           }
         }
         return null;
@@ -200,6 +224,61 @@ class PhoneZaloListenerService {
     try {
       await _channel.invokeMethod('setNotificationsTempMuted', {'muted': muted});
     } catch (_) {}
+  }
+
+  Future<bool> isVoiceTempMuted() async {
+    try {
+      final muted = await _channel.invokeMethod<bool>('isVoiceTempMuted');
+      return muted == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, bool>> getQuickControlsState() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getQuickControlsState',
+      );
+      if (raw != null) {
+        return {
+          'notifMuted': raw['notifMuted'] == true,
+          'voiceMuted': raw['voiceMuted'] == true,
+          'autoReplyPaused': raw['autoReplyPaused'] == true,
+        };
+      }
+    } catch (_) {}
+    return const {
+      'notifMuted': false,
+      'voiceMuted': false,
+      'autoReplyPaused': false,
+    };
+  }
+
+  Future<void> syncQuickControls({
+    bool? notifMuted,
+    bool? voiceMuted,
+    bool? autoReplyPaused,
+  }) async {
+    try {
+      final args = <String, dynamic>{};
+      if (notifMuted != null) args['notifMuted'] = notifMuted;
+      if (voiceMuted != null) args['voiceMuted'] = voiceMuted;
+      if (autoReplyPaused != null) args['autoReplyPaused'] = autoReplyPaused;
+      if (args.isNotEmpty) {
+        await _channel.invokeMethod('syncQuickControls', args);
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> consumePendingOpenTarget() async {
+    try {
+      final t =
+          await _channel.invokeMethod<String>('consumePendingOpenTarget');
+      return (t != null && t.trim().isNotEmpty) ? t.trim() : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<Map<String, dynamic>>> getActiveConversations() async {

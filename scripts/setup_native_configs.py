@@ -117,6 +117,9 @@ def configure_android():
                 '            android:name=".ZaloKeepAliveService"\n'
                 '            android:exported="false"\n'
                 '            android:foregroundServiceType="dataSync" />\n'
+                '        <receiver\n'
+                '            android:name=".ZaloKeepAliveActionReceiver"\n'
+                '            android:exported="false" />\n'
                 '        <activity\n'
                 '            android:name=".ZaloBubbleActivity"\n'
                 '            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"\n'
@@ -336,8 +339,38 @@ class MainActivity : FlutterActivity() {{
         @Volatile
         private var zaloNotifChannel: MethodChannel? = null
         private val pendingNotifs = ArrayDeque<Map<String, Any?>>()
+        @Volatile
+        private var pendingOpenTarget: String? = null
 
         fun isFlutterAttached(): Boolean = zaloNotifChannel != null
+
+        fun dispatchQuickControlsChanged(context: Context) {{
+            val payload = mapOf(
+                "notifMuted" to ZaloKeepAliveService.isNotificationsTempMuted(context),
+                "voiceMuted" to ZaloKeepAliveService.isVoiceTempMuted(context),
+                "autoReplyPaused" to ZaloKeepAliveService.isAutoReplyPaused(context)
+            )
+            mainHandler.post {{
+                try {{
+                    zaloNotifChannel?.invokeMethod("onQuickControlsChanged", payload)
+                }} catch (_: Exception) {{}}
+            }}
+        }}
+
+        fun dispatchOpenQuickTarget(target: String) {{
+            val clean = target.trim()
+            if (clean.isEmpty()) return
+            pendingOpenTarget = clean
+            mainHandler.post {{
+                val ch = zaloNotifChannel
+                if (ch != null) {{
+                    try {{
+                        ch.invokeMethod("openQuickTarget", clean)
+                        pendingOpenTarget = null
+                    }} catch (_: Exception) {{}}
+                }}
+            }}
+        }}
 
         fun dispatchZaloNotification(payload: Map<String, Any?>) {{
             mainHandler.post {{
@@ -551,6 +584,24 @@ class MainActivity : FlutterActivity() {{
             pendingTtsSpeak = doSpeak
         }} else {{
             doSpeak()
+        }}
+    }}
+
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+        handleQuickLaunchIntent(intent)
+    }}
+
+    override fun onNewIntent(intent: Intent) {{
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleQuickLaunchIntent(intent)
+    }}
+
+    private fun handleQuickLaunchIntent(intent: Intent?) {{
+        val target = intent?.getStringExtra("extra_open_target") ?: return
+        if (target.isNotBlank()) {{
+            dispatchOpenQuickTarget(target)
         }}
     }}
 
@@ -1015,18 +1066,57 @@ class MainActivity : FlutterActivity() {{
                 "setNotificationsTempMuted" -> {{
                     val muted = call.argument<Boolean>("muted") ?: false
                     ZaloKeepAliveService.setNotificationsTempMuted(this, muted)
-                    try {{ ZaloKeepAliveService.start(this) }} catch (_: Exception) {{}}
+                    ZaloKeepAliveService.refreshNotification(this)
                     result.success(true)
                 }}
-                "speakTts" -> {{
-                    val text = call.argument<String>("text") ?: ""
-                    val volume = (call.argument<Double>("volume") ?: 1.0).toFloat()
-                    val speechRate = (call.argument<Double>("speechRate") ?: 0.48).toFloat()
-                    val stream = call.argument<String>("stream") ?: "alarm"
-                    val boostDb = call.argument<Int>("boostDb") ?: 10
-                    val maxStreamVol = call.argument<Boolean>("maxStreamVolume") ?: true
-                    speakViaNativeTts(text, volume, speechRate, stream, boostDb, maxStreamVol)
+                "isVoiceTempMuted" -> {{
+                    result.success(ZaloKeepAliveService.isVoiceTempMuted(this))
+                }}
+                "getQuickControlsState" -> {{
+                    result.success(
+                        mapOf(
+                            "notifMuted" to ZaloKeepAliveService.isNotificationsTempMuted(this),
+                            "voiceMuted" to ZaloKeepAliveService.isVoiceTempMuted(this),
+                            "autoReplyPaused" to ZaloKeepAliveService.isAutoReplyPaused(this)
+                        )
+                    )
+                }}
+                "syncQuickControls" -> {{
+                    val notifMuted = call.argument<Boolean>("notifMuted")
+                    val voiceMuted = call.argument<Boolean>("voiceMuted")
+                    val autoReplyPaused = call.argument<Boolean>("autoReplyPaused")
+                    if (notifMuted != null) {{
+                        ZaloKeepAliveService.setNotificationsTempMuted(this, notifMuted)
+                    }}
+                    if (voiceMuted != null) {{
+                        ZaloKeepAliveService.setVoiceTempMuted(this, voiceMuted)
+                    }}
+                    if (autoReplyPaused != null) {{
+                        ZaloKeepAliveService.setAutoReplyPaused(this, autoReplyPaused)
+                    }}
+                    ZaloKeepAliveService.refreshNotification(this)
                     result.success(true)
+                }}
+                "consumePendingOpenTarget" -> {{
+                    val t = pendingOpenTarget
+                    pendingOpenTarget = null
+                    result.success(t)
+                }}
+                "speakTts" -> {{
+                    if (ZaloKeepAliveService.isNotificationsTempMuted(this) ||
+                        ZaloKeepAliveService.isVoiceTempMuted(this)
+                    ) {{
+                        result.success(true)
+                    }} else {{
+                        val text = call.argument<String>("text") ?: ""
+                        val volume = (call.argument<Double>("volume") ?: 1.0).toFloat()
+                        val speechRate = (call.argument<Double>("speechRate") ?: 0.48).toFloat()
+                        val stream = call.argument<String>("stream") ?: "alarm"
+                        val boostDb = call.argument<Int>("boostDb") ?: 10
+                        val maxStreamVol = call.argument<Boolean>("maxStreamVolume") ?: true
+                        speakViaNativeTts(text, volume, speechRate, stream, boostDb, maxStreamVol)
+                        result.success(true)
+                    }}
                 }}
                 "stopTts" -> {{
                     pendingTtsSpeak = null
@@ -1623,10 +1713,10 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     PendingIntent.getActivity(context, convId + 50000, zaloLaunch, piFlags)
                 }}
 
-                val muteIntent = Intent(context, ZaloKeepAliveService::class.java).apply {{
+                val muteIntent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
                     action = ZaloKeepAliveService.ACTION_TOGGLE_MUTE_NOTIF
                 }}
-                val mutePi = PendingIntent.getService(context, 102, muteIntent, piFlags)
+                val mutePi = PendingIntent.getBroadcast(context, 102, muteIntent, piFlags)
 
                 val notif = NotificationCompat.Builder(context, SIMULATED_BUBBLE_CHANNEL_ID)
                     .setSmallIcon(context.applicationInfo.icon)
@@ -2471,7 +2561,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 val boostDb = settingsJson.optInt("ttsBoostDb", 10)
                 val maxVol = settingsJson.optBoolean("ttsMaxStreamVolume", true)
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
-                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false)
+                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false) || ZaloKeepAliveService.isAutoReplyPaused(applicationContext)
                 val willTryReply = lockAutoReply && !globalPaused && target.autoReplyEnabled
 
                 if (!willTryReply) {{
@@ -2526,7 +2616,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         replyText,
                         "$apiName • Zalo ĐT"
                     )
-                    if (target.speakNotification && !tempMuted) {{
+                    if (target.speakNotification && !tempMuted && !ZaloKeepAliveService.isVoiceTempMuted(applicationContext)) {{
                         val spokenAll = "Đã trả lời ${{target.name}}: $replyText"
                         speakNative(spokenAll, target.voiceVolume, streamName, rate, boostDb, maxVol)
                     }}
@@ -2805,7 +2895,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     }}
                 }}
                 val lockAutoReply = settingsJson.optBoolean("lockScreenAutoReplyEnabled", true)
-                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false)
+                val globalPaused = settingsJson.optBoolean("globalAutoReplyPaused", false) || ZaloKeepAliveService.isAutoReplyPaused(applicationContext)
                 val cachedByKeyValid = replyByKey[latestKeyByTarget[tKey] ?: sbn.key]?.let {{ now - it.timestamp <= REPLY_TTL_MS }} == true
                 val cachedByTitleValid = replyByTitle[normTitle]?.let {{ now - it.timestamp <= REPLY_TTL_MS }} == true
                 val canQuickReply = hasReplyAction || cachedByKeyValid || cachedByTitleValid
@@ -2842,7 +2932,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
 """
     (target.parent / "ZaloNotificationListenerService.kt").write_text(listener_kt, encoding="utf-8")
 
-    # Generate ZaloKeepAliveService.kt (Foreground Service so lock-screen listening & auto-reply stays alive)
+    # Generate ZaloKeepAliveService.kt + ZaloKeepAliveActionReceiver (4-button Quick Control Notification Bar)
     keepalive_kt = f"""package {pkg_name}
 
 import android.app.Notification
@@ -2850,12 +2940,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.widget.RemoteViews
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 
 class ZaloKeepAliveService : Service() {{
     companion object {{
@@ -2865,7 +2959,11 @@ class ZaloKeepAliveService : Service() {{
         private const val NOTIF_ID = 9901
         private const val PREFS_NAME = "zalo_dnt_runtime_prefs"
         private const val KEY_TEMP_MUTE = "temp_mute_notifications"
+        private const val KEY_VOICE_MUTED = "temp_mute_voice"
+        private const val KEY_AUTO_REPLY_PAUSED = "global_auto_reply_paused"
         const val ACTION_TOGGLE_MUTE_NOTIF = "com.dnt.zalowatch.ACTION_TOGGLE_MUTE_NOTIF"
+        const val ACTION_TOGGLE_VOICE_MUTE = "com.dnt.zalowatch.ACTION_TOGGLE_VOICE_MUTE"
+        const val ACTION_TOGGLE_AUTO_REPLY = "com.dnt.zalowatch.ACTION_TOGGLE_AUTO_REPLY"
 
         fun isNotificationsTempMuted(context: Context): Boolean {{
             return try {{
@@ -2882,6 +2980,184 @@ class ZaloKeepAliveService : Service() {{
                     .edit()
                     .putBoolean(KEY_TEMP_MUTE, muted)
                     .apply()
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun isVoiceTempMuted(context: Context): Boolean {{
+            return try {{
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_VOICE_MUTED, false)
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun setVoiceTempMuted(context: Context, muted: Boolean) {{
+            try {{
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_VOICE_MUTED, muted)
+                    .apply()
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun isAutoReplyPaused(context: Context): Boolean {{
+            return try {{
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_AUTO_REPLY_PAUSED, false)
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun setAutoReplyPaused(context: Context, paused: Boolean) {{
+            try {{
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_AUTO_REPLY_PAUSED, paused)
+                    .apply()
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun syncAutoReplyPausedToFlutterPrefs(context: Context, paused: Boolean) {{
+            try {{
+                val fp = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                val raw = fp.getString("flutter.zalo_ai_settings_v1", null) ?: return
+                val obj = JSONObject(raw)
+                obj.put("globalAutoReplyPaused", paused)
+                fp.edit().putString("flutter.zalo_ai_settings_v1", obj.toString()).apply()
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun createChannelIfNeeded(context: Context) {{
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                try {{ nm.deleteNotificationChannel(OLD_CHANNEL_ID) }} catch (_: Exception) {{}}
+                try {{ nm.deleteNotificationChannel(OLD_CHANNEL_MIN_ID) }} catch (_: Exception) {{}}
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {{
+                    val ch = NotificationChannel(
+                        CHANNEL_ID,
+                        "Thanh điều khiển nhanh (Zalo Tools)",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {{
+                        description = "Thanh 4 nút bật/tắt nhanh Thông báo, Giọng đọc, Tự trả lời AI và Hỏi AI"
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                        lockscreenVisibility = Notification.VISIBILITY_SECRET
+                    }}
+                    nm.createNotificationChannel(ch)
+                }}
+            }}
+        }}
+
+        fun buildNotification(context: Context): Notification {{
+            createChannelIfNeeded(context)
+            val isNotifMuted = isNotificationsTempMuted(context)
+            val isVoiceMuted = isVoiceTempMuted(context)
+            val isAutoPaused = isAutoReplyPaused(context)
+
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            }} else {{
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }}
+
+            val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val openPi = if (openIntent != null) {{
+                PendingIntent.getActivity(context, 0, openIntent, pendingFlags)
+            }} else {{
+                null
+            }}
+
+            val toggleNotifPi = PendingIntent.getBroadcast(
+                context,
+                201,
+                Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_TOGGLE_MUTE_NOTIF
+                }},
+                pendingFlags
+            )
+            val toggleVoicePi = PendingIntent.getBroadcast(
+                context,
+                202,
+                Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_TOGGLE_VOICE_MUTE
+                }},
+                pendingFlags
+            )
+            val toggleAutoPi = PendingIntent.getBroadcast(
+                context,
+                203,
+                Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_TOGGLE_AUTO_REPLY
+                }},
+                pendingFlags
+            )
+            val openAiIntent = Intent(context, MainActivity::class.java).apply {{
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("extra_open_target", "ai_chat")
+            }}
+            val openAiPi = PendingIntent.getActivity(context, 204, openAiIntent, pendingFlags)
+
+            val rv = RemoteViews(context.packageName, R.layout.notif_keep_alive_bar).apply {{
+                setTextViewText(R.id.btn_toggle_notif, if (isNotifMuted) "🔕 Tắt TB" else "🔔 T.báo")
+                setInt(
+                    R.id.btn_toggle_notif,
+                    "setBackgroundResource",
+                    if (isNotifMuted) R.drawable.bg_notif_btn_red else R.drawable.bg_notif_btn_green
+                )
+                setOnClickPendingIntent(R.id.btn_toggle_notif, toggleNotifPi)
+
+                setTextViewText(R.id.btn_toggle_voice, if (isVoiceMuted) "🔇 Im" else "🔊 Giọng")
+                setInt(
+                    R.id.btn_toggle_voice,
+                    "setBackgroundResource",
+                    if (isVoiceMuted) R.drawable.bg_notif_btn_red else R.drawable.bg_notif_btn_sky
+                )
+                setOnClickPendingIntent(R.id.btn_toggle_voice, toggleVoicePi)
+
+                setTextViewText(R.id.btn_toggle_auto, if (isAutoPaused) "⏸ Tắt AI" else "🤖 Auto")
+                setInt(
+                    R.id.btn_toggle_auto,
+                    "setBackgroundResource",
+                    if (isAutoPaused) R.drawable.bg_notif_btn_amber else R.drawable.bg_notif_btn_blue
+                )
+                setOnClickPendingIntent(R.id.btn_toggle_auto, toggleAutoPi)
+
+                setTextViewText(R.id.btn_open_ai, "✨ Hỏi AI")
+                setInt(R.id.btn_open_ai, "setBackgroundResource", R.drawable.bg_notif_btn_purple)
+                setOnClickPendingIntent(R.id.btn_open_ai, openAiPi)
+            }}
+
+            val statusSummary = buildString {{
+                append(if (isNotifMuted) "T.báo: TẮT" else "T.báo: BẬT")
+                append(" • ")
+                append(if (isVoiceMuted) "Giọng: IM" else "Giọng: BẬT")
+                append(" • ")
+                append(if (isAutoPaused) "Auto: DỪNG" else "Auto: BẬT")
+            }}
+
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("Zalo Tools - DNT")
+                .setContentText(statusSummary)
+                .setSmallIcon(context.applicationInfo.icon)
+                .setOngoing(true)
+                .setSilent(true)
+                .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomContentView(rv)
+                .setCustomBigContentView(rv)
+                .apply {{ if (openPi != null) setContentIntent(openPi) }}
+                .build()
+        }}
+
+        fun refreshNotification(context: Context) {{
+            try {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                nm.notify(NOTIF_ID, buildNotification(context))
             }} catch (_: Exception) {{}}
         }}
 
@@ -2903,43 +3179,23 @@ class ZaloKeepAliveService : Service() {{
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
-        if (intent?.action == ACTION_TOGGLE_MUTE_NOTIF) {{
-            val nextMuted = !isNotificationsTempMuted(this)
-            setNotificationsTempMuted(this, nextMuted)
+        when (intent?.action) {{
+            ACTION_TOGGLE_MUTE_NOTIF -> {{
+                setNotificationsTempMuted(this, !isNotificationsTempMuted(this))
+                MainActivity.dispatchQuickControlsChanged(this)
+            }}
+            ACTION_TOGGLE_VOICE_MUTE -> {{
+                setVoiceTempMuted(this, !isVoiceTempMuted(this))
+                MainActivity.dispatchQuickControlsChanged(this)
+            }}
+            ACTION_TOGGLE_AUTO_REPLY -> {{
+                val next = !isAutoReplyPaused(this)
+                setAutoReplyPaused(this, next)
+                syncAutoReplyPausedToFlutterPrefs(this, next)
+                MainActivity.dispatchQuickControlsChanged(this)
+            }}
         }}
-        createChannelIfNeeded()
-        val isMuted = isNotificationsTempMuted(this)
-        val openIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        }} else {{
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }}
-        val pi = if (openIntent != null) {{
-            PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
-        }} else {{
-            null
-        }}
-
-        val toggleIntent = Intent(this, ZaloKeepAliveService::class.java).apply {{
-            action = ACTION_TOGGLE_MUTE_NOTIF
-        }}
-        val togglePi = PendingIntent.getService(this, 101, toggleIntent, pendingFlags)
-        val actionLabel = if (isMuted) "Bật lại T.báo" else "Tạm tắt T.báo"
-        val titleText = if (isMuted) "Zalo Tools • Đang tạm tắt T.báo" else "Zalo Tools • Đang chạy nền"
-
-        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(titleText)
-            .setSmallIcon(applicationInfo.icon)
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .addAction(0, actionLabel, togglePi)
-            .apply {{ if (pi != null) setContentIntent(pi) }}
-            .build()
-
+        val notif = buildNotification(this)
         if (Build.VERSION.SDK_INT >= 34) {{
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }} else {{
@@ -2947,25 +3203,45 @@ class ZaloKeepAliveService : Service() {{
         }}
         return START_STICKY
     }}
+}}
 
-    private fun createChannelIfNeeded() {{
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            try {{ nm.deleteNotificationChannel(OLD_CHANNEL_ID) }} catch (_: Exception) {{}}
-            try {{ nm.deleteNotificationChannel(OLD_CHANNEL_MIN_ID) }} catch (_: Exception) {{}}
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {{
-                val ch = NotificationChannel(
-                    CHANNEL_ID,
-                    "Chạy nền thu gọn (Zalo Tools)",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {{
-                    description = "Thông báo thu gọn kèm nút tạm tắt nhanh thông báo Zalo Tools"
-                    setShowBadge(false)
-                    setSound(null, null)
-                    enableVibration(false)
-                    lockscreenVisibility = Notification.VISIBILITY_SECRET
-                }}
-                nm.createNotificationChannel(ch)
+class ZaloKeepAliveActionReceiver : BroadcastReceiver() {{
+    override fun onReceive(context: Context, intent: Intent?) {{
+        val appCtx = context.applicationContext
+        when (intent?.action) {{
+            ZaloKeepAliveService.ACTION_TOGGLE_MUTE_NOTIF -> {{
+                val next = !ZaloKeepAliveService.isNotificationsTempMuted(appCtx)
+                ZaloKeepAliveService.setNotificationsTempMuted(appCtx, next)
+                ZaloKeepAliveService.refreshNotification(appCtx)
+                MainActivity.dispatchQuickControlsChanged(appCtx)
+                Toast.makeText(
+                    appCtx,
+                    if (next) "🔕 Đã tạm tắt thông báo Zalo Tools" else "🔔 Đã bật lại thông báo Zalo Tools",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }}
+            ZaloKeepAliveService.ACTION_TOGGLE_VOICE_MUTE -> {{
+                val next = !ZaloKeepAliveService.isVoiceTempMuted(appCtx)
+                ZaloKeepAliveService.setVoiceTempMuted(appCtx, next)
+                ZaloKeepAliveService.refreshNotification(appCtx)
+                MainActivity.dispatchQuickControlsChanged(appCtx)
+                Toast.makeText(
+                    appCtx,
+                    if (next) "🔇 Đã tạm tắt giọng đọc Zalo Tools" else "🔊 Đã bật lại giọng đọc Zalo Tools",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }}
+            ZaloKeepAliveService.ACTION_TOGGLE_AUTO_REPLY -> {{
+                val next = !ZaloKeepAliveService.isAutoReplyPaused(appCtx)
+                ZaloKeepAliveService.setAutoReplyPaused(appCtx, next)
+                ZaloKeepAliveService.syncAutoReplyPausedToFlutterPrefs(appCtx, next)
+                ZaloKeepAliveService.refreshNotification(appCtx)
+                MainActivity.dispatchQuickControlsChanged(appCtx)
+                Toast.makeText(
+                    appCtx,
+                    if (next) "⏸ Đã tạm dừng AI tự trả lời" else "🤖 Đã bật lại AI tự trả lời",
+                    Toast.LENGTH_SHORT
+                ).show()
             }}
         }}
     }}
@@ -3233,10 +3509,121 @@ def configure_ios():
         print(f"[OK] Updated {plist_path}")
 
 
+
+
+def configure_notification_bar_resources():
+    """Tạo layout RemoteViews và drawable nút pill cho thanh điều khiển 4 nút trên thông báo chạy nền."""
+    res_dir = ROOT / "android/app/src/main/res"
+    drawable_dir = res_dir / "drawable"
+    layout_dir = res_dir / "layout"
+    drawable_dir.mkdir(parents=True, exist_ok=True)
+    layout_dir.mkdir(parents=True, exist_ok=True)
+
+    pill_colors = {
+        "bg_notif_btn_green.xml": "#16A34A",
+        "bg_notif_btn_sky.xml": "#0284C7",
+        "bg_notif_btn_blue.xml": "#2563EB",
+        "bg_notif_btn_purple.xml": "#7C3AED",
+        "bg_notif_btn_red.xml": "#DC2626",
+        "bg_notif_btn_amber.xml": "#D97706",
+    }
+    for fname, color_hex in pill_colors.items():
+        (drawable_dir / fname).write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+            f'    <solid android:color="{color_hex}" />\n'
+            '    <corners android:radius="10dp" />\n'
+            '</shape>\n',
+            encoding="utf-8",
+        )
+
+    bar_xml = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingTop="2dp"
+    android:paddingBottom="2dp">
+
+    <TextView
+        android:id="@+id/btn_toggle_notif"
+        android:layout_width="0dp"
+        android:layout_height="32dp"
+        android:layout_weight="1"
+        android:layout_marginEnd="4dp"
+        android:background="@drawable/bg_notif_btn_green"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="🔔 T.báo"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/btn_toggle_voice"
+        android:layout_width="0dp"
+        android:layout_height="32dp"
+        android:layout_weight="1"
+        android:layout_marginEnd="4dp"
+        android:background="@drawable/bg_notif_btn_sky"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="🔊 Giọng"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/btn_toggle_auto"
+        android:layout_width="0dp"
+        android:layout_height="32dp"
+        android:layout_weight="1"
+        android:layout_marginEnd="4dp"
+        android:background="@drawable/bg_notif_btn_blue"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="🤖 Auto"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/btn_open_ai"
+        android:layout_width="0dp"
+        android:layout_height="32dp"
+        android:layout_weight="1"
+        android:background="@drawable/bg_notif_btn_purple"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="✨ Hỏi AI"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+</LinearLayout>
+"""
+    (layout_dir / "notif_keep_alive_bar.xml").write_text(bar_xml, encoding="utf-8")
+    print("[OK] Generated 4-button notification control bar XML resources")
+
+
 if __name__ == "__main__":
     patch_pub_cache_proguard()
     configure_android()
     configure_android_signing()
     configure_main_activity()
     configure_app_icons()
+    configure_notification_bar_resources()
     configure_ios()

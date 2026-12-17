@@ -19,7 +19,7 @@ class FilesScreen extends StatefulWidget {
 
 class _FilesScreenState extends State<FilesScreen> {
   static const _fileChannel = MethodChannel('zalo_tools_dnt/file_picker');
-  int _segment = 0; // 0 = Files, 1 = Messages
+  int get _segment => widget.controller.filesSubTabIndex;
   final Set<String> _collapsedGroups = {};
   bool _allCollapsed = false;
 
@@ -461,7 +461,7 @@ class _FilesScreenState extends State<FilesScreen> {
     return Expanded(
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
-        onTap: () => setState(() => _segment = index),
+        onTap: () => widget.controller.setFilesSubTabIndex(index),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),

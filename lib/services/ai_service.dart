@@ -1878,6 +1878,43 @@ YÊU CẦU TRẢ LỜI:
     return choices.first['message']?['content']?.toString().trim() ?? '';
   }
 
+  String _repairBrokenJson(String input) {
+    // Sửa lỗi LLM chèn newline/tab thật bên trong dấu ngoặc kép JSON (VD: "extractedTasks\n": [])
+    final sb = StringBuffer();
+    var inStr = false;
+    var escaped = false;
+    for (var i = 0; i < input.length; i++) {
+      final ch = input[i];
+      if (inStr) {
+        if (escaped) {
+          sb.write(ch);
+          escaped = false;
+        } else if (ch == '\\') {
+          sb.write(ch);
+          escaped = true;
+        } else if (ch == '"') {
+          sb.write(ch);
+          inStr = false;
+        } else if (ch == '\n' || ch == '\r') {
+          sb.write(' ');
+        } else if (ch == '\t') {
+          sb.write(' ');
+        } else {
+          sb.write(ch);
+        }
+      } else {
+        if (ch == '"') {
+          inStr = true;
+        }
+        sb.write(ch);
+      }
+    }
+    return sb
+        .toString()
+        .replaceAll(RegExp(r',\s*([}\]])'), r'$1')
+        .replaceAll(RegExp(r'"\s+([a-zA-Z0-9_]+)\s*"\s*:'), r'"$1":');
+  }
+
   Map<String, dynamic> _extractJsonMap(String raw) {
     var cleaned = raw.trim();
     final fenceMatch =
@@ -1894,6 +1931,50 @@ YÊU CẦU TRẢ LỜI:
       final decoded = jsonDecode(cleaned);
       if (decoded is Map<String, dynamic>) return decoded;
     } catch (_) {}
+
+    // Lần 2: Sửa lỗi ngắt dòng trong key/string JSON do model trả về
+    try {
+      final repaired = _repairBrokenJson(cleaned);
+      final decoded = jsonDecode(repaired);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+
+    // Lần 3: Regex cứu hộ rút trực tiếp summary & keyPoints, tuyệt đối không đổ JSON thô lên UI
+    final sumMatch = RegExp(
+      r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"',
+      dotAll: true,
+    ).firstMatch(cleaned);
+    if (sumMatch != null) {
+      final sumText = (sumMatch.group(1) ?? '')
+          .replaceAll('\\n', '\n')
+          .replaceAll('\\"', '"')
+          .trim();
+      final kpMatch = RegExp(
+        r'"keyPoints"\s*:\s*\[([\s\S]*?)\]',
+      ).firstMatch(cleaned);
+      final kps = <String>[];
+      if (kpMatch != null) {
+        for (final m in RegExp(r'"((?:[^"\\]|\\.)*)"')
+            .allMatches(kpMatch.group(1) ?? '')) {
+          final v = (m.group(1) ?? '').replaceAll('\\"', '"').trim();
+          if (v.isNotEmpty) kps.add(v);
+        }
+      }
+      final isRel = RegExp(r'"isRelevantToUser"\s*:\s*true').hasMatch(cleaned);
+      final isOff =
+          RegExp(r'"isOfficialDocument"\s*:\s*true').hasMatch(cleaned);
+      return {
+        'isRelevantToUser': isRel,
+        'isOfficialDocument': isOff,
+        'summary': sumText,
+        'voiceSummary': '',
+        'keyPoints': kps,
+        'tasks': [],
+        'extractedTasks': [],
+        'reminders': [],
+      };
+    }
+
     return {'summary': raw, 'voiceSummary': raw, 'tasks': [], 'reminders': []};
   }
 

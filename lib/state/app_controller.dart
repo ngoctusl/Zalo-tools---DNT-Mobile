@@ -104,6 +104,8 @@ class AppController extends ChangeNotifier {
   String backfillStatusText = '';
   int backfillFilesDone = 0;
   int backfillFilesTotal = 0;
+  Completer<void>? _backfillJsCompleter;
+  final List<ZaloMessage> _freshBackfillMessages = [];
   String loadingMessage = '';
 
   bool get isBusyLoading =>
@@ -133,6 +135,48 @@ class AppController extends ChangeNotifier {
   String activeChatTitle = '';
   String statusLog = 'Sẵn sàng kết nối Zalo Web.';
   int currentTabIndex = 0;
+  int filesSubTabIndex = 0;
+
+  void setFilesSubTabIndex(int index) {
+    final safe = index.clamp(0, 2);
+    if (filesSubTabIndex != safe) {
+      filesSubTabIndex = safe;
+      notifyListeners();
+    }
+  }
+
+  void openAiChatTab() {
+    currentTabIndex = 3;
+    filesSubTabIndex = 2;
+    notifyListeners();
+  }
+
+  void _handleOpenQuickTarget(String target) {
+    if (target == 'ai_chat') {
+      openAiChatTab();
+    } else if (target == 'tasks') {
+      setTabIndex(2);
+    }
+  }
+
+  Future<void> _applyQuickControlsFromNative(Map<String, bool> state) async {
+    final paused = state['autoReplyPaused'] == true;
+    if (settings.globalAutoReplyPaused != paused) {
+      settings = settings.copyWith(globalAutoReplyPaused: paused);
+      await _storage.saveSettings(settings);
+      notifyListeners();
+    }
+  }
+
+  Future<void> syncQuickControlsFromNative() async {
+    final state = await PhoneZaloListenerService.instance.getQuickControlsState();
+    await _applyQuickControlsFromNative(state);
+    final pendingTarget =
+        await PhoneZaloListenerService.instance.consumePendingOpenTarget();
+    if (pendingTarget != null) {
+      _handleOpenQuickTarget(pendingTarget);
+    }
+  }
 
   InAppWebViewController? _webController;
   Timer? _scanTimer;
@@ -254,9 +298,19 @@ class AppController extends ChangeNotifier {
     }
     await PhoneZaloListenerService.instance.initialize(
       onNotification: _handlePhoneZaloNotification,
+      onQuickControlsChanged: (st) => unawaited(_applyQuickControlsFromNative(st)),
+      onOpenQuickTarget: _handleOpenQuickTarget,
+    );
+    await PhoneZaloListenerService.instance.syncQuickControls(
+      autoReplyPaused: settings.globalAutoReplyPaused,
     );
     await PhoneZaloListenerService.instance
         .setKeepAliveService(settings.phoneNotifListenerEnabled);
+    final pendingTarget =
+        await PhoneZaloListenerService.instance.consumePendingOpenTarget();
+    if (pendingTarget != null) {
+      _handleOpenQuickTarget(pendingTarget);
+    }
     if (settings.phoneNotifListenerEnabled) {
       unawaited(PhoneZaloListenerService.instance.rebindNotificationListener());
       unawaited(syncTargetsFromPhoneNotifications());
@@ -1005,6 +1059,10 @@ class AppController extends ChangeNotifier {
         final targetName = (data['targetName'] as String? ?? '').trim();
         final rawMsgs = data['messages'] as List<dynamic>? ?? [];
         await _processHistoryBackfill(targetName, rawMsgs);
+      } else if (type == 'history_backfill_done') {
+        if (_backfillJsCompleter != null && !_backfillJsCompleter!.isCompleted) {
+          _backfillJsCompleter!.complete();
+        }
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
       } else if (type == 'file_sent') {
@@ -5713,6 +5771,9 @@ class AppController extends ChangeNotifier {
       _processedMessageIds.add(uniqueKey);
       if (!MessageFilterService.isUsefulMessage(parsed)) continue;
       final sig = MessageFilterService.contentSignature(parsed);
+      if (parsed.attachments.isNotEmpty) {
+        _freshBackfillMessages.add(parsed);
+      }
       if (_messageSignatures.contains(sig)) {
         // Cập nhật URL đính kèm nếu tin cũ trong bộ nhớ bị thiếu URL
         if (parsed.attachments.isNotEmpty) {
@@ -5730,6 +5791,7 @@ class AppController extends ChangeNotifier {
         }
         continue;
       }
+      _freshBackfillMessages.add(parsed);
       _messageSignatures.add(sig);
       added.add(parsed);
     }
@@ -5787,10 +5849,11 @@ class AppController extends ChangeNotifier {
     var loadedCount = 0;
     var skippedCount = 0;
     try {
-      // Bước 1: Kéo lịch sử sâu (tối đa 150 tin/nhóm) từ bộ nhớ Zalo Web nếu đang kết nối
+      // Bước 1: Kéo lịch sử sâu từ Zalo Web (tự mở & cuộn nhóm nếu RAM chưa đủ)
+      _freshBackfillMessages.clear();
       if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
         final monitoredForBg = targets
-            .where((t) => t.isMonitored && t.zaloId.trim().isNotEmpty)
+            .where((t) => t.isMonitored)
             .map((t) => {
                   'zaloId': t.zaloId.trim(),
                   'name': t.name,
@@ -5799,6 +5862,10 @@ class AppController extends ChangeNotifier {
             .toList();
         if (monitoredForBg.isNotEmpty) {
           try {
+            backfillStatusText =
+                'Đang quét & cuộn lịch sử ${monitoredForBg.length} nhóm trên Zalo Web...';
+            notifyListeners();
+            _backfillJsCompleter = Completer<void>();
             await _webController!.evaluateJavascript(
               source: ZaloJsBridge.initScript,
             );
@@ -5808,8 +5875,14 @@ class AppController extends ChangeNotifier {
                 maxPerGroup: maxMsgsPerGroup,
               ),
             );
-            await Future.delayed(const Duration(milliseconds: 2200));
-          } catch (_) {}
+            await _backfillJsCompleter!.future.timeout(
+              const Duration(seconds: 45),
+              onTimeout: () {},
+            );
+            await Future.delayed(const Duration(milliseconds: 500));
+          } catch (_) {} finally {
+            _backfillJsCompleter = null;
+          }
         }
       }
 
@@ -5817,10 +5890,14 @@ class AppController extends ChangeNotifier {
         return (newFiles: 0, skipped: 0);
       }
 
-      // Bước 2: Quét tất cả file đính kèm từ tin nhắn đã lưu chưa có trong fileAnalyses
+      // Bước 2: Quét tất cả file đính kèm (ưu tiên tin mới kéo chuẩn nhóm từ Zalo Web trước, chống nhân bản chéo nhóm)
       final existingKeys = fileAnalyses
           .map((f) =>
               '${f.sourceTarget.trim().toLowerCase()}::${f.fileName.trim().toLowerCase()}')
+          .toSet();
+      final existingFileSenderKeys = fileAnalyses
+          .map((f) =>
+              '${f.sender.trim().toLowerCase()}::${f.fileName.trim().toLowerCase()}')
           .toSet();
       final monitoredNames = targets
           .where((t) => t.isMonitored)
@@ -5832,36 +5909,56 @@ class AppController extends ChangeNotifier {
         String sender,
         ZaloAttachment att,
         DateTime at,
+        bool isFresh,
       })>[];
       final seenCandKeys = <String>{};
+      final seenFileSenderKeys = <String>{...existingFileSenderKeys};
 
-      final sortedMsgs = List<ZaloMessage>.from(messages)
-        ..sort((a, b) => b.capturedAt.compareTo(a.capturedAt));
-      for (final m in sortedMsgs) {
-        if (m.isSelf || m.attachments.isEmpty) continue;
-        final tName = m.targetName.trim();
-        if (tName.isEmpty) continue;
-        if (monitoredNames.isNotEmpty &&
-            !monitoredNames.contains(tName.toLowerCase())) {
-          continue;
-        }
-        for (final att in m.attachments) {
-          if (!_isRealAnalyzableAttachment(att)) continue;
-          final key = '${tName.toLowerCase()}::${att.name.trim().toLowerCase()}';
-          if (existingKeys.contains(key) || !seenCandKeys.add(key)) continue;
-          if (att.localPath.trim().isEmpty &&
-              !(att.url.startsWith('http://') || att.url.startsWith('https://'))) {
-            skippedCount++;
+      void collectFromList(List<ZaloMessage> srcList, {required bool isFresh}) {
+        final sorted = List<ZaloMessage>.from(srcList)
+          ..sort((a, b) => b.capturedAt.compareTo(a.capturedAt));
+        for (final m in sorted) {
+          if (m.isSelf || m.attachments.isEmpty) continue;
+          final tName = m.targetName.trim();
+          if (tName.isEmpty) continue;
+          if (monitoredNames.isNotEmpty &&
+              !monitoredNames.contains(tName.toLowerCase())) {
             continue;
           }
-          candidates.add((
-            targetName: tName,
-            sender: m.sender,
-            att: att,
-            at: m.capturedAt,
-          ));
+          for (final att in m.attachments) {
+            if (!_isRealAnalyzableAttachment(att)) continue;
+            final fLow = att.name.trim().toLowerCase();
+            final key = '${tName.toLowerCase()}::$fLow';
+            final fsKey = '${m.sender.trim().toLowerCase()}::$fLow';
+            if (existingKeys.contains(key) || !seenCandKeys.add(key)) continue;
+            // Chặn cùng 1 file + 1 người gửi bị lưu nhầm sang nhiều nhóm khác nhau
+            if (!fLow.startsWith('anh_') &&
+                !fLow.startsWith('image_') &&
+                !seenFileSenderKeys.add(fsKey)) {
+              continue;
+            }
+            if (att.localPath.trim().isEmpty &&
+                !(att.url.startsWith('http://') ||
+                    att.url.startsWith('https://'))) {
+              skippedCount++;
+              continue;
+            }
+            candidates.add((
+              targetName: tName,
+              sender: m.sender,
+              att: att,
+              at: m.capturedAt,
+              isFresh: isFresh,
+            ));
+          }
         }
       }
+
+      // Ưu tiên nguồn chuẩn mới kéo từ Zalo Web trước, rồi mới tới tin đã lưu cũ
+      if (_freshBackfillMessages.isNotEmpty) {
+        collectFromList(_freshBackfillMessages, isFresh: true);
+      }
+      collectFromList(messages, isFresh: false);
 
       // Ưu tiên công văn/PDF/Word/Excel trước, sau đó đến ảnh mới nhất
       candidates.sort((a, b) {
@@ -6653,6 +6750,9 @@ class AppController extends ChangeNotifier {
     await _storage.saveSettings(newSettings);
     _restartTimer();
     await _reminderService.rescheduleAll(reminders, settings);
+    await PhoneZaloListenerService.instance.syncQuickControls(
+      autoReplyPaused: settings.globalAutoReplyPaused,
+    );
     await PhoneZaloListenerService.instance
         .setKeepAliveService(settings.phoneNotifListenerEnabled);
     notifyListeners();
