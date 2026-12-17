@@ -223,6 +223,18 @@ class AppController extends ChangeNotifier {
         title: title,
       );
       notifyListeners();
+    } else if (type == 'cancel_item') {
+      await _reminderService.setMessageMuted(
+        targetName: target,
+        title: title,
+        snippet: snippet,
+        muted: true,
+      );
+      await cancelItemFromNotification(
+        targetName: target,
+        title: title,
+      );
+      notifyListeners();
     }
   }
 
@@ -379,6 +391,60 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> cancelItemFromNotification({
+    String? reminderId,
+    String? taskId,
+    String? targetName,
+    String? title,
+    int? notificationId,
+  }) async {
+    final normTarget = (targetName ?? '').trim().toLowerCase();
+    final normTitle = (title ?? '').trim().toLowerCase();
+    var remChanged = false;
+    reminders = reminders.map((r) {
+      final idMatch = reminderId != null && reminderId.isNotEmpty && r.id == reminderId;
+      final notifMatch = notificationId != null && r.notificationId == notificationId;
+      final rt = r.title.trim().toLowerCase();
+      final rs = r.sourceTarget.trim().toLowerCase();
+      final textMatch = normTitle.isNotEmpty &&
+          (rt == normTitle || rt.contains(normTitle) || normTitle.contains(rt)) &&
+          (normTarget.isEmpty || rs == normTarget);
+      if (idMatch || notifMatch || textMatch) {
+        remChanged = true;
+        unawaited(_reminderService.cancelReminder(r.notificationId, sourceTarget: r.sourceTarget));
+        return r.copyWith(status: ReminderStatus.cancelled, enabled: false);
+      }
+      return r;
+    }).toList();
+    if (remChanged) {
+      await _storage.saveReminders(reminders);
+    }
+
+    var taskChanged = false;
+    tasks = tasks.map((t) {
+      final idMatch = taskId != null && taskId.isNotEmpty && t.id == taskId;
+      final tt = t.title.trim().toLowerCase();
+      final ts = t.sourceTarget.trim().toLowerCase();
+      final textMatch = normTitle.isNotEmpty &&
+          (tt == normTitle || tt.contains(normTitle) || normTitle.contains(tt)) &&
+          (normTarget.isEmpty || ts == normTarget);
+      if (idMatch || textMatch) {
+        taskChanged = true;
+        return t.copyWith(status: TaskStatus.cancelled);
+      }
+      return t;
+    }).toList();
+    if (taskChanged) {
+      await _storage.saveTasks(tasks);
+    }
+    if (targetName != null && targetName.trim().isNotEmpty) {
+      await markTargetNotificationsRead(targetName);
+    }
+    if (remChanged || taskChanged) {
+      notifyListeners();
+    }
+  }
+
   InAppWebViewController? _webController;
   Timer? _scanTimer;
   Timer? _proactiveCheckInTimer;
@@ -520,6 +586,21 @@ class AppController extends ChangeNotifier {
           snippet: snippet,
           notificationId: notificationId,
         ),
+      );
+    };
+    _reminderService.onCancelFromNotification = ({
+      String? reminderId,
+      String? taskId,
+      String? targetName,
+      String? title,
+      int? notificationId,
+    }) {
+      cancelItemFromNotification(
+        reminderId: reminderId,
+        taskId: taskId,
+        targetName: targetName,
+        title: title,
+        notificationId: notificationId,
       );
     };
     await _reminderService.initialize();
@@ -2271,7 +2352,8 @@ class AppController extends ChangeNotifier {
         spokenText: spoken,
         sourceTarget: targetName,
         taskId: urgentTasks.isNotEmpty ? urgentTasks.first.id : null,
-        intervalMinutes: settings.urgentRepeatIntervalMinutes,
+        repeatCount: settings.urgentRepeatCount,
+            intervalMinutes: settings.urgentRepeatIntervalMinutes,
         speakVoice: allowVoice,
         speechRate: settings.ttsSpeechRate,
         voiceVolume: targetVoiceVolume,
@@ -2475,7 +2557,7 @@ class AppController extends ChangeNotifier {
     // (loại bỏ tin rác như "ok", "dạ", biểu cảm khỏi kho lịch sử lâu dài).
     final usefulPhoneMsgs =
         newlyBuffered.where(MessageFilterService.isUsefulMessage).toList();
-    if (usefulPhoneMsgs.isNotEmpty) {
+    if (usefulPhoneMsgs.isNotEmpty && !target.disableMessageStorage) {
       unawaited(_vault.appendMessages(usefulPhoneMsgs));
       unawaited(_localSearch.indexMessages(usefulPhoneMsgs));
       unawaited(_maybeAutoLearnPersonaFromLocal(target));
@@ -2624,13 +2706,17 @@ class AppController extends ChangeNotifier {
           isSelf: true,
           capturedAt: sentAt,
         );
-        unawaited(_vault.appendMessages([selfMsg]));
-        unawaited(_localSearch.indexMessages([selfMsg]));
-        messages = [...messages, selfMsg];
-        if (messages.length > 1500) {
-          messages = messages.sublist(messages.length - 1500);
+        if (!target.disableMessageStorage) {
+          if (!target.disableMessageStorage) {
+            unawaited(_vault.appendMessages([selfMsg]));
+            unawaited(_localSearch.indexMessages([selfMsg]));
+            messages = [...messages, selfMsg];
+            if (messages.length > 1500) {
+              messages = messages.sublist(messages.length - 1500);
+            }
+            await _storage.saveMessages(messages);
+          }
         }
-        await _storage.saveMessages(messages);
         final triggerSummary = batch
             .map((m) => '${m.sender}: ${m.text}')
             .take(3)
@@ -2684,6 +2770,7 @@ class AppController extends ChangeNotifier {
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
         aiPersonaNotes: target.aiPersonaNotes,
+        memberAddressingRules: target.memberAddressingRules,
         targetKnowledgeFiles: target.knowledgeFiles,
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
@@ -2691,7 +2778,7 @@ class AppController extends ChangeNotifier {
         sharedSourceContext: sharedBundle.contextText,
         sessionSummariesContext: pnSessionSummaries,
       );
-      unawaited(
+      if (!target.disableMessageStorage) unawaited(
         _localSearch.saveSessionSummary(
           targetName: target.name,
           summary: result.summary,
@@ -2718,7 +2805,21 @@ class AppController extends ChangeNotifier {
               ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
               : <AiReplyItem>[]);
 
-      if (canAutoReply && phoneReplies.isNotEmpty) {
+      final holdPhoneUnknown = _shouldHoldForUnknownMember(target, batch);
+      final holdPhonePromise = _isEmptyPromiseGroupReply(target, phoneReplies);
+      if (canAutoReply && phoneReplies.isNotEmpty && holdPhoneUnknown) {
+        statusLog =
+            'Đã giữ lại gợi ý trả lời trong "${target.name}" vì chưa rõ xưng hô người nhắn: ${phoneReplies.first.replyText.trim()}';
+        notifyListeners();
+      } else if (canAutoReply && phoneReplies.isNotEmpty && holdPhonePromise) {
+        statusLog =
+            'Đã giữ lại câu trả lời mang tính hứa hẹn trong "${target.name}" để bạn tự xử lý: ${phoneReplies.first.replyText.trim()}';
+        notifyListeners();
+      }
+      if (canAutoReply &&
+          phoneReplies.isNotEmpty &&
+          !holdPhoneUnknown &&
+          !holdPhonePromise) {
         final replyText = phoneReplies.length == 1
             ? phoneReplies.first.replyText.trim()
             : phoneReplies.map((r) {
@@ -3057,7 +3158,7 @@ class AppController extends ChangeNotifier {
       return;
     }
 
-    if (newMessages.isNotEmpty) {
+    if (newMessages.isNotEmpty && !target.disableMessageStorage) {
       unawaited(_vault.appendMessages(newMessages));
       unawaited(_localSearch.indexMessages(newMessages));
       unawaited(_maybeAutoLearnPersonaFromLocal(target));
@@ -3329,6 +3430,7 @@ class AppController extends ChangeNotifier {
         autoReplyInstruction: target.autoReplyPrompt,
         myRoleNote: target.myRoleNote,
         aiPersonaNotes: target.aiPersonaNotes,
+        memberAddressingRules: target.memberAddressingRules,
         targetKnowledgeFiles: target.knowledgeFiles,
         autoReplyMode: target.autoReplyMode,
         contextMessages: contextMessages,
@@ -3336,7 +3438,7 @@ class AppController extends ChangeNotifier {
         sharedSourceContext: sharedBundle.contextText,
         sessionSummariesContext: webSessionSummaries,
       );
-      unawaited(
+      if (!target.disableMessageStorage) unawaited(
         _localSearch.saveSessionSummary(
           targetName: targetName,
           summary: result.summary,
@@ -3361,7 +3463,20 @@ class AppController extends ChangeNotifier {
                   result.suggestedReply!.trim().isNotEmpty)
               ? [AiReplyItem(replyText: result.suggestedReply!.trim())]
               : <AiReplyItem>[]);
-      final willSendAutoReply = canAutoReply && repliesToSend.isNotEmpty;
+      unawaited(_learnMemberRulesIncrementally(target, batchForAi));
+      final holdWebUnknown = _shouldHoldForUnknownMember(target, batchForAi);
+      final holdWebPromise = _isEmptyPromiseGroupReply(target, repliesToSend);
+      if (canAutoReply && repliesToSend.isNotEmpty && holdWebUnknown) {
+        statusLog =
+            'Đã giữ lại gợi ý trả lời trong "$targetName" vì chưa rõ xưng hô người nhắn: ${repliesToSend.first.replyText.trim()}';
+      } else if (canAutoReply && repliesToSend.isNotEmpty && holdWebPromise) {
+        statusLog =
+            'Đã giữ lại câu trả lời mang tính hứa hẹn trong "$targetName" để bạn tự xử lý: ${repliesToSend.first.replyText.trim()}';
+      }
+      final willSendAutoReply = canAutoReply &&
+          repliesToSend.isNotEmpty &&
+          !holdWebUnknown &&
+          !holdWebPromise;
 
       if (hasIncomingFromOthers) {
         final combinedReplySpoken = willSendAutoReply
@@ -3381,7 +3496,7 @@ class AppController extends ChangeNotifier {
         );
       }
 
-      if (canAutoReply && repliesToSend.isNotEmpty) {
+      if (willSendAutoReply) {
         final triggerPreview = unansweredNewIncoming
             .map((m) => '${m.sender}: ${m.text}')
             .take(2)
@@ -3969,11 +4084,12 @@ class AppController extends ChangeNotifier {
     await _reminderService.notifyUrgentThreeTimes(
       title: 'Thử nhắc việc gấp 3 lần',
       body:
-          'Hệ thống sẽ nhắc lại 3 lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút kèm giọng đọc Tiếng Việt.',
+          'Hệ thống sẽ nhắc lại ${settings.urgentRepeatCount} lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút (thẻ mới tự thay thẻ cũ) kèm giọng đọc Tiếng Việt.',
       spokenText:
-          'Đây là thông báo thử nghiệm cho công việc gấp. Hệ thống sẽ nhắc lại 3 lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút.',
+          'Đây là thông báo thử nghiệm cho công việc gấp. Hệ thống sẽ nhắc lại ${settings.urgentRepeatCount} lần cách nhau ${settings.urgentRepeatIntervalMinutes} phút.',
       sourceTarget: 'Kiểm tra hệ thống',
-      intervalMinutes: settings.urgentRepeatIntervalMinutes,
+      repeatCount: settings.urgentRepeatCount,
+            intervalMinutes: settings.urgentRepeatIntervalMinutes,
       speakVoice: true,
       speechRate: settings.ttsSpeechRate,
     );
@@ -4854,6 +4970,67 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool isTargetStorageDisabled(String targetName) {
+    final norm = targetName.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    for (final t in targets) {
+      if (t.name.trim().toLowerCase() == norm) {
+        return t.disableMessageStorage;
+      }
+    }
+    return false;
+  }
+
+  Future<({bool ok, String reason})> authenticateDeviceLock({
+    String title = 'Xác nhận khóa màn hình',
+    String subtitle = 'Xác thực khóa màn hình điện thoại để xóa tin nhắn đã lưu',
+  }) {
+    return _vault.authenticateDeviceLock(title: title, subtitle: subtitle);
+  }
+
+  Future<void> setTargetDisableMessageStorage(
+    String targetId,
+    bool disabled,
+  ) async {
+    targets = targets
+        .map((t) =>
+            t.id == targetId ? t.copyWith(disableMessageStorage: disabled) : t)
+        .toList();
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<String> deleteStoredMessagesForTarget(String targetName) async {
+    final clean = targetName.trim();
+    if (clean.isEmpty) return 'Không xác định được hội thoại cần xóa.';
+    final low = clean.toLowerCase();
+    await _vault.deleteTargetVault(clean);
+    await _localSearch.deleteTargetData(clean);
+    final before = messages.length;
+    messages = messages
+        .where((m) => m.targetName.trim().toLowerCase() != low)
+        .toList();
+    if (messages.length != before) {
+      await _storage.saveMessages(messages);
+    }
+    await refreshVaultStats();
+    statusLog = 'Đã xóa toàn bộ tin nhắn đã lưu của "$clean".';
+    notifyListeners();
+    return statusLog;
+  }
+
+  Future<String> deleteAllStoredMessages() async {
+    final removedVaults = await _vault.clearAllVaults();
+    await _localSearch.clearAllMessagesAndSummaries();
+    messages = [];
+    await _storage.saveMessages(messages);
+    await refreshVaultStats();
+    statusLog =
+        'Đã xóa toàn bộ kho tin nhắn đã lưu ($removedVaults hội thoại).';
+    notifyListeners();
+    return statusLog;
+  }
+
   Future<String> cleanOldCachedFiles({int olderThanDays = 30}) async {
     final res = await _vault.cleanOldCachedFiles(olderThanDays: olderThanDays);
     final deleted = res['deletedCount'] ?? 0;
@@ -5411,6 +5588,139 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Chặn các câu hứa hẹn/khất lần chung chung không chứa thông tin hữu ích
+  /// ở nhóm tự động trả lời (chế độ Khi cần), tránh spam nhóm bằng lời hứa suông.
+  bool _isEmptyPromiseGroupReply(
+    MonitoredTarget target,
+    List<AiReplyItem> replies,
+  ) {
+    if (!target.isGroup || target.autoReplyMode != AutoReplyMode.whenNeeded) {
+      return false;
+    }
+    if (replies.isEmpty) return false;
+    if (replies.any((r) => r.attachFileIds.isNotEmpty)) return false;
+    final combined = replies.map((r) => r.replyText.trim()).join(' ').trim();
+    if (combined.isEmpty || combined.length > 130) return false;
+    // Nếu câu trả lời có số liệu/ngày giờ cụ thể (VD: 14h30, 18/12, 25 HS...) -> là câu giải quyết thực tế, cho gửi
+    if (RegExp(r'\d').hasMatch(combined)) return false;
+    final low = combined.toLowerCase();
+    final hasStallingPromise = RegExp(
+      r'(sẽ xử lý sớm|sẽ kiểm tra lại|để (mình|em|tôi|anh|chị|thầy)\s*(kiểm tra|xem|check)\s*lại|'
+      r'rồi (báo|nhắn|phản hồi|gửi)\s*(lại|sau)|sẽ (báo|nhắn|phản hồi|gửi)\s*(lại|sau|sớm)|'
+      r'lát nữa\s*(mình|em|tôi|anh|chị|thầy)?\s*(gửi|báo|nhắn|xem)|để (mình|em|tôi) xem xét)',
+      caseSensitive: false,
+    ).hasMatch(low);
+    return hasStallingPromise;
+  }
+
+  bool _shouldHoldForUnknownMember(
+    MonitoredTarget target,
+    List<ZaloMessage> incomingBatch,
+  ) {
+    if (!target.isGroup || !target.holdAutoReplyIfUnknownMember) return false;
+    final latestSender = incomingBatch
+        .where((m) => !m.isSelf && m.sender.trim().isNotEmpty)
+        .map((m) => m.sender.trim())
+        .fold<String>('', (prev, s) => s);
+    if (latestSender.isEmpty) return false;
+    if (target.findMemberRule(latestSender) != null) return false;
+    if (MonitoredTarget.hasClearRolePrefix(latestSender)) return false;
+    return true;
+  }
+
+  List<MemberAddressingRule> _mergeMemberRules(
+    List<MemberAddressingRule> existing,
+    List<MemberAddressingRule> incoming,
+  ) {
+    final merged = List<MemberAddressingRule>.from(existing);
+    for (final nr in incoming) {
+      final norm = nr.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (norm.length < 2) continue;
+      final idx = merged.indexWhere(
+        (e) => e.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ') == norm,
+      );
+      if (idx >= 0) {
+        if (!merged[idx].isManual) {
+          merged[idx] = nr;
+        }
+      } else {
+        merged.add(nr);
+      }
+    }
+    return merged.length > 60 ? merged.sublist(merged.length - 60) : merged;
+  }
+
+  Future<void> _learnMemberRulesIncrementally(
+    MonitoredTarget target,
+    List<ZaloMessage> msgs,
+  ) async {
+    if (!target.isGroup || msgs.isEmpty) return;
+    final found = <MemberAddressingRule>[];
+    for (final m in msgs) {
+      if (!m.isSelf) continue;
+      final r = AiService.extractMemberRuleFromSelfMessage(m);
+      if (r != null) found.add(r);
+    }
+    if (found.isEmpty) return;
+    final idx = targets.indexWhere((t) => t.id == target.id);
+    if (idx < 0) return;
+    final nextRules = _mergeMemberRules(targets[idx].memberAddressingRules, found);
+    if (nextRules.length != targets[idx].memberAddressingRules.length) {
+      targets[idx] = targets[idx].copyWith(memberAddressingRules: nextRules);
+      await _storage.saveTargets(targets);
+      notifyListeners();
+    }
+  }
+
+  Future<void> upsertMemberAddressingRule(
+    String targetId,
+    MemberAddressingRule rule,
+  ) async {
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0 || rule.memberName.trim().isEmpty) return;
+    final norm = rule.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final list = List<MemberAddressingRule>.from(targets[idx].memberAddressingRules);
+    final existingIdx = list.indexWhere(
+      (e) => e.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ') == norm,
+    );
+    final cleanRule = rule.copyWith(isManual: true);
+    if (existingIdx >= 0) {
+      list[existingIdx] = cleanRule;
+    } else {
+      list.add(cleanRule);
+    }
+    targets[idx] = targets[idx].copyWith(memberAddressingRules: list);
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> deleteMemberAddressingRule(
+    String targetId,
+    String memberName,
+  ) async {
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0) return;
+    final norm = memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final list = targets[idx]
+        .memberAddressingRules
+        .where((e) => e.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ') != norm)
+        .toList();
+    targets[idx] = targets[idx].copyWith(memberAddressingRules: list);
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
+  Future<void> setHoldAutoReplyIfUnknownMember(
+    String targetId,
+    bool hold,
+  ) async {
+    final idx = targets.indexWhere((t) => t.id == targetId);
+    if (idx < 0) return;
+    targets[idx] = targets[idx].copyWith(holdAutoReplyIfUnknownMember: hold);
+    await _storage.saveTargets(targets);
+    notifyListeners();
+  }
+
   final Map<String, int> _lastAutoLearnedMsgCount = {};
   bool isBatchLearningPersonas = false;
 
@@ -5541,14 +5851,25 @@ class AppController extends ChangeNotifier {
           learningPersonaTargetIds.add(target.id);
           notifyListeners();
           try {
-            final aiNotes = await _ai.learnConversationPersona(
+            final detailed = await _ai.learnConversationPersonaDetailed(
               settings: settings,
               targetName: target.name,
               isGroup: target.isGroup,
               messages: localMsgs,
             );
-            if (aiNotes.trim().isNotEmpty) {
-              notes = aiNotes.trim();
+            if (detailed.groupNotes.trim().isNotEmpty) {
+              notes = detailed.groupNotes.trim();
+              if (detailed.memberRules.isNotEmpty) {
+                final tIdx = targets.indexWhere((t) => t.id == target.id);
+                if (tIdx >= 0) {
+                  targets[tIdx] = targets[tIdx].copyWith(
+                    memberAddressingRules: _mergeMemberRules(
+                      targets[tIdx].memberAddressingRules,
+                      detailed.memberRules,
+                    ),
+                  );
+                }
+              }
               _lastAutoLearnedMsgCount[target.id] = localMsgs.length;
               aiUsedCount++;
             }
@@ -5733,20 +6054,27 @@ class AppController extends ChangeNotifier {
     try {
       statusLog = 'AI đang phân tích ${collected.length} tin nhắn của "${target.name}"...';
       notifyListeners();
-      final notes = await _ai.learnConversationPersona(
+      final detailed = await _ai.learnConversationPersonaDetailed(
         settings: settings,
         targetName: target.name,
         isGroup: target.isGroup,
         messages: collected,
       );
       final curIdx = targets.indexWhere((t) => t.id == targetId);
-      if (curIdx >= 0 && notes.trim().isNotEmpty) {
+      if (curIdx >= 0 && detailed.groupNotes.trim().isNotEmpty) {
+        final mergedRules = _mergeMemberRules(
+          targets[curIdx].memberAddressingRules,
+          detailed.memberRules,
+        );
         targets[curIdx] = targets[curIdx].copyWith(
-          aiPersonaNotes: notes.trim(),
+          aiPersonaNotes: detailed.groupNotes.trim(),
+          memberAddressingRules: mergedRules,
           personaLearnedAt: DateTime.now(),
         );
         await _storage.saveTargets(targets);
-        statusLog = 'AI đã tự học xong vai trò & phong cách cho "${target.name}".';
+        statusLog = target.isGroup && mergedRules.isNotEmpty
+            ? 'AI đã học xong phong cách nhóm "${target.name}" + ${mergedRules.length} thành viên.'
+            : 'AI đã tự học xong vai trò & phong cách cho "${target.name}".';
       }
     } catch (e) {
       statusLog = 'Lỗi AI học phong cách "${target.name}": $e';
@@ -6033,10 +6361,12 @@ class AppController extends ChangeNotifier {
       added.add(parsed);
     }
 
-    if (added.isNotEmpty) {
-      unawaited(_vault.appendMessages(added));
-      unawaited(_localSearch.indexMessages(added));
-      messages = [...messages, ...added]
+    final storableAdded =
+        added.where((m) => !isTargetStorageDisabled(m.targetName)).toList();
+    if (storableAdded.isNotEmpty) {
+      unawaited(_vault.appendMessages(storableAdded));
+      unawaited(_localSearch.indexMessages(storableAdded));
+      messages = [...messages, ...storableAdded]
         ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
       if (messages.length > 800) {
         messages = messages.sublist(messages.length - 800);
@@ -6677,13 +7007,15 @@ class AppController extends ChangeNotifier {
         isSelf: true,
         capturedAt: now,
       );
-      unawaited(_vault.appendMessages([selfMsg]));
-      unawaited(_localSearch.indexMessages([selfMsg]));
-      messages = [...messages, selfMsg];
-      if (messages.length > 1500) {
-        messages = messages.sublist(messages.length - 1500);
+      if (!target.disableMessageStorage) {
+        unawaited(_vault.appendMessages([selfMsg]));
+        unawaited(_localSearch.indexMessages([selfMsg]));
+        messages = [...messages, selfMsg];
+        if (messages.length > 1500) {
+          messages = messages.sublist(messages.length - 1500);
+        }
+        await _storage.saveMessages(messages);
       }
-      await _storage.saveMessages(messages);
       await logAutoReply(
         targetName: target.name,
         replyText: msgText,

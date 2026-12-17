@@ -39,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _instantVoiceNotify;
   late bool _smartVoiceSummary;
   late bool _urgentRepeatThreeTimes;
+  late int _urgentRepeatCount;
   late int _urgentRepeatInterval;
   late bool _keepPhoneZaloNotif;
   late bool _autoOpenUnread;
@@ -76,6 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _instantVoiceNotify = s.instantVoiceNotifyEnabled;
     _smartVoiceSummary = s.smartVoiceSummaryEnabled;
     _urgentRepeatThreeTimes = s.urgentRepeatThreeTimes;
+    _urgentRepeatCount = s.urgentRepeatCount.clamp(1, 5);
     _urgentRepeatInterval = s.urgentRepeatIntervalMinutes;
     _keepPhoneZaloNotif = s.keepPhoneZaloNotifications;
     _autoOpenUnread = s.autoOpenUnreadMonitored;
@@ -168,6 +170,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       instantVoiceNotifyEnabled: _instantVoiceNotify,
       smartVoiceSummaryEnabled: _smartVoiceSummary,
       urgentRepeatThreeTimes: _urgentRepeatThreeTimes,
+      urgentRepeatCount: _urgentRepeatCount,
       urgentRepeatIntervalMinutes: _urgentRepeatInterval,
       keepPhoneZaloNotifications: _keepPhoneZaloNotif,
       autoOpenUnreadMonitored: _autoOpenUnread,
@@ -781,7 +784,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final alarmSummaryParts = <String>[
       _minNotifyImportance.shortLabel,
       if (_instantVoiceNotify) 'Giọng nói tức thời',
-      if (_urgentRepeatThreeTimes) 'Nhắc gấp 3x',
+      if (_urgentRepeatThreeTimes) 'Nhắc gấp ${_urgentRepeatCount}x',
       if (_autoScheduleReminders)
         (_defaultLeadMinutes == 0
             ? 'Nhắc đúng giờ'
@@ -1726,6 +1729,118 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: widget.controller.vaultStats.totalMessages == 0
+                            ? null
+                            : () => _confirmAndDeleteAllVaultMessages(),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.softTint(const Color(0xFFFEE2E2)),
+                          foregroundColor: AppTheme.onSoftDanger,
+                        ),
+                        icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                        label: const Text('Xóa toàn bộ tin đã lưu (cần khóa màn hình)',
+                            style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    if (widget.controller.vaultStats.targetStats.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Thống kê tin nhắn theo hội thoại (xóa cần xác nhận khóa màn hình):',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        constraints: const BoxConstraints(maxHeight: 240),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: widget.controller.vaultStats.targetStats.length,
+                          separatorBuilder: (_, __) => Divider(
+                            height: 1,
+                            color: AppTheme.border,
+                          ),
+                          itemBuilder: (_, idx) {
+                            final st = widget.controller.vaultStats.targetStats[idx];
+                            final noSave = widget.controller
+                                .isTargetStorageDisabled(st.targetName);
+                            String rangeStr = '';
+                            if (st.oldestAt != null && st.newestAt != null) {
+                              String fmt(DateTime d) =>
+                                  '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+                              rangeStr = ' • ${fmt(st.oldestAt!)} – ${fmt(st.newestAt!)}';
+                            }
+                            return ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 2,
+                              ),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      st.targetName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if (noSave)
+                                    Container(
+                                      margin: const EdgeInsets.only(left: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.softTint(const Color(0xFFFEF3C7)),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        'Không lưu',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppTheme.onSoftWarning,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              subtitle: Text(
+                                '${st.messageCount} tin • ${st.sizeLabel}$rangeStr',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                              trailing: IconButton(
+                                tooltip: 'Xóa tin nhắn của hội thoại này',
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 20,
+                                  color: AppTheme.danger,
+                                ),
+                                onPressed: () =>
+                                    _confirmAndDeleteTargetVaultMessages(st.targetName),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1902,12 +2017,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(
-                        'Thông báo 3 lần cho việc gấp',
+                        'Nhắc lặp nhiều lần cho việc gấp',
                         style: TextStyle(
                             fontSize: 13.5, fontWeight: FontWeight.w600),
                       ),
                       subtitle: const Text(
-                        'Nhắc 3 lần liên tiếp kèm chuông báo thức & giọng đọc',
+                        'Tự nhắc lại theo số lần chọn (thẻ lần mới tự thay thẻ cũ, không chồng nhiều thẻ)',
                         style: TextStyle(fontSize: 12),
                       ),
                       value: _urgentRepeatThreeTimes,
@@ -1915,28 +2030,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           setState(() => _urgentRepeatThreeTimes = v),
                     ),
                     if (_urgentRepeatThreeTimes) ...[
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       DropdownButtonFormField<int>(
-                        initialValue:
-                            urgentIntervals.contains(_urgentRepeatInterval)
-                                ? _urgentRepeatInterval
-                                : 2,
+                        initialValue: _urgentRepeatCount.clamp(1, 5),
                         decoration: const InputDecoration(
-                          labelText: 'Khoảng cách giữa 3 lần nhắc việc gấp',
+                          labelText: 'Số lần nhắc việc gấp',
                           isDense: true,
                         ),
-                        items: urgentIntervals
-                            .map((m) => DropdownMenuItem(
-                                  value: m,
-                                  child: Text('Cách nhau $m phút (3 lần)'),
+                        items: const [1, 2, 3, 4, 5]
+                            .map((n) => DropdownMenuItem(
+                                  value: n,
+                                  child: Text(
+                                    n == 1
+                                        ? '1 lần (không lặp)'
+                                        : '$n lần liên tiếp (tự thay thẻ cũ)',
+                                  ),
                                 ))
                             .toList(),
                         onChanged: (v) {
                           if (v != null) {
-                            setState(() => _urgentRepeatInterval = v);
+                            setState(() => _urgentRepeatCount = v);
                           }
                         },
                       ),
+                      if (_urgentRepeatCount > 1) ...[
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<int>(
+                          initialValue:
+                              urgentIntervals.contains(_urgentRepeatInterval)
+                                  ? _urgentRepeatInterval
+                                  : 2,
+                          decoration: const InputDecoration(
+                            labelText: 'Khoảng cách giữa các lần nhắc',
+                            isDense: true,
+                          ),
+                          items: urgentIntervals
+                              .map((m) => DropdownMenuItem(
+                                    value: m,
+                                    child: Text(
+                                      'Cách nhau $m phút ($_urgentRepeatCount lần)',
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _urgentRepeatInterval = v);
+                            }
+                          },
+                        ),
+                      ],
                     ],
                     const SizedBox(height: 8),
                     _buildSubSectionHeader(
@@ -2704,4 +2846,114 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+
+  Future<bool> _verifyDeviceLockBeforeDelete({
+    required String title,
+    required String subtitle,
+  }) async {
+    final auth = await widget.controller.authenticateDeviceLock(
+      title: title,
+      subtitle: subtitle,
+    );
+    if (auth.ok) return true;
+    if (!mounted) return false;
+    if (auth.reason == 'no_lock') {
+      final fallbackOk = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Thiết bị chưa cài khóa màn hình'),
+          content: Text(
+            'Điện thoại chưa bật mã PIN/mật khẩu/vân tay khóa màn hình.\n\nBạn vẫn chắc chắn muốn thực hiện: $subtitle?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Xác nhận xóa'),
+            ),
+          ],
+        ),
+      );
+      return fallbackOk == true;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Đã hủy xóa do chưa xác thực khóa màn hình điện thoại.'),
+      ),
+    );
+    return false;
+  }
+
+  Future<void> _confirmAndDeleteTargetVaultMessages(String targetName) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa tin nhắn đã lưu?'),
+        content: Text(
+          'Xóa toàn bộ tin nhắn và tóm tắt phiên đã lưu của \"$targetName\" khỏi Kho mã hóa và bộ nhớ tìm kiếm.\n\nBước tiếp theo sẽ yêu cầu xác nhận khóa màn hình điện thoại.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_outline_rounded, size: 16),
+            label: const Text('Tiếp tục'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ok = await _verifyDeviceLockBeforeDelete(
+      title: 'Xác nhận xóa tin nhắn',
+      subtitle: 'Xóa toàn bộ tin nhắn đã lưu của "$targetName"',
+    );
+    if (!ok || !mounted) return;
+    final msg = await widget.controller.deleteStoredMessagesForTarget(targetName);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _confirmAndDeleteAllVaultMessages() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa toàn bộ kho tin nhắn?'),
+        content: const Text(
+          'Thao tác này sẽ xóa sạch toàn bộ tin nhắn đã lưu trong Kho mã hóa AES-256 và chỉ mục tìm kiếm của mọi hội thoại (không xóa API Key, Hồ sơ, Bộ não tài liệu hay Danh sách nhóm).\n\nBước tiếp theo sẽ yêu cầu xác nhận khóa màn hình điện thoại.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_outline_rounded, size: 16),
+            label: const Text('Tiếp tục'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ok = await _verifyDeviceLockBeforeDelete(
+      title: 'Xác nhận xóa toàn bộ tin nhắn',
+      subtitle: 'Xác thực khóa màn hình để xóa sạch kho tin nhắn đã lưu',
+    );
+    if (!ok || !mounted) return;
+    final msg = await widget.controller.deleteAllStoredMessages();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
 }

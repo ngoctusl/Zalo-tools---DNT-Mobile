@@ -1050,6 +1050,7 @@ class ZaloJsBridge {
             isSelf: isSelf,
             isGroupAdmin: isGroupAdmin,
             senderRole: senderRole,
+            replyToSender: (m.quote && normalizeTitle(m.quote.dName || m.quote.owner || m.quote.fromD || '')) || '',
             attachments: parsed.attachments
           });
         }
@@ -1187,6 +1188,7 @@ class ZaloJsBridge {
             isSelf: isSelf,
             isGroupAdmin: isGroupAdmin,
             senderRole: senderRole,
+            replyToSender: (m.quote && normalizeTitle(m.quote.dName || m.quote.owner || m.quote.fromD || '')) || '',
             attachments: parsed.attachments
           });
         }
@@ -1447,6 +1449,16 @@ class ZaloJsBridge {
             isSelf: isSelf,
             isGroupAdmin: isGroupAdmin,
             senderRole: senderRole,
+            replyToSender: (function() {
+              try {
+                var qEl = node.querySelector('.quote-banner__sender, .quote-name, .msg-quote__sender, [data-id*="quote"] .truncate, .quote-text-container .truncate');
+                if (qEl) {
+                  var qn = normalizeTitle(qEl.innerText || qEl.textContent || '');
+                  if (qn && qn.length >= 2 && qn.length <= 50) return qn;
+                }
+              } catch (e) {}
+              return '';
+            })(),
             attachments: attachments
           });
         }

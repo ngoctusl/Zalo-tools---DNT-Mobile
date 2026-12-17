@@ -56,6 +56,7 @@ class ZaloMessage {
   final bool isSelf;
   final bool isGroupAdmin;
   final String senderRole;
+  final String replyToSender;
   final List<ZaloAttachment> attachments;
   final DateTime capturedAt;
   final bool analyzed;
@@ -69,6 +70,7 @@ class ZaloMessage {
     this.isSelf = false,
     this.isGroupAdmin = false,
     this.senderRole = '',
+    this.replyToSender = '',
     this.attachments = const [],
     required this.capturedAt,
     this.analyzed = false,
@@ -104,6 +106,7 @@ class ZaloMessage {
         'isSelf': isSelf,
         'isGroupAdmin': isGroupAdmin,
         'senderRole': senderRole,
+        'replyToSender': replyToSender,
         'attachments': attachments.map((e) => e.toJson()).toList(),
         'capturedAt': capturedAt.toIso8601String(),
         'analyzed': analyzed,
@@ -120,6 +123,7 @@ class ZaloMessage {
       isSelf: json['isSelf'] as bool? ?? false,
       isGroupAdmin: json['isGroupAdmin'] as bool? ?? false,
       senderRole: json['senderRole'] as String? ?? '',
+      replyToSender: json['replyToSender'] as String? ?? '',
       attachments: rawAttachments
           .whereType<Map<String, dynamic>>()
           .map(ZaloAttachment.fromJson)

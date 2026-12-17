@@ -67,7 +67,90 @@ extension AutoReplyModeMeta on AutoReplyMode {
   }
 }
 
+
+class MemberAddressingRule {
+  final String memberName;
+  final String roleHint;
+  final String selfPronoun;
+  final String callThem;
+  final String toneNote;
+  final String sampleReply;
+  final bool isManual;
+
+  const MemberAddressingRule({
+    required this.memberName,
+    this.roleHint = '',
+    this.selfPronoun = '',
+    this.callThem = '',
+    this.toneNote = '',
+    this.sampleReply = '',
+    this.isManual = false,
+  });
+
+  MemberAddressingRule copyWith({
+    String? memberName,
+    String? roleHint,
+    String? selfPronoun,
+    String? callThem,
+    String? toneNote,
+    String? sampleReply,
+    bool? isManual,
+  }) {
+    return MemberAddressingRule(
+      memberName: memberName ?? this.memberName,
+      roleHint: roleHint ?? this.roleHint,
+      selfPronoun: selfPronoun ?? this.selfPronoun,
+      callThem: callThem ?? this.callThem,
+      toneNote: toneNote ?? this.toneNote,
+      sampleReply: sampleReply ?? this.sampleReply,
+      isManual: isManual ?? this.isManual,
+    );
+  }
+
+  String toPromptLine() {
+    final parts = <String>[];
+    if (roleHint.trim().isNotEmpty) parts.add('vai trò: ${roleHint.trim()}');
+    if (selfPronoun.trim().isNotEmpty || callThem.trim().isNotEmpty) {
+      final s = selfPronoun.trim().isNotEmpty ? 'xưng "${selfPronoun.trim()}"' : '';
+      final c = callThem.trim().isNotEmpty ? 'gọi "${callThem.trim()}"' : '';
+      parts.add([s, c].where((e) => e.isNotEmpty).join(' - '));
+    }
+    if (toneNote.trim().isNotEmpty) parts.add(toneNote.trim());
+    if (sampleReply.trim().isNotEmpty) {
+      parts.add('VD thực tế của Tôi: "${sampleReply.trim()}"');
+    }
+    return '${memberName.trim()}: ${parts.join('; ')}';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'memberName': memberName,
+        'roleHint': roleHint,
+        'selfPronoun': selfPronoun,
+        'callThem': callThem,
+        'toneNote': toneNote,
+        'sampleReply': sampleReply,
+        'isManual': isManual,
+      };
+
+  factory MemberAddressingRule.fromJson(Map<String, dynamic> json) {
+    return MemberAddressingRule(
+      memberName: (json['memberName'] ?? '').toString().trim(),
+      roleHint: (json['roleHint'] ?? '').toString().trim(),
+      selfPronoun: (json['selfPronoun'] ?? '').toString().trim(),
+      callThem: (json['callThem'] ?? '').toString().trim(),
+      toneNote: (json['toneNote'] ?? '').toString().trim(),
+      sampleReply: (json['sampleReply'] ?? '').toString().trim(),
+      isManual: json['isManual'] == true,
+    );
+  }
+}
+
 class MonitoredTarget {
+  static const String legacyDefaultAutoReplyPrompt =
+      'Trả lời lịch sự, ngắn gọn xác nhận đã nhận thông tin và sẽ xử lý sớm.';
+  static const String defaultAutoReplyPrompt =
+      'Trả lời trực tiếp, cố gắng hoàn thiện đúng yêu cầu dựa trên dữ liệu, tài liệu và ngữ cảnh hiện có; hạn chế tối đa câu hứa hẹn chung chung ("để kiểm tra lại", "sẽ xử lý sớm").';
+
   final String id;
   final String zaloId;
   final String name;
@@ -90,6 +173,9 @@ class MonitoredTarget {
   final String myRoleNote;
   final String aiPersonaNotes;
   final DateTime? personaLearnedAt;
+  final List<MemberAddressingRule> memberAddressingRules;
+  final bool holdAutoReplyIfUnknownMember;
+  final bool disableMessageStorage;
   final List<KnowledgeFile> knowledgeFiles;
   final int contextMessageCount;
   final bool autoReplyEnabled;
@@ -127,12 +213,14 @@ class MonitoredTarget {
     this.myRoleNote = '',
     this.aiPersonaNotes = '',
     this.personaLearnedAt,
+    this.memberAddressingRules = const [],
+    this.holdAutoReplyIfUnknownMember = false,
+    this.disableMessageStorage = false,
     this.knowledgeFiles = const [],
     this.contextMessageCount = 10,
     this.autoReplyEnabled = false,
     this.autoReplyMode = AutoReplyMode.whenNeeded,
-    this.autoReplyPrompt =
-        'Trả lời lịch sự, ngắn gọn xác nhận đã nhận thông tin và sẽ xử lý sớm.',
+    this.autoReplyPrompt = defaultAutoReplyPrompt,
     this.lastMessagePreview = '',
     this.unreadCount = 0,
     this.lastScannedAt,
@@ -168,6 +256,9 @@ class MonitoredTarget {
     String? aiPersonaNotes,
     DateTime? personaLearnedAt,
     bool clearPersonaLearnedAt = false,
+    List<MemberAddressingRule>? memberAddressingRules,
+    bool? holdAutoReplyIfUnknownMember,
+    bool? disableMessageStorage,
     List<KnowledgeFile>? knowledgeFiles,
     int? contextMessageCount,
     bool? autoReplyEnabled,
@@ -211,6 +302,12 @@ class MonitoredTarget {
       personaLearnedAt: clearPersonaLearnedAt
           ? null
           : (personaLearnedAt ?? this.personaLearnedAt),
+      memberAddressingRules:
+          memberAddressingRules ?? this.memberAddressingRules,
+      holdAutoReplyIfUnknownMember:
+          holdAutoReplyIfUnknownMember ?? this.holdAutoReplyIfUnknownMember,
+      disableMessageStorage:
+          disableMessageStorage ?? this.disableMessageStorage,
       knowledgeFiles: knowledgeFiles ?? this.knowledgeFiles,
       contextMessageCount: contextMessageCount ?? this.contextMessageCount,
       autoReplyEnabled: autoReplyEnabled ?? this.autoReplyEnabled,
@@ -254,6 +351,10 @@ class MonitoredTarget {
         'myRoleNote': myRoleNote,
         'aiPersonaNotes': aiPersonaNotes,
         'personaLearnedAt': personaLearnedAt?.toIso8601String(),
+        'memberAddressingRules':
+            memberAddressingRules.map((e) => e.toJson()).toList(),
+        'holdAutoReplyIfUnknownMember': holdAutoReplyIfUnknownMember,
+        'disableMessageStorage': disableMessageStorage,
         'knowledgeFiles': knowledgeFiles.map((e) => e.toJson()).toList(),
         'contextMessageCount': contextMessageCount,
         'autoReplyEnabled': autoReplyEnabled,
@@ -335,12 +436,25 @@ class MonitoredTarget {
       personaLearnedAt: json['personaLearnedAt'] != null
           ? DateTime.tryParse(json['personaLearnedAt'] as String)
           : null,
+      memberAddressingRules: (json['memberAddressingRules'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MemberAddressingRule.fromJson)
+          .where((r) => r.memberName.isNotEmpty)
+          .toList(),
+      holdAutoReplyIfUnknownMember:
+          json['holdAutoReplyIfUnknownMember'] == true,
+      disableMessageStorage: json['disableMessageStorage'] == true,
       knowledgeFiles: kFiles,
       contextMessageCount: (json['contextMessageCount'] as num?)?.toInt() ?? 10,
       autoReplyEnabled: json['autoReplyEnabled'] as bool? ?? false,
       autoReplyMode: mode,
-      autoReplyPrompt: json['autoReplyPrompt'] as String? ??
-          'Trả lời lịch sự, ngắn gọn xác nhận đã nhận thông tin và sẽ xử lý sớm.',
+      autoReplyPrompt: (() {
+        final raw = (json['autoReplyPrompt'] as String? ?? '').trim();
+        if (raw.isEmpty || raw == legacyDefaultAutoReplyPrompt) {
+          return defaultAutoReplyPrompt;
+        }
+        return raw;
+      })(),
       lastMessagePreview: json['lastMessagePreview'] as String? ?? '',
       unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
       lastScannedAt: json['lastScannedAt'] != null
@@ -359,5 +473,28 @@ class MonitoredTarget {
           ? DateTime.tryParse(json['lastProactiveCheckInAt'] as String)
           : null,
     );
+  }
+
+  MemberAddressingRule? findMemberRule(String senderName) {
+    final norm = senderName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (norm.isEmpty || memberAddressingRules.isEmpty) return null;
+    for (final r in memberAddressingRules) {
+      final rn = r.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (rn.isNotEmpty && rn == norm) return r;
+    }
+    for (final r in memberAddressingRules) {
+      final rn = r.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (rn.length >= 3 && (norm.contains(rn) || rn.contains(norm))) return r;
+    }
+    return null;
+  }
+
+  static bool hasClearRolePrefix(String senderName) {
+    final low = senderName.trim().toLowerCase();
+    if (low.isEmpty) return false;
+    return RegExp(
+      r'^(thầy|cô|anh|chị|em|chú|bác|bgh|hiệu trưởng|pht|phó hiệu trưởng|tổ trưởng|phhs|phụ huynh|gvcn|sếp|giám đốc)\b',
+      caseSensitive: false,
+    ).hasMatch(low);
   }
 }

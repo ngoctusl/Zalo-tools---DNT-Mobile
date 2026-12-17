@@ -302,6 +302,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.app.KeyguardManager
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -421,8 +422,10 @@ class MainActivity : FlutterActivity() {{
     private val vaultKeyAlias = "zalo_dnt_vault_aes256_v1"
     private val reqPickFile = 5101
     private val reqSaveBackup = 5103
+    private val reqConfirmLock = 5105
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingBackupResult: MethodChannel.Result? = null
+    private var pendingLockResult: MethodChannel.Result? = null
     private var pendingBackupBytes: ByteArray? = null
     private var nativeTts: TextToSpeech? = null
     private var nativeTtsReady = false
@@ -802,6 +805,29 @@ class MainActivity : FlutterActivity() {{
                             result.success(null)
                         }}
                     }}
+                    "authenticateDeviceLock" -> {{
+                        try {{
+                            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                            if (km == null || !km.isKeyguardSecure) {{
+                                result.success(mapOf("ok" to false, "reason" to "no_lock"))
+                                return@setMethodCallHandler
+                            }}
+                            val title = call.argument<String>("title") ?: "Xác nhận khóa màn hình"
+                            val subtitle = call.argument<String>("subtitle") ?: "Xác thực vân tay, khuôn mặt hoặc mã PIN để xóa dữ liệu tin nhắn"
+                            @Suppress("DEPRECATION")
+                            val intent = km.createConfirmDeviceCredentialIntent(title, subtitle)
+                            if (intent == null) {{
+                                result.success(mapOf("ok" to false, "reason" to "no_lock"))
+                                return@setMethodCallHandler
+                            }}
+                            pendingLockResult?.success(mapOf("ok" to false, "reason" to "cancelled"))
+                            pendingLockResult = result
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, reqConfirmLock)
+                        }} catch (e: Exception) {{
+                            result.success(mapOf("ok" to false, "reason" to "error"))
+                        }}
+                    }}
                     else -> result.notImplemented()
                 }}
             }}
@@ -1149,6 +1175,46 @@ class MainActivity : FlutterActivity() {{
                     )
                     result.success(ok)
                 }}
+                "scheduleNativeAlertWithInlineButtons" -> {{
+                    val alarmRequestCode = call.argument<Int>("alarmRequestCode") ?: 0
+                    val notifId = call.argument<Int>("notifId") ?: 0
+                    val triggerAtMs = (call.argument<Number>("triggerAtMs"))?.toLong() ?: 0L
+                    val channelId = call.argument<String>("channelId") ?: "zalo_dnt_alerts_inline_v1"
+                    val channelName = call.argument<String>("channelName") ?: "Thông báo Zalo Tools"
+                    val title = call.argument<String>("title") ?: ""
+                    val body = call.argument<String>("body") ?: ""
+                    val summary = call.argument<String>("summary") ?: ""
+                    val target = call.argument<String>("target") ?: ""
+                    val rawTitle = call.argument<String>("rawTitle") ?: title
+                    val snippet = call.argument<String>("snippet") ?: body
+                    val sig = call.argument<String>("sig") ?: ""
+                    val includeDone = call.argument<Boolean>("includeDone") ?: true
+                    val urgent = call.argument<Boolean>("urgent") ?: false
+                    val ok = ZaloKeepAliveService.scheduleNativeAlertWithInlineButtons(
+                        context = this,
+                        alarmRequestCode = alarmRequestCode,
+                        notifId = notifId,
+                        triggerAtMs = triggerAtMs,
+                        channelId = channelId,
+                        channelName = channelName,
+                        title = title,
+                        body = body,
+                        summary = summary,
+                        target = target,
+                        rawTitle = rawTitle,
+                        snippet = snippet,
+                        sig = sig,
+                        includeDone = includeDone,
+                        urgent = urgent
+                    )
+                    result.success(ok)
+                }}
+                "cancelNativeScheduledAlerts" -> {{
+                    val baseId = call.argument<Int>("baseId") ?: 0
+                    val maxSlots = call.argument<Int>("maxSlots") ?: 10
+                    ZaloKeepAliveService.cancelNativeScheduledAlerts(this, baseId, maxSlots)
+                    result.success(true)
+                }}
                 "getNativeMutedSigs" -> {{
                     result.success(ZaloKeepAliveService.getMutedMessageSigs(this))
                 }}
@@ -1261,6 +1327,16 @@ class MainActivity : FlutterActivity() {{
                 pending?.success(savedName)
             }} catch (e: Exception) {{
                 pending?.error("WRITE_ERR", e.message, null)
+            }}
+            return
+        }}
+        if (requestCode == reqConfirmLock) {{
+            val pending = pendingLockResult
+            pendingLockResult = null
+            if (resultCode == Activity.RESULT_OK) {{
+                pending?.success(mapOf("ok" to true, "reason" to "verified"))
+            }} else {{
+                pending?.success(mapOf("ok" to false, "reason" to "cancelled"))
             }}
             return
         }}
@@ -3036,6 +3112,8 @@ class ZaloKeepAliveService : Service() {{
         const val ACTION_TOGGLE_AUTO_REPLY = "com.dnt.zalowatch.ACTION_TOGGLE_AUTO_REPLY"
         const val ACTION_ALERT_MUTE_ITEM = "com.dnt.zalowatch.ACTION_ALERT_MUTE_ITEM"
         const val ACTION_ALERT_MARK_DONE = "com.dnt.zalowatch.ACTION_ALERT_MARK_DONE"
+        const val ACTION_ALERT_CANCEL_ITEM = "com.dnt.zalowatch.ACTION_ALERT_CANCEL_ITEM"
+        const val ACTION_FIRE_SCHEDULED_ALERT = "com.dnt.zalowatch.ACTION_FIRE_SCHEDULED_ALERT"
         private const val KEY_MUTED_MSG_SIGS = "muted_msg_sigs_json"
         private const val KEY_PENDING_ALERT_ACTIONS = "pending_alert_actions_json"
 
@@ -3418,7 +3496,17 @@ class ZaloKeepAliveService : Service() {{
                     putExtra("title", rawTitle)
                     putExtra("snippet", snippet)
                 }}
-                val donePi = PendingIntent.getBroadcast(context, (notifId and 0x7FFF) * 2 + 2, doneIntent, piFlags)
+                val donePi = PendingIntent.getBroadcast(context, (notifId and 0x3FFF) * 3 + 2, doneIntent, piFlags)
+
+                val cancelIntent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_ALERT_CANCEL_ITEM
+                    putExtra("notifId", notifId)
+                    putExtra("sig", sig)
+                    putExtra("target", target)
+                    putExtra("title", rawTitle)
+                    putExtra("snippet", snippet)
+                }}
+                val cancelPi = PendingIntent.getBroadcast(context, (notifId and 0x3FFF) * 3 + 3, cancelIntent, piFlags)
 
                 val res = context.resources
                 val pkg = context.packageName
@@ -3431,6 +3519,7 @@ class ZaloKeepAliveService : Service() {{
                     val bodyId = res.getIdentifier("tv_alert_body", "id", pkg)
                     val summaryId = res.getIdentifier("tv_alert_summary", "id", pkg)
                     val muteBtnId = res.getIdentifier("btn_alert_mute", "id", pkg)
+                    val cancelBtnId = res.getIdentifier("btn_alert_cancel", "id", pkg)
                     val doneBtnId = res.getIdentifier("btn_alert_done", "id", pkg)
                     if (titleId != 0) rv.setTextViewText(titleId, title)
                     if (bodyId != 0) rv.setTextViewText(bodyId, body)
@@ -3443,6 +3532,14 @@ class ZaloKeepAliveService : Service() {{
                         }}
                     }}
                     if (muteBtnId != 0) rv.setOnClickPendingIntent(muteBtnId, mutePi)
+                    if (cancelBtnId != 0) {{
+                        if (includeDone) {{
+                            rv.setViewVisibility(cancelBtnId, android.view.View.VISIBLE)
+                            rv.setOnClickPendingIntent(cancelBtnId, cancelPi)
+                        }} else {{
+                            rv.setViewVisibility(cancelBtnId, android.view.View.GONE)
+                        }}
+                    }}
                     if (doneBtnId != 0) {{
                         if (includeDone) {{
                             rv.setViewVisibility(doneBtnId, android.view.View.VISIBLE)
@@ -3476,6 +3573,106 @@ class ZaloKeepAliveService : Service() {{
             }} catch (_: Exception) {{
                 false
             }}
+        }}
+
+        fun isMessageSigMuted(context: Context, sig: String): Boolean {{
+            val clean = sig.trim()
+            if (clean.isEmpty()) return false
+            return getMutedMessageSigs(context).contains(clean)
+        }}
+
+        fun scheduleNativeAlertWithInlineButtons(
+            context: Context,
+            alarmRequestCode: Int,
+            notifId: Int,
+            triggerAtMs: Long,
+            channelId: String,
+            channelName: String,
+            title: String,
+            body: String,
+            summary: String,
+            target: String,
+            rawTitle: String,
+            snippet: String,
+            sig: String,
+            includeDone: Boolean,
+            urgent: Boolean
+        ): Boolean {{
+            if (triggerAtMs <= System.currentTimeMillis() + 500L) return false
+            return try {{
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return false
+                val intent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                    action = ACTION_FIRE_SCHEDULED_ALERT
+                    putExtra("notifId", notifId)
+                    putExtra("channelId", channelId)
+                    putExtra("channelName", channelName)
+                    putExtra("title", title)
+                    putExtra("body", body)
+                    putExtra("summary", summary)
+                    putExtra("target", target)
+                    putExtra("rawTitle", rawTitle)
+                    putExtra("snippet", snippet)
+                    putExtra("sig", sig)
+                    putExtra("includeDone", includeDone)
+                    putExtra("urgent", urgent)
+                }}
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                }} else {{
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }}
+                val pi = PendingIntent.getBroadcast(context, alarmRequestCode, intent, piFlags)
+                try {{
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {{
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                            am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                        }} else {{
+                            am.set(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                        }}
+                    }} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                        am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                    }} else {{
+                        am.setExact(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                    }}
+                }} catch (_: SecurityException) {{
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                        am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                    }} else {{
+                        am.set(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                    }}
+                }}
+                true
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun cancelNativeScheduledAlerts(context: Context, baseId: Int, maxSlots: Int = 10) {{
+            if (baseId <= 0) return
+            try {{
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                }} else {{
+                    PendingIntent.FLAG_NO_CREATE
+                }}
+                val slots = maxSlots.coerceIn(1, 12)
+                for (k in 0 until slots) {{
+                    val reqCode = (baseId and 0x1FFFF) * 10 + k
+                    val intent = Intent(context, ZaloKeepAliveActionReceiver::class.java).apply {{
+                        action = ACTION_FIRE_SCHEDULED_ALERT
+                    }}
+                    val pi = PendingIntent.getBroadcast(context, reqCode, intent, piFlags)
+                    if (pi != null) {{
+                        am?.cancel(pi)
+                        pi.cancel()
+                    }}
+                }}
+                if (baseId != 9901) {{
+                    nm?.cancel(baseId)
+                }}
+            }} catch (_: Exception) {{}}
         }}
 
         fun stop(context: Context) {{
@@ -3579,6 +3776,9 @@ class ZaloKeepAliveActionReceiver : BroadcastReceiver() {{
                         }}
                     }}
                 }} catch (_: Exception) {{}}
+                if (notifId > 0) {{
+                    ZaloKeepAliveService.cancelNativeScheduledAlerts(appCtx, notifId, 10)
+                }}
                 if (sig.isNotBlank()) {{
                     ZaloKeepAliveService.addMutedMessageSig(appCtx, sig)
                 }}
@@ -3604,12 +3804,82 @@ class ZaloKeepAliveActionReceiver : BroadcastReceiver() {{
                         }}
                     }}
                 }} catch (_: Exception) {{}}
+                if (notifId > 0) {{
+                    ZaloKeepAliveService.cancelNativeScheduledAlerts(appCtx, notifId, 10)
+                }}
                 if (sig.isNotBlank()) {{
                     ZaloKeepAliveService.addMutedMessageSig(appCtx, sig)
                 }}
                 ZaloKeepAliveService.enqueuePendingAlertAction(appCtx, "mark_done", target, title, snippet)
                 MainActivity.dispatchAlertAction(appCtx, "mark_done", target, title, snippet)
                 Toast.makeText(appCtx, "✅ Đã đánh dấu hoàn thành", Toast.LENGTH_SHORT).show()
+            }}
+            ZaloKeepAliveService.ACTION_ALERT_CANCEL_ITEM -> {{
+                val notifId = intent.getIntExtra("notifId", -1)
+                val sig = intent.getStringExtra("sig") ?: ""
+                val target = intent.getStringExtra("target") ?: ""
+                val title = intent.getStringExtra("title") ?: ""
+                val snippet = intent.getStringExtra("snippet") ?: ""
+                try {{
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (notifId > 0) {{
+                        nm?.cancel(notifId)
+                        for (i in -3..3) {{
+                            val cand = notifId + i
+                            if (cand > 0 && cand != 9901) {{
+                                try {{ nm?.cancel(cand) }} catch (_: Exception) {{}}
+                            }}
+                        }}
+                    }}
+                }} catch (_: Exception) {{}}
+                if (notifId > 0) {{
+                    ZaloKeepAliveService.cancelNativeScheduledAlerts(appCtx, notifId, 10)
+                }}
+                if (sig.isNotBlank()) {{
+                    ZaloKeepAliveService.addMutedMessageSig(appCtx, sig)
+                }}
+                ZaloKeepAliveService.enqueuePendingAlertAction(appCtx, "cancel_item", target, title, snippet)
+                MainActivity.dispatchAlertAction(appCtx, "cancel_item", target, title, snippet)
+                Toast.makeText(appCtx, "❌ Đã hủy lịch hẹn", Toast.LENGTH_SHORT).show()
+            }}
+            ZaloKeepAliveService.ACTION_FIRE_SCHEDULED_ALERT -> {{
+                val notifId = intent.getIntExtra("notifId", 0)
+                val sig = intent.getStringExtra("sig") ?: ""
+                if (ZaloKeepAliveService.isNotificationsTempMuted(appCtx)) return
+                if (sig.isNotBlank() && ZaloKeepAliveService.isMessageSigMuted(appCtx, sig)) return
+                val channelId = intent.getStringExtra("channelId") ?: "zalo_dnt_alerts_inline_v1"
+                val channelName = intent.getStringExtra("channelName") ?: "Thông báo Zalo Tools"
+                val title = intent.getStringExtra("title") ?: "Thông báo Zalo Tools"
+                val body = intent.getStringExtra("body") ?: ""
+                val summary = intent.getStringExtra("summary") ?: ""
+                val target = intent.getStringExtra("target") ?: ""
+                val rawTitle = intent.getStringExtra("rawTitle") ?: title
+                val snippet = intent.getStringExtra("snippet") ?: body
+                val includeDone = intent.getBooleanExtra("includeDone", true)
+                val urgent = intent.getBooleanExtra("urgent", false)
+                try {{
+                    // Xóa thẻ cũ cùng notifId trước khi hiện thẻ lần mới (lần 2 tự thay thế lần 1, không chồng nhiều thẻ)
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (notifId > 0 && notifId != 9901) {{
+                        nm?.cancel(notifId)
+                    }}
+                }} catch (_: Exception) {{}}
+                ZaloKeepAliveService.showAlertWithInlineButtons(
+                    context = appCtx,
+                    notifId = if (notifId > 0) notifId else (System.currentTimeMillis() % 100000).toInt(),
+                    channelId = channelId,
+                    channelName = channelName,
+                    title = title,
+                    body = body,
+                    summary = summary,
+                    target = target,
+                    rawTitle = rawTitle,
+                    snippet = snippet,
+                    sig = sig,
+                    includeDone = includeDone,
+                    urgent = urgent,
+                    onlyAlertOnce = false
+                )
             }}
         }}
     }}
@@ -4155,8 +4425,17 @@ def configure_notification_bar_resources():
 </LinearLayout>
 """
     (layout_dir / "notif_keep_alive_bar.xml").write_text(bar_xml, encoding="utf-8")
-    # Inline alert notification button pills & compact/expanded RemoteViews (visible WITHOUT long-pressing!)
+    # Inline alert notification button pills (3 distinct colors) & compact/expanded RemoteViews
     (drawable_dir / "bg_notif_alert_btn_mute.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+        '    <solid android:color="#4064748B" />\n'
+        '    <stroke android:width="1dp" android:color="#8C94A3B8" />\n'
+        '    <corners android:radius="10dp" />\n'
+        '</shape>\n',
+        encoding="utf-8",
+    )
+    (drawable_dir / "bg_notif_alert_btn_cancel.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
         '    <solid android:color="#40FB7185" />\n'
@@ -4221,9 +4500,24 @@ def configure_notification_bar_resources():
             android:layout_weight="1"
             android:background="@drawable/bg_notif_alert_btn_mute"
             android:gravity="center"
-            android:text="🔕 Tắt thông báo"
+            android:text="🔕 Tắt báo"
+            android:textColor="#F1F5F9"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_cancel"
+            android:layout_width="0dp"
+            android:layout_height="28dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_alert_btn_cancel"
+            android:gravity="center"
+            android:text="❌ Hủy hẹn"
             android:textColor="#FFE4E6"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
@@ -4233,12 +4527,12 @@ def configure_notification_bar_resources():
             android:layout_width="0dp"
             android:layout_height="28dp"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_notif_alert_btn_done"
             android:gravity="center"
             android:text="✅ Hoàn thành"
             android:textColor="#D1FAE5"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
@@ -4305,8 +4599,23 @@ def configure_notification_bar_resources():
             android:background="@drawable/bg_notif_alert_btn_mute"
             android:gravity="center"
             android:text="🔕 Tắt thông báo"
+            android:textColor="#F1F5F9"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_cancel"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_alert_btn_cancel"
+            android:gravity="center"
+            android:text="❌ Hủy lịch hẹn"
             android:textColor="#FFE4E6"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
@@ -4316,12 +4625,12 @@ def configure_notification_bar_resources():
             android:layout_width="0dp"
             android:layout_height="30dp"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_notif_alert_btn_done"
             android:gravity="center"
             android:text="✅ Hoàn thành"
             android:textColor="#D1FAE5"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />

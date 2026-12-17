@@ -415,6 +415,7 @@ class AppSettings {
   final bool instantVoiceNotifyEnabled;
   final bool smartVoiceSummaryEnabled;
   final bool urgentRepeatThreeTimes;
+  final int urgentRepeatCount;
   final int urgentRepeatIntervalMinutes;
   final bool keepPhoneZaloNotifications;
   final bool autoOpenUnreadMonitored;
@@ -461,6 +462,7 @@ class AppSettings {
     this.instantVoiceNotifyEnabled = true,
     this.smartVoiceSummaryEnabled = true,
     this.urgentRepeatThreeTimes = false,
+    this.urgentRepeatCount = 3,
     this.urgentRepeatIntervalMinutes = 2,
     this.keepPhoneZaloNotifications = true,
     this.autoOpenUnreadMonitored = true,
@@ -582,6 +584,7 @@ class AppSettings {
     bool? instantVoiceNotifyEnabled,
     bool? smartVoiceSummaryEnabled,
     bool? urgentRepeatThreeTimes,
+    int? urgentRepeatCount,
     int? urgentRepeatIntervalMinutes,
     bool? keepPhoneZaloNotifications,
     bool? autoOpenUnreadMonitored,
@@ -632,6 +635,8 @@ class AppSettings {
           smartVoiceSummaryEnabled ?? this.smartVoiceSummaryEnabled,
       urgentRepeatThreeTimes:
           urgentRepeatThreeTimes ?? this.urgentRepeatThreeTimes,
+      urgentRepeatCount:
+          (urgentRepeatCount ?? this.urgentRepeatCount).clamp(1, 5),
       urgentRepeatIntervalMinutes:
           urgentRepeatIntervalMinutes ?? this.urgentRepeatIntervalMinutes,
       keepPhoneZaloNotifications:
@@ -684,6 +689,7 @@ class AppSettings {
         'instantVoiceNotifyEnabled': instantVoiceNotifyEnabled,
         'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
         'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
+        'urgentRepeatCount': urgentRepeatCount,
         'urgentRepeatIntervalMinutes': urgentRepeatIntervalMinutes,
         'keepPhoneZaloNotifications': keepPhoneZaloNotifications,
         'autoOpenUnreadMonitored': autoOpenUnreadMonitored,
@@ -776,6 +782,8 @@ class AppSettings {
       smartVoiceSummaryEnabled:
           json['smartVoiceSummaryEnabled'] as bool? ?? true,
       urgentRepeatThreeTimes: json['urgentRepeatThreeTimes'] as bool? ?? false,
+      urgentRepeatCount:
+          ((json['urgentRepeatCount'] as num?)?.toInt() ?? 3).clamp(1, 5),
       urgentRepeatIntervalMinutes:
           ((json['urgentRepeatIntervalMinutes'] as num?)?.toInt() ?? 2)
               .clamp(1, 30),

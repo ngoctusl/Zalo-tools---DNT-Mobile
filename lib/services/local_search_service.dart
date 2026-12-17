@@ -1190,4 +1190,30 @@ class LocalSearchService {
       attachments: atts,
     );
   }
+
+  Future<void> deleteTargetData(String targetName) async {
+    final db = _db;
+    if (db == null) return;
+    final tKey = targetName.trim().toLowerCase();
+    if (tKey.isEmpty) return;
+    try {
+      await db.delete('messages', where: 'target_key = ?', whereArgs: [tKey]);
+      await db.delete('session_summaries', where: 'target_key = ?', whereArgs: [tKey]);
+      if (_ftsEnabled) {
+        await db.delete('messages_fts', where: 'target_key = ?', whereArgs: [tKey]);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> clearAllMessagesAndSummaries() async {
+    final db = _db;
+    if (db == null) return;
+    try {
+      await db.delete('messages');
+      await db.delete('session_summaries');
+      if (_ftsEnabled) {
+        await db.delete('messages_fts');
+      }
+    } catch (_) {}
+  }
 }

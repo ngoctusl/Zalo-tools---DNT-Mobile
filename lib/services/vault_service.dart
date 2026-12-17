@@ -5,6 +5,24 @@ import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import '../models/zalo_message.dart';
 
+class VaultTargetStat {
+  final String targetName;
+  final int messageCount;
+  final int bytes;
+  final DateTime? oldestAt;
+  final DateTime? newestAt;
+
+  const VaultTargetStat({
+    required this.targetName,
+    required this.messageCount,
+    required this.bytes,
+    this.oldestAt,
+    this.newestAt,
+  });
+
+  String get sizeLabel => VaultStats._fmtBytes(bytes);
+}
+
 class VaultStats {
   final int targetFileCount;
   final int totalMessages;
@@ -12,6 +30,7 @@ class VaultStats {
   final int cachedAttachmentCount;
   final int cachedAttachmentBytes;
   final bool encryptionActive;
+  final List<VaultTargetStat> targetStats;
 
   const VaultStats({
     this.targetFileCount = 0,
@@ -20,6 +39,7 @@ class VaultStats {
     this.cachedAttachmentCount = 0,
     this.cachedAttachmentBytes = 0,
     this.encryptionActive = true,
+    this.targetStats = const [],
   });
 
   String get vaultSizeLabel => _fmtBytes(totalBytes);
@@ -256,6 +276,7 @@ class VaultService {
     var targetFileCount = 0;
     var totalMessages = 0;
     var totalBytes = 0;
+    final perTarget = <VaultTargetStat>[];
     if (dir != null && await dir.exists()) {
       try {
         final entities = await dir.list().toList();
@@ -265,20 +286,43 @@ class VaultService {
           final stat = await ent.stat();
           totalBytes += stat.size;
           final key = ent.uri.pathSegments.last.replaceAll('.zvault', '');
-          final cached = _targetCache[key];
-          if (cached != null) {
-            totalMessages += cached.length;
-          } else {
+          List<ZaloMessage> msgs = _targetCache[key] ?? [];
+          if (_targetCache[key] == null) {
             try {
               final raw = await ent.readAsBytes();
-              final msgs = await _decodePayload(raw);
+              msgs = await _decodePayload(raw);
               _targetCache[key] = msgs;
-              totalMessages += msgs.length;
-            } catch (_) {}
+            } catch (_) {
+              msgs = [];
+            }
+          }
+          totalMessages += msgs.length;
+          if (msgs.isNotEmpty) {
+            final tName = msgs.last.targetName.trim().isNotEmpty
+                ? msgs.last.targetName.trim()
+                : key;
+            DateTime? oldest;
+            DateTime? newest;
+            for (final m in msgs) {
+              if (oldest == null || m.capturedAt.isBefore(oldest)) {
+                oldest = m.capturedAt;
+              }
+              if (newest == null || m.capturedAt.isAfter(newest)) {
+                newest = m.capturedAt;
+              }
+            }
+            perTarget.add(VaultTargetStat(
+              targetName: tName,
+              messageCount: msgs.length,
+              bytes: stat.size,
+              oldestAt: oldest,
+              newestAt: newest,
+            ));
           }
         }
       } catch (_) {}
     }
+    perTarget.sort((a, b) => b.messageCount.compareTo(a.messageCount));
     var attCount = 0;
     var attBytes = 0;
     try {
@@ -296,7 +340,61 @@ class VaultService {
       cachedAttachmentCount: attCount,
       cachedAttachmentBytes: attBytes,
       encryptionActive: _encryptionActive,
+      targetStats: perTarget,
     );
+  }
+
+  Future<({bool ok, String reason})> authenticateDeviceLock({
+    String title = 'Xác nhận khóa màn hình',
+    String subtitle = 'Xác thực vân tay, khuôn mặt hoặc mã PIN để tiếp tục',
+  }) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'authenticateDeviceLock',
+        {'title': title, 'subtitle': subtitle},
+      );
+      if (res != null) {
+        return (
+          ok: res['ok'] == true,
+          reason: (res['reason'] ?? 'cancelled').toString(),
+        );
+      }
+    } catch (_) {}
+    return (ok: false, reason: 'error');
+  }
+
+  Future<bool> deleteTargetVault(String targetName) async {
+    final key = _targetFileKey(targetName);
+    _targetCache.remove(key);
+    final dir = await _getVaultDir();
+    if (dir == null) return false;
+    final file = File('${dir.path}/$key.zvault');
+    try {
+      if (await file.exists()) {
+        await file.delete();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<int> clearAllVaults() async {
+    _targetCache.clear();
+    final dir = await _getVaultDir();
+    if (dir == null || !await dir.exists()) return 0;
+    var count = 0;
+    try {
+      final entities = await dir.list().toList();
+      for (final ent in entities) {
+        if (ent is File && ent.path.endsWith('.zvault')) {
+          try {
+            await ent.delete();
+            count++;
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return count;
   }
 
   Future<Map<String, int>> cleanOldCachedFiles({int olderThanDays = 30}) async {

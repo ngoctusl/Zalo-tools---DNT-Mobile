@@ -288,6 +288,9 @@ class _TargetsScreenState extends State<TargetsScreen> {
     if (t.canUseSharedSources) {
       parts.add('Dùng nguồn chung');
     }
+    if (t.disableMessageStorage) {
+      parts.add('Không lưu tin');
+    }
     if (t.knowledgeFiles.isNotEmpty) {
       parts.add('${t.knowledgeFiles.length} file');
     }
@@ -528,12 +531,32 @@ class _TargetsScreenState extends State<TargetsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Kịch bản trả lời: ${target.name}'),
-        content: TextField(
-          controller: promptController,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: 'Hướng dẫn AI khi tự động trả lời',
-          ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: promptController,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Hướng dẫn AI khi tự động trả lời',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () {
+                  promptController.text = MonitoredTarget.defaultAutoReplyPrompt;
+                },
+                icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                label: const Text(
+                  'Dùng mẫu hoàn thiện trực tiếp (tránh hứa hẹn)',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -553,54 +576,293 @@ class _TargetsScreenState extends State<TargetsScreen> {
     }
   }
 
-  Future<void> _showEditPersonaDialog(MonitoredTarget target) async {
-    final notesCtrl = TextEditingController(text: target.aiPersonaNotes);
-    final res = await showDialog<String>(
+  Future<void> _showMemberRuleEditorDialog(
+    MonitoredTarget target, {
+    MemberAddressingRule? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.memberName ?? '');
+    final roleCtrl = TextEditingController(text: existing?.roleHint ?? '');
+    final selfCtrl = TextEditingController(text: existing?.selfPronoun ?? '');
+    final callCtrl = TextEditingController(text: existing?.callThem ?? '');
+    final toneCtrl = TextEditingController(text: existing?.toneNote ?? '');
+    final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Hồ sơ giao tiếp: ${target.name}'),
+        title: Text(existing == null
+            ? 'Thêm xưng hô thành viên'
+            : 'Sửa xưng hô: ${existing.memberName}'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'AI tự học từ tin nhắn của bạn và mọi người trong cuộc trò chuyện. Bạn chỉ cần chỉnh sửa khi muốn điều chỉnh lại cách xưng hô hoặc giọng điệu.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: AppTheme.textSecondary,
-                  height: 1.35,
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên thành viên trong nhóm *',
+                  hintText: 'VD: Nguyễn Văn A, Cô Lan...',
+                  isDense: true,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               TextField(
-                controller: notesCtrl,
-                maxLines: 8,
+                controller: roleCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Ghi chú vai trò, xưng hô & kiểu nói chuyện',
-                  hintText:
-                      '- Vai trò nhóm/hội thoại: ...\n- Vai trò của tôi: ...\n- Cách xưng hô: ...\n- Kiểu nói chuyện: ...',
+                  labelText: 'Chức vụ / vai vế (tùy chọn)',
+                  hintText: 'VD: Hiệu trưởng, Tổ trưởng, Phụ huynh...',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: selfCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Tôi xưng',
+                        hintText: 'em / mình / thầy',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: callCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Gọi họ',
+                        hintText: 'thầy / anh / chị',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: toneCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Sắc thái / thói quen',
+                  hintText: 'VD: Lịch sự, dùng "dạ/ạ" hoặc thân mật',
+                  isDense: true,
                 ),
               ),
             ],
           ),
         ),
         actions: [
-          if (target.aiPersonaNotes.trim().isNotEmpty)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, '__CLEAR__'),
-              style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
-              child: const Text('Xóa'),
-            ),
           TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
-            child: const Text('Đóng'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, notesCtrl.text.trim()),
+            onPressed: () {
+              if (nameCtrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx, true);
+            },
             child: const Text('Lưu'),
           ),
         ],
+      ),
+    );
+    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
+      await widget.controller.upsertMemberAddressingRule(
+        target.id,
+        MemberAddressingRule(
+          memberName: nameCtrl.text.trim(),
+          roleHint: roleCtrl.text.trim(),
+          selfPronoun: selfCtrl.text.trim(),
+          callThem: callCtrl.text.trim(),
+          toneNote: toneCtrl.text.trim(),
+          sampleReply: existing?.sampleReply ?? '',
+          isManual: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showEditPersonaDialog(MonitoredTarget target) async {
+    final notesCtrl = TextEditingController(text: target.aiPersonaNotes);
+    var holdUnknown = target.holdAutoReplyIfUnknownMember;
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final liveTarget = widget.controller.targets.firstWhere(
+            (e) => e.id == target.id,
+            orElse: () => target,
+          );
+          final memberRules = liveTarget.memberAddressingRules;
+          return AlertDialog(
+            title: Text('Hồ sơ giao tiếp: ${target.name}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'AI tự học quy tắc chung của nhóm và tách riêng cách xưng hô theo từng thành viên khi bạn @tag hoặc trả lời trực tiếp.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    maxLines: 6,
+                    decoration: const InputDecoration(
+                      labelText: 'Quy tắc chung của nhóm / hội thoại',
+                      hintText:
+                          '- Vai trò nhóm/hội thoại: ...\n- Vai trò của tôi: ...\n- Cách xưng hô chung: ...\n- Kiểu nói chuyện: ...',
+                    ),
+                  ),
+                  if (target.isGroup) ...[
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text(
+                        'Chỉ gợi ý khi chưa rõ xưng hô người nhắn',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'An toàn cho nhóm lớn: không tự gửi nếu người nhắn chưa có trong danh sách bên dưới và tên không rõ chức danh',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      value: holdUnknown,
+                      onChanged: (v) async {
+                        setDlgState(() => holdUnknown = v);
+                        await widget.controller
+                            .setHoldAutoReplyIfUnknownMember(target.id, v);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Bản đồ xưng hô thành viên (${memberRules.length})',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () async {
+                            await _showMemberRuleEditorDialog(liveTarget);
+                            setDlgState(() {});
+                          },
+                          icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                          label: const Text('Thêm', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    if (memberRules.isEmpty)
+                      Text(
+                        'Chưa có thành viên nào. Bấm "Tự học" hoặc "+ Thêm" để ghim xưng hô cho các đầu mối quan trọng (BGH, tổ trưởng, đồng nghiệp...).',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.textSecondary,
+                        ),
+                      )
+                    else
+                      ...memberRules.map(
+                        (r) => Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: AppTheme.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      r.roleHint.isNotEmpty
+                                          ? '${r.memberName} • ${r.roleHint}'
+                                          : r.memberName,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      [
+                                        if (r.selfPronoun.isNotEmpty)
+                                          'Xưng "${r.selfPronoun}"',
+                                        if (r.callThem.isNotEmpty)
+                                          'Gọi "${r.callThem}"',
+                                        if (r.toneNote.isNotEmpty) r.toneNote,
+                                      ].join(' • '),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined, size: 16),
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () async {
+                                  await _showMemberRuleEditorDialog(
+                                    liveTarget,
+                                    existing: r,
+                                  );
+                                  setDlgState(() {});
+                                },
+                              ),
+                              IconButton(
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 16,
+                                  color: AppTheme.danger,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () async {
+                                  await widget.controller
+                                      .deleteMemberAddressingRule(
+                                    target.id,
+                                    r.memberName,
+                                  );
+                                  setDlgState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              if (target.aiPersonaNotes.trim().isNotEmpty)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, '__CLEAR__'),
+                  style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+                  child: const Text('Xóa'),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, null),
+                child: const Text('Đóng'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, notesCtrl.text.trim()),
+                child: const Text('Lưu'),
+              ),
+            ],
+          );
+        },
       ),
     );
     if (res == '__CLEAR__') {
@@ -1350,6 +1612,28 @@ class _TargetsScreenState extends State<TargetsScreen> {
                                       ),
                                     ),
                                   ],
+                                ),
+                                Divider(height: 8, color: AppTheme.border),
+                                SwitchListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text(
+                                    'Không lưu tin nhắn',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    'Không lưu tin nhắn mới & tóm tắt phiên vào kho máy',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                  value: t.disableMessageStorage,
+                                  onChanged: (v) =>
+                                      c.setTargetDisableMessageStorage(t.id, v),
                                 ),
                                 if (t.canUseSharedSources) ...[
                                   SwitchListTile(

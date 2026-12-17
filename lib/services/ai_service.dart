@@ -87,6 +87,16 @@ class AiDirectAnswerResult {
   });
 }
 
+class PersonaLearnResult {
+  final String groupNotes;
+  final List<MemberAddressingRule> memberRules;
+
+  const PersonaLearnResult({
+    required this.groupNotes,
+    this.memberRules = const [],
+  });
+}
+
 class AiService {
   /// Chuyển đổi linh hoạt chuỗi ngày giờ ISO hoặc định dạng Việt Nam
   /// (VD: "2026-12-12T14:00:00", "14:00 12/12/2026", "12/12/2026 14h30", "12/12/2026")
@@ -226,16 +236,44 @@ class AiService {
     }
   }
 
+  static MemberAddressingRule? _matchMemberRule(
+    List<MemberAddressingRule> rules,
+    String senderName,
+  ) {
+    final norm = senderName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (norm.isEmpty || rules.isEmpty) return null;
+    for (final r in rules) {
+      final rn = r.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (rn.isNotEmpty && rn == norm) return r;
+    }
+    for (final r in rules) {
+      final rn = r.memberName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (rn.length >= 3 && (norm.contains(rn) || rn.contains(norm))) return r;
+    }
+    return null;
+  }
+
   String _buildPersonalContextSection(
     AppSettings settings,
     String targetName,
     String myRoleNote, {
     String aiPersonaNotes = '',
+    bool isGroup = true,
+    List<MemberAddressingRule> memberAddressingRules = const [],
+    String activeSender = '',
   }) {
     final profileText = settings.formattedUserProfile;
     final cleanRole = myRoleNote.trim();
     final cleanPersona = aiPersonaNotes.trim();
-    if (profileText.isEmpty && cleanRole.isEmpty && cleanPersona.isEmpty) {
+    final cleanSender = activeSender.trim();
+    final matchedMember = (isGroup && cleanSender.isNotEmpty)
+        ? _matchMemberRule(memberAddressingRules, cleanSender)
+        : null;
+    if (profileText.isEmpty &&
+        cleanRole.isEmpty &&
+        cleanPersona.isEmpty &&
+        matchedMember == null &&
+        !(isGroup && cleanSender.isNotEmpty)) {
       return '';
     }
 
@@ -248,8 +286,18 @@ class AiService {
       buf.writeln('- Vai trò riêng trong nhóm/hội thoại "$targetName": $cleanRole');
     }
     if (cleanPersona.isNotEmpty) {
-      buf.writeln('Hồ sơ giao tiếp & phong cách nói chuyện của Tôi trong "$targetName":');
+      buf.writeln('Hồ sơ giao tiếp & quy tắc chung của Tôi trong "$targetName":');
       buf.writeln(cleanPersona);
+    }
+    if (isGroup && cleanSender.isNotEmpty) {
+      if (matchedMember != null) {
+        buf.writeln(
+            'QUY TẮC XƯNG HÔ RIÊNG VỚI THÀNH VIÊN "$cleanSender" (BẮT BUỘC ƯU TIÊN HƠN QUY TẮC CHUNG NHÓM):');
+        buf.writeln('- ${matchedMember.toPromptLine()}');
+      } else {
+        buf.writeln(
+            'Lưu ý xưng hô trong nhóm lớn với "$cleanSender": Chưa có hồ sơ xưng hô riêng cho người này. Nếu tên hiển thị có sẵn chức danh/vai vế (Thầy/Cô/Anh/Chị/BGH/PHHS...) thì gọi đúng theo chức danh đó; nếu KHÔNG rõ vai vế, BẮT BUỘC dùng lối nói trung tính, lịch sự (VD: "Dạ vâng, nội dung cụ thể là..." hoặc không gọi bừa anh/chị/em/bạn) để tránh thất lễ.');
+      }
     }
     buf.writeln('Quy tắc xử lý theo Hồ sơ cá nhân:');
     buf.writeln(
@@ -371,8 +419,8 @@ class AiService {
         targetFiles: validTarget,
         globalFiles: validGlobal,
         queryText: queryText,
-        maxChunks: 6,
-        maxTotalChars: 6000,
+        maxChunks: 8,
+        maxTotalChars: 7500,
       );
       if (ranked.isEmpty) return '';
       final buf = StringBuffer();
@@ -463,6 +511,208 @@ Dựa vào các tin nhắn trên (đặc biệt cách Tôi và mọi người tr
         .trim();
   }
 
+  /// Học sâu hồ sơ nhóm + Bản đồ xưng hô theo từng thành viên (từ @tag, Quote/Reply & chức danh)
+  Future<PersonaLearnResult> learnConversationPersonaDetailed({
+    required AppSettings settings,
+    required String targetName,
+    required bool isGroup,
+    required List<ZaloMessage> messages,
+  }) async {
+    final profiles = settings.orderedActiveProfiles;
+    if (profiles.isEmpty) {
+      throw Exception('Chưa cấu hình API Key nào đang bật trong tab Cài đặt.');
+    }
+    if (messages.isEmpty) {
+      throw Exception('Chưa có tin nhắn nào để AI phân tích phong cách.');
+    }
+
+    // Quét sâu tối đa 140 tin, ưu tiên giữ lại toàn bộ cặp tin có Tôi @tag hoặc Trả lời (Quote)
+    final selectedIndices = <int>{};
+    final recentStart = messages.length > 75 ? messages.length - 75 : 0;
+    for (var i = recentStart; i < messages.length; i++) {
+      selectedIndices.add(i);
+    }
+    final scanStart = messages.length > 260 ? messages.length - 260 : 0;
+    for (var i = scanStart; i < messages.length; i++) {
+      final m = messages[i];
+      if (m.isSelf && (m.text.contains('@') || m.replyToSender.trim().isNotEmpty)) {
+        if (i > 0) selectedIndices.add(i - 1);
+        selectedIndices.add(i);
+      }
+    }
+    final sortedIdx = selectedIndices.toList()..sort();
+    final cappedIdx = sortedIdx.length > 140
+        ? sortedIdx.sublist(sortedIdx.length - 140)
+        : sortedIdx;
+    final selectedMsgs = cappedIdx.map((i) => messages[i]).toList();
+
+    final transcript = selectedMsgs.map((m) {
+      final who = m.isSelf
+          ? 'Tôi (Chủ tài khoản)'
+          : (m.senderRole.trim().isNotEmpty ? '${m.sender} [${m.senderRole}]' : m.sender);
+      final qTag = m.replyToSender.trim().isNotEmpty
+          ? '[Trả lời ${m.replyToSender.trim()}] '
+          : '';
+      return '[${m.timeLabel}] $who: $qTag${m.text}';
+    }).join('\n');
+
+    final profileHint = settings.formattedUserProfile.isNotEmpty
+        ? '\nHồ sơ gốc của Tôi:\n${settings.formattedUserProfile}\n'
+        : '';
+
+    final memberSectionInstruction = isGroup
+        ? '''
+SAU 4 dòng trên, nếu trong lịch sử có các tình huống Tôi @tag, [Trả lời <Tên>], hoặc trò chuyện trực tiếp với từng thành viên cụ thể trong nhóm (khác biệt vai vế như cấp trên/BGH/tổ trưởng/đồng nghiệp/đàn em/phụ huynh), hãy thêm dòng phân tách chính xác:
+===MEMBER_RULES_JSON===
+và một mảng JSON tối đa 25 thành viên có bằng chứng rõ ràng trong lịch sử (nếu không có thì ghi []):
+[{"memberName":"Tên thành viên","roleHint":"Chức vụ/vai vế nếu rõ","selfPronoun":"Tôi xưng (VD: em/mình/thầy/anh)","callThem":"Gọi họ (VD: thầy/cô/anh/chị/cậu/em)","toneNote":"Sắc thái ngắn (VD: Lịch sự, dùng ạ)","sampleReply":"Trích ngắn 1 câu mẫu của Tôi (<=50 ký tự)"}]'''
+        : '';
+
+    final prompt = '''
+Hãy đọc đoạn lịch sử tin nhắn Zalo của ${isGroup ? 'nhóm chat' : 'cuộc trò chuyện cá nhân'} "$targetName".$profileHint
+Lịch sử tin nhắn (lưu ý "Tôi (Chủ tài khoản)" là tin do chính Tôi viết; chú ý các @tag và [Trả lời <Tên>]):
+$transcript
+
+Dựa vào các tin nhắn trên, hãy viết phần 1 gồm ĐÚNG 4 dòng ngắn gọn bằng tiếng Việt (không mở bài/kết bài, không markdown ** đậm):
+- Vai trò nhóm/hội thoại: [mục đích nhóm hoặc mối quan hệ trong 1 câu ngắn]
+- Vai trò của tôi: [vai trò thực tế của Tôi trong cuộc trò chuyện này]
+- Cách xưng hô chung: [khi nói chung cả nhóm/hội thoại thì Tôi xưng gì, gọi mọi người là gì]
+- Kiểu nói chuyện: [giọng điệu, độ dài câu, thói quen dùng từ như ạ/nhé/nha/ok, mức độ trang trọng hay thân mật]$memberSectionInstruction
+''';
+
+    final res = await _callTextWithFallback(
+      settings: settings,
+      userPrompt: prompt,
+      taskSlot: AiTaskSlot.personaAndChat,
+    );
+    final raw = res.text.replaceAll('```json', '').replaceAll('```', '').trim();
+    const marker = '===MEMBER_RULES_JSON===';
+    var notesPart = raw;
+    final parsedRules = <MemberAddressingRule>[];
+    final markerIdx = raw.indexOf(marker);
+    if (markerIdx >= 0) {
+      notesPart = raw.substring(0, markerIdx).trim();
+      final jsonPart = raw.substring(markerIdx + marker.length).trim();
+      final startArr = jsonPart.indexOf('[');
+      final endArr = jsonPart.lastIndexOf(']');
+      if (startArr >= 0 && endArr > startArr) {
+        try {
+          final decoded = jsonDecode(jsonPart.substring(startArr, endArr + 1));
+          if (decoded is List) {
+            for (final item in decoded) {
+              if (item is Map<String, dynamic>) {
+                final r = MemberAddressingRule.fromJson(item);
+                if (r.memberName.length >= 2 &&
+                    (r.selfPronoun.isNotEmpty ||
+                        r.callThem.isNotEmpty ||
+                        r.roleHint.isNotEmpty)) {
+                  parsedRules.add(r);
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Bổ sung thêm các cặp @tag / Quote trích xuất cục bộ (0 token) nếu AI bỏ sót
+    if (isGroup) {
+      for (final m in selectedMsgs) {
+        if (!m.isSelf) continue;
+        final localRule = extractMemberRuleFromSelfMessage(m);
+        if (localRule != null &&
+            _matchMemberRule(parsedRules, localRule.memberName) == null) {
+          parsedRules.add(localRule);
+        }
+      }
+    }
+
+    return PersonaLearnResult(
+      groupNotes: notesPart.replaceAll('**', '').trim(),
+      memberRules: parsedRules.take(40).toList(),
+    );
+  }
+
+  /// Trích xuất cục bộ 0-token quy tắc xưng hô khi người dùng tự nhắn @tag hoặc Trả lời ai đó trong nhóm
+  static MemberAddressingRule? extractMemberRuleFromSelfMessage(ZaloMessage selfMsg) {
+    if (!selfMsg.isSelf) return null;
+    final text = selfMsg.text.trim();
+    if (text.isEmpty) return null;
+
+    var targetPerson = selfMsg.replyToSender.trim();
+    var bodyAfterTag = text;
+    final tagMatch = RegExp(
+      r'@([A-ZÀ-Ỹa-zà-ỹ0-9][A-ZÀ-Ỹa-zà-ỹ0-9._-]*(?:\s+[A-ZÀ-Ỹa-zà-ỹ0-9._-]+){0,3})',
+    ).firstMatch(text);
+    if (targetPerson.isEmpty && tagMatch != null) {
+      final cand = (tagMatch.group(1) ?? '').trim();
+      final lowCand = cand.toLowerCase();
+      if (cand.length >= 2 && lowCand != 'all' && lowCand != 'mọi người') {
+        targetPerson = cand;
+        bodyAfterTag = text.substring(tagMatch.end).trim();
+      }
+    }
+    if (targetPerson.length < 2) return null;
+
+    final low = bodyAfterTag.toLowerCase();
+    String selfP = '';
+    String callP = '';
+    if (RegExp(r'\b(dạ\s+)?em\b').hasMatch(low)) {
+      selfP = 'em';
+    } else if (RegExp(r'\bmình\b').hasMatch(low)) {
+      selfP = 'mình';
+    } else if (RegExp(r'\bthầy\b').hasMatch(low) &&
+        RegExp(r'\b(phụ huynh|phhs|con|em|cháu)\b').hasMatch(low)) {
+      selfP = 'thầy';
+    } else if (RegExp(r'\banh\b').hasMatch(low) &&
+        RegExp(r'\bem\b').hasMatch(low)) {
+      final idxA = low.indexOf('anh');
+      final idxE = low.indexOf('em');
+      if (idxA >= 0 && idxE >= 0 && idxA < idxE) {
+        selfP = 'anh';
+        callP = 'em';
+      } else {
+        selfP = 'em';
+        callP = 'anh';
+      }
+    }
+
+    if (callP.isEmpty) {
+      if (RegExp(r'\bthầy\b').hasMatch(low) && selfP != 'thầy') {
+        callP = 'thầy';
+      } else if (RegExp(r'\bcô\b').hasMatch(low)) {
+        callP = 'cô';
+      } else if (RegExp(r'\banh\b').hasMatch(low) && selfP != 'anh') {
+        callP = 'anh';
+      } else if (RegExp(r'\bchị\b').hasMatch(low)) {
+        callP = 'chị';
+      } else if (RegExp(r'\bbác\b').hasMatch(low)) {
+        callP = 'bác';
+      } else if (RegExp(r'\bchú\b').hasMatch(low)) {
+        callP = 'chú';
+      } else if (RegExp(r'\bcậu\b').hasMatch(low)) {
+        callP = 'cậu';
+      } else if (RegExp(r'\bbạn\b').hasMatch(low)) {
+        callP = 'bạn';
+      } else if (RegExp(r'\bphụ huynh\b').hasMatch(low)) {
+        callP = 'phụ huynh';
+      }
+    }
+
+    final polite = RegExp(r'\b(dạ|vâng|ạ)\b').hasMatch(low);
+    if (selfP.isEmpty && callP.isEmpty && !polite) return null;
+
+    final sample = text.length > 52 ? '${text.substring(0, 52)}...' : text;
+    return MemberAddressingRule(
+      memberName: targetPerson,
+      selfPronoun: selfP,
+      callThem: callP,
+      toneNote: polite ? 'Lịch sự, dùng "ạ"' : 'Tự nhiên',
+      sampleReply: sample,
+      isManual: false,
+    );
+  }
+
   Future<String> extractKnowledgeTextFromPayload({
     required AppSettings settings,
     required ParsedFilePayload payload,
@@ -498,6 +748,7 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
     required String autoReplyInstruction,
     String myRoleNote = '',
     String aiPersonaNotes = '',
+    List<MemberAddressingRule> memberAddressingRules = const [],
     List<KnowledgeFile> targetKnowledgeFiles = const [],
     AutoReplyMode autoReplyMode = AutoReplyMode.whenNeeded,
     List<ZaloMessage> unansweredMessages = const [],
@@ -524,11 +775,18 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
         .join('\n');
 
     final nowCtx = _currentTimeContext();
+    final activeIncomingSender = messages
+        .where((m) => !m.isSelf && m.sender.trim().isNotEmpty)
+        .map((m) => m.sender.trim())
+        .fold<String>('', (prev, s) => s);
     final roleSection = _buildPersonalContextSection(
       settings,
       targetName,
       myRoleNote,
       aiPersonaNotes: aiPersonaNotes,
+      isGroup: isGroup,
+      memberAddressingRules: memberAddressingRules,
+      activeSender: activeIncomingSender,
     );
     final knowledgeSection = _buildKnowledgeSection(
       targetName: targetName,
@@ -644,7 +902,14 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
         - Nếu đối phương hỏi về VIỆC RIÊNG CỦA HỌ: đối chiếu Dữ liệu riêng & lịch sử chat với họ (và các mục có tên họ trong văn bản trường).
         - Nếu đối phương hỏi về VIỆC / LỊCH TRÌNH CỦA TÔI (chủ máy): đối chiếu mục LỊCH VIỆC & NHẮC HẸN CỦA TÔI và Hồ sơ cá nhân của Tôi.
      6) Bắt buộc dùng đúng vai trò cá nhân & cách xưng hô (nếu có) và tuân theo hướng dẫn: $autoReplyInstruction
-     7) PHONG CÁCH NGƯỜI THẬT: Viết ngắn gọn tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu rõ ý), đúng nhịp xưng hô. TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG mở đầu máy móc ("Xin chào, tôi đã nhận được...", "Cảm ơn bạn đã nhắn tin..."), KHÔNG liệt kê gạch đầu dòng trong tin nhắn thường trừ khi cần báo nhiều mốc lịch/đầu việc cụ thể. */'''},
+     7) PHONG CÁCH NGƯỜI THẬT: Viết ngắn gọn tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu với trao đổi thường; có thể 3-5 câu gọn rõ khi cần hoàn thiện trọn vẹn thông tin/hướng dẫn/mẫu nội dung họ yêu cầu), đúng nhịp xưng hô. TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG mở đầu máy móc ("Xin chào, tôi đã nhận được...", "Cảm ơn bạn đã nhắn tin..."), KHÔNG liệt kê gạch đầu dòng trong tin nhắn thường trừ khi cần báo nhiều mốc lịch/đầu việc cụ thể.
+     8) CHỐNG HỨA HẸN — HOÀN THIỆN ĐÚNG YÊU CẦU NGAY TẠI CHỖ (QUAN TRỌNG):
+        - GIẢM THIỂU TỐI ĐA các câu trả lời hứa hẹn, khất lần chung chung kiểu "đã nhận thông tin và sẽ xử lý sớm", "để mình kiểm tra lại rồi báo sau", "lát nữa mình gửi", "để em xem lại sau", "sẽ phản hồi sau".
+        - Cố gắng GIẢI QUYẾT DỨT ĐIỂM yêu cầu ngay trong câu trả lời:
+          + Nếu họ hỏi số liệu, lịch họp, quy định, danh sách, điểm số, giờ giấc -> tra ngay Kho tri thức / Bộ não, Nguồn thông tin chung, Tài liệu đã phân tích, Lịch sử hội thoại và Thời gian hiện tại để trả lời thẳng con số, ngày giờ, tên người hoặc kết quả cụ thể.
+          + Nếu họ xin văn bản/công văn/biểu mẫu có trong DANH SÁCH FILE / CÔNG VĂN CÓ SẴN [DOC_x] -> gắn luôn mã vào attachFileIds để gửi kèm ngay, KHÔNG hẹn gửi sau.
+          + Nếu họ nhờ soạn mẫu thông báo, viết nhận xét, tính toán, giải đáp nghiệp vụ hoặc hướng dẫn thao tác -> hoàn thiện luôn nội dung ngắn gọn dùng được ngay.
+          + Nếu thật sự thiếu dữ liệu để chốt (hoặc cần chính chủ máy trực tiếp phê duyệt/ký/làm ngoài đời): ưu tiên nêu rõ phần đã có + hỏi lại đúng 1 chi tiết còn thiếu thay vì buông câu hứa suông. Riêng trong NHÓM, nếu hoàn toàn không có dữ liệu để hoàn thiện yêu cầu và không bị gọi đích danh bắt buộc phải đáp ngay -> trả về mảng rỗng [] để chủ máy tự xử lý tốt hơn là nhắn câu hứa hẹn chung chung. */'''},
   "suggestedReply": null
 }
 ''';
@@ -821,15 +1086,23 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     required List<ZaloMessage> accompanyingMessages,
     String myRoleNote = '',
     String aiPersonaNotes = '',
+    List<MemberAddressingRule> memberAddressingRules = const [],
     String autoReplyInstruction = '',
     String sharedSourceContext = '',
   }) async {
     final nowCtx = _currentTimeContext();
+    final activeDocSender = accompanyingMessages
+        .where((m) => !m.isSelf && m.sender.trim().isNotEmpty)
+        .map((m) => m.sender.trim())
+        .fold<String>('', (prev, s) => s);
     final roleSection = _buildPersonalContextSection(
       settings,
       targetName,
       myRoleNote,
       aiPersonaNotes: aiPersonaNotes,
+      isGroup: isGroup,
+      memberAddressingRules: memberAddressingRules,
+      activeSender: activeDocSender,
     );
     final accText = accompanyingMessages.isEmpty
         ? '(Không có câu hỏi kèm theo trước/sau khi gửi tệp)'
@@ -869,6 +1142,7 @@ Yêu cầu soạn 1 câu trả lời Zalo tự nhiên, ngắn gọn, rõ ý bằ
 2. Nếu không có câu hỏi cụ thể: TÓM TẮT ngắn gọn nội dung chính của tài liệu và NHẤN MẠNH rõ các điểm liên quan đến Tôi (mình), đối phương (họ), hoặc cơ quan/trường học chung (hạn nộp, việc cần làm, tên người/tổ liên quan).
 3. Dùng đúng cách xưng hô tự nhiên với đối phương theo vai trò/kịch bản: $autoReplyInstruction
 4. Nếu trong nhóm đông người và tài liệu hoàn toàn không cần Tôi phải phản hồi (chỉ là thông báo một chiều đã rõ, không ai hỏi hay gọi tên Tôi), trả về đúng chuỗi NO_REPLY.
+5. HẠN CHẾ TỐI ĐA CÂU HỨA HẸN: Giải quyết trực tiếp yêu cầu/câu hỏi dựa trên nội dung tệp và dữ liệu hiện có (nêu thẳng số liệu, hạn nộp, đầu việc liên quan hoặc hoàn thiện luôn nội dung họ nhờ); TUYỆT ĐỐI tránh đáp kiểu chung chung "đã nhận được file, để mình kiểm tra lại/xử lý sau".
 ''';
 
     final callResult = await _callTextWithFallback(
