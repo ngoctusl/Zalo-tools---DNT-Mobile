@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
@@ -160,6 +161,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _applyQuickControlsFromNative(Map<String, bool> state) async {
+    if (state['notifMuted'] == true) {
+      unawaited(_reminderService.cancelAllUrgentChains());
+    }
     final paused = state['autoReplyPaused'] == true;
     if (settings.globalAutoReplyPaused != paused) {
       settings = settings.copyWith(globalAutoReplyPaused: paused);
@@ -175,6 +179,74 @@ class AppController extends ChangeNotifier {
         await PhoneZaloListenerService.instance.consumePendingOpenTarget();
     if (pendingTarget != null) {
       _handleOpenQuickTarget(pendingTarget);
+    }
+    await syncBackgroundCompletedItems();
+  }
+
+  Future<void> syncBackgroundCompletedItems() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final dirty = prefs.getBool('zalo_ai_bg_action_dirty') ?? false;
+      if (!dirty) return;
+      await prefs.setBool('zalo_ai_bg_action_dirty', false);
+      tasks = await _storage.loadTasks();
+      reminders = await _storage.loadReminders();
+      await _reminderService.rescheduleAll(reminders, settings);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> completeItemFromNotification({
+    String? reminderId,
+    String? taskId,
+    String? targetName,
+    String? title,
+    int? notificationId,
+  }) async {
+    final normTarget = (targetName ?? '').trim().toLowerCase();
+    final normTitle = (title ?? '').trim().toLowerCase();
+    var remChanged = false;
+    reminders = reminders.map((r) {
+      final idMatch = reminderId != null && reminderId.isNotEmpty && r.id == reminderId;
+      final notifMatch = notificationId != null && r.notificationId == notificationId;
+      final rt = r.title.trim().toLowerCase();
+      final rs = r.sourceTarget.trim().toLowerCase();
+      final textMatch = normTitle.isNotEmpty &&
+          (rt == normTitle || rt.contains(normTitle) || normTitle.contains(rt)) &&
+          (normTarget.isEmpty || rs == normTarget);
+      if (idMatch || notifMatch || textMatch) {
+        remChanged = true;
+        unawaited(_reminderService.cancelReminder(r.notificationId, sourceTarget: r.sourceTarget));
+        return r.copyWith(status: ReminderStatus.completed, enabled: false);
+      }
+      return r;
+    }).toList();
+    if (remChanged) {
+      await _storage.saveReminders(reminders);
+    }
+
+    var taskChanged = false;
+    tasks = tasks.map((t) {
+      final idMatch = taskId != null && taskId.isNotEmpty && t.id == taskId;
+      final tt = t.title.trim().toLowerCase();
+      final ts = t.sourceTarget.trim().toLowerCase();
+      final textMatch = normTitle.isNotEmpty &&
+          (tt == normTitle || tt.contains(normTitle) || normTitle.contains(tt)) &&
+          (normTarget.isEmpty || ts == normTarget);
+      if (idMatch || textMatch) {
+        taskChanged = true;
+        return t.copyWith(status: TaskStatus.done);
+      }
+      return t;
+    }).toList();
+    if (taskChanged) {
+      await _storage.saveTasks(tasks);
+    }
+    if (targetName != null && targetName.trim().isNotEmpty) {
+      await markTargetNotificationsRead(targetName);
+    }
+    if (remChanged || taskChanged) {
+      notifyListeners();
     }
   }
 
@@ -286,6 +358,23 @@ class AppController extends ChangeNotifier {
     };
     _reminderService.onAcknowledgeTarget = (targetName) {
       unawaited(markTargetNotificationsRead(targetName));
+    };
+    _reminderService.onCompleteFromNotification = ({
+      String? reminderId,
+      String? taskId,
+      String? targetName,
+      String? title,
+      int? notificationId,
+    }) {
+      unawaited(
+        completeItemFromNotification(
+          reminderId: reminderId,
+          taskId: taskId,
+          targetName: targetName,
+          title: title,
+          notificationId: notificationId,
+        ),
+      );
     };
     await _reminderService.initialize();
     await _reminderService.rescheduleAll(reminders, settings);
@@ -2034,6 +2123,7 @@ class AppController extends ChangeNotifier {
         body: summary,
         spokenText: spoken,
         sourceTarget: targetName,
+        taskId: urgentTasks.isNotEmpty ? urgentTasks.first.id : null,
         intervalMinutes: settings.urgentRepeatIntervalMinutes,
         speakVoice: allowVoice,
         speechRate: settings.ttsSpeechRate,

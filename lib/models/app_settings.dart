@@ -460,7 +460,7 @@ class AppSettings {
     this.ttsMaxStreamVolume = true,
     this.instantVoiceNotifyEnabled = true,
     this.smartVoiceSummaryEnabled = true,
-    this.urgentRepeatThreeTimes = true,
+    this.urgentRepeatThreeTimes = false,
     this.urgentRepeatIntervalMinutes = 2,
     this.keepPhoneZaloNotifications = true,
     this.autoOpenUnreadMonitored = true,
@@ -775,7 +775,7 @@ class AppSettings {
           json['instantVoiceNotifyEnabled'] as bool? ?? true,
       smartVoiceSummaryEnabled:
           json['smartVoiceSummaryEnabled'] as bool? ?? true,
-      urgentRepeatThreeTimes: json['urgentRepeatThreeTimes'] as bool? ?? true,
+      urgentRepeatThreeTimes: json['urgentRepeatThreeTimes'] as bool? ?? false,
       urgentRepeatIntervalMinutes:
           ((json['urgentRepeatIntervalMinutes'] as num?)?.toInt() ?? 2)
               .clamp(1, 30),

@@ -3212,6 +3212,16 @@ class ZaloKeepAliveActionReceiver : BroadcastReceiver() {{
             ZaloKeepAliveService.ACTION_TOGGLE_MUTE_NOTIF -> {{
                 val next = !ZaloKeepAliveService.isNotificationsTempMuted(appCtx)
                 ZaloKeepAliveService.setNotificationsTempMuted(appCtx, next)
+                if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    try {{
+                        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.activeNotifications?.forEach {{ sbn ->
+                            if (sbn.id != 9901) {{
+                                try {{ nm.cancel(sbn.tag, sbn.id) }} catch (_: Exception) {{}}
+                            }}
+                        }}
+                    }} catch (_: Exception) {{}}
+                }}
                 ZaloKeepAliveService.refreshNotification(appCtx)
                 MainActivity.dispatchQuickControlsChanged(appCtx)
                 Toast.makeText(

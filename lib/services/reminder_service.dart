@@ -4,8 +4,16 @@ import 'dart:io' show Platform;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+@pragma('vm:entry-point')
+Future<void> notificationTapBackground(NotificationResponse resp) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ReminderService.handleBackgroundNotificationAction(resp);
+}
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 import '../models/app_settings.dart';
@@ -23,6 +31,13 @@ class ReminderService {
   Timer? _foregroundTimer;
   void Function(String targetName, String snippet)? onNotificationTap;
   void Function(String targetName)? onAcknowledgeTarget;
+  void Function({
+    String? reminderId,
+    String? taskId,
+    String? targetName,
+    String? title,
+    int? notificationId,
+  })? onCompleteFromNotification;
   final List<Timer> _urgentVoiceTimers = [];
   final Map<String, List<Timer>> _urgentTimersByTarget = {};
   final Map<int, List<Timer>> _urgentTimersByBaseId = {};
@@ -64,35 +79,87 @@ class ReminderService {
     try {
       await _plugin.initialize(
         initSettings,
+        onDidReceiveBackgroundNotificationResponse: notificationTapBackground,
         onDidReceiveNotificationResponse: (resp) {
           final payload = resp.payload?.trim() ?? '';
           var target = '';
+          var title = '';
           var snippet = '';
           var spoken = '';
+          var reminderId = '';
+          var taskId = '';
           int? urgentBaseId;
+          int? notifBaseId;
           try {
             if (payload.startsWith('{')) {
               final map = jsonDecode(payload) as Map<String, dynamic>;
               target = (map['target'] ?? '').toString().trim();
+              title = (map['title'] ?? '').toString().trim();
               snippet = (map['snippet'] ?? '').toString().trim();
               spoken = (map['spoken'] ?? '').toString().trim();
+              reminderId = (map['reminderId'] ?? '').toString().trim();
+              taskId = (map['taskId'] ?? '').toString().trim();
               urgentBaseId = (map['urgentBaseId'] as num?)?.toInt();
+              notifBaseId = (map['notificationId'] as num?)?.toInt();
             }
           } catch (_) {}
 
           if (resp.actionId == 'ack_read') {
             acknowledgeNotification(
               targetName: target,
-              baseUrgentId: urgentBaseId,
+              baseUrgentId: urgentBaseId ?? notifBaseId,
             );
+            if (notifBaseId != null) {
+              cancelReminder(notifBaseId, sourceTarget: target);
+            }
+            if (resp.id != null) {
+              try {
+                _plugin.cancel(resp.id!);
+              } catch (_) {}
+            }
+            return;
+          }
+
+          if (resp.actionId == 'mark_done') {
+            acknowledgeNotification(
+              targetName: target,
+              baseUrgentId: urgentBaseId ?? notifBaseId,
+            );
+            if (notifBaseId != null) {
+              cancelReminder(notifBaseId, sourceTarget: target);
+            }
+            if (resp.id != null) {
+              try {
+                _plugin.cancel(resp.id!);
+              } catch (_) {}
+            }
+            if (onCompleteFromNotification != null) {
+              onCompleteFromNotification!.call(
+                reminderId: reminderId.isNotEmpty ? reminderId : null,
+                taskId: taskId.isNotEmpty ? taskId : null,
+                targetName: target.isNotEmpty ? target : null,
+                title: title.isNotEmpty ? title : null,
+                notificationId: notifBaseId,
+              );
+            } else {
+              unawaited(
+                _persistCompletedInPrefs(
+                  reminderId: reminderId,
+                  taskId: taskId,
+                  targetName: target,
+                  title: title,
+                ),
+              );
+            }
             return;
           }
 
           if (resp.actionId == 'temp_mute') {
             acknowledgeNotification(
               targetName: target,
-              baseUrgentId: urgentBaseId,
+              baseUrgentId: urgentBaseId ?? notifBaseId,
             );
+            unawaited(cancelAllUrgentChains());
             try {
               _nativeTtsChannel.invokeMethod('setNotificationsTempMuted', {'muted': true});
             } catch (_) {}
@@ -132,6 +199,143 @@ class ReminderService {
 
     _startForegroundVoiceWatcher();
     _initialized = true;
+  }
+
+  /// Xử lý nút "✓ Đã xem", "✅ Hoàn thành", "🔕 Tắt TB" ngay ở nền khi app đang đóng
+  static Future<void> handleBackgroundNotificationAction(
+    NotificationResponse resp,
+  ) async {
+    final payload = resp.payload?.trim() ?? '';
+    var target = '';
+    var title = '';
+    var reminderId = '';
+    var taskId = '';
+    int? urgentBaseId;
+    int? notifBaseId;
+    try {
+      if (payload.startsWith('{')) {
+        final map = jsonDecode(payload) as Map<String, dynamic>;
+        target = (map['target'] ?? '').toString().trim();
+        title = (map['title'] ?? '').toString().trim();
+        reminderId = (map['reminderId'] ?? '').toString().trim();
+        taskId = (map['taskId'] ?? '').toString().trim();
+        urgentBaseId = (map['urgentBaseId'] as num?)?.toInt();
+        notifBaseId = (map['notificationId'] as num?)?.toInt();
+      }
+    } catch (_) {}
+
+    final plugin = FlutterLocalNotificationsPlugin();
+    final idsToCancel = <int>{};
+    if (resp.id != null) idsToCancel.add(resp.id!);
+    if (urgentBaseId != null) {
+      for (var k = 0; k < 4; k++) {
+        idsToCancel.add(urgentBaseId + k);
+      }
+    }
+    if (notifBaseId != null) {
+      for (var k = 0; k < 4; k++) {
+        idsToCancel.add(notifBaseId + k);
+      }
+    }
+    for (final id in idsToCancel) {
+      try {
+        await plugin.cancel(id);
+      } catch (_) {}
+    }
+
+    try {
+      await _nativeTtsChannel.invokeMethod('stopTts');
+    } catch (_) {}
+
+    if (resp.actionId == 'mark_done') {
+      await _persistCompletedInPrefs(
+        reminderId: reminderId,
+        taskId: taskId,
+        targetName: target,
+        title: title,
+      );
+    } else if (resp.actionId == 'temp_mute') {
+      try {
+        await _nativeTtsChannel
+            .invokeMethod('setNotificationsTempMuted', {'muted': true});
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _persistCompletedInPrefs({
+    required String reminderId,
+    required String taskId,
+    required String targetName,
+    required String title,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final normTarget = targetName.trim().toLowerCase();
+      final normTitle = title.trim().toLowerCase();
+      var changed = false;
+
+      final remRaw = prefs.getString('zalo_ai_reminders_v1');
+      if (remRaw != null && remRaw.isNotEmpty) {
+        final decoded = jsonDecode(remRaw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final id = (item['id'] ?? '').toString().trim();
+              final t = (item['title'] ?? '').toString().trim().toLowerCase();
+              final src =
+                  (item['sourceTarget'] ?? '').toString().trim().toLowerCase();
+              final idMatch = reminderId.isNotEmpty && id == reminderId;
+              final textMatch = normTitle.isNotEmpty &&
+                  (t == normTitle ||
+                      t.contains(normTitle) ||
+                      normTitle.contains(t)) &&
+                  (normTarget.isEmpty || src == normTarget);
+              if (idMatch || textMatch) {
+                item['status'] = 'completed';
+                item['enabled'] = false;
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            await prefs.setString('zalo_ai_reminders_v1', jsonEncode(decoded));
+          }
+        }
+      }
+
+      var taskChanged = false;
+      final taskRaw = prefs.getString('zalo_ai_tasks_v1');
+      if (taskRaw != null && taskRaw.isNotEmpty) {
+        final decoded = jsonDecode(taskRaw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final id = (item['id'] ?? '').toString().trim();
+              final t = (item['title'] ?? '').toString().trim().toLowerCase();
+              final src =
+                  (item['sourceTarget'] ?? '').toString().trim().toLowerCase();
+              final idMatch = taskId.isNotEmpty && id == taskId;
+              final textMatch = normTitle.isNotEmpty &&
+                  (t == normTitle ||
+                      t.contains(normTitle) ||
+                      normTitle.contains(t)) &&
+                  (normTarget.isEmpty || src == normTarget);
+              if (idMatch || textMatch) {
+                item['status'] = 'done';
+                taskChanged = true;
+              }
+            }
+          }
+          if (taskChanged) {
+            await prefs.setString('zalo_ai_tasks_v1', jsonEncode(decoded));
+          }
+        }
+      }
+
+      if (changed || taskChanged) {
+        await prefs.setBool('zalo_ai_bg_action_dirty', true);
+      }
+    } catch (_) {}
   }
 
   Future<void> requestPluginPermissions() async {
@@ -353,13 +557,19 @@ class ReminderService {
           ? const [
               AndroidNotificationAction(
                 'ack_read',
-                '✓ Đã đọc',
+                '✓ Đã xem',
+                cancelNotification: true,
+                showsUserInterface: false,
+              ),
+              AndroidNotificationAction(
+                'mark_done',
+                '✅ Hoàn thành',
                 cancelNotification: true,
                 showsUserInterface: false,
               ),
               AndroidNotificationAction(
                 'temp_mute',
-                'Tạm tắt T.báo',
+                '🔕 Tắt TB',
                 cancelNotification: true,
                 showsUserInterface: false,
               ),
@@ -526,18 +736,48 @@ class ReminderService {
     }
   }
 
-  /// Thông báo 3 lần liên tiếp cho việc gấp (Lần 1 ngay lập tức, Lần 2 & 3 cách nhau intervalMinutes)
+  /// Hủy toàn bộ chuỗi nhắc việc gấp (2/3, 3/3) đang chờ hoặc đang hiển thị
+  Future<void> cancelAllUrgentChains() async {
+    for (final t in _urgentVoiceTimers) {
+      try {
+        t.cancel();
+      } catch (_) {}
+    }
+    _urgentVoiceTimers.clear();
+    _urgentTimersByTarget.clear();
+    final ids = <int>{..._urgentTimersByBaseId.keys, ..._urgentBaseIdByTarget.values};
+    _urgentTimersByBaseId.clear();
+    _urgentBaseIdByTarget.clear();
+    for (final baseId in ids) {
+      for (var k = 0; k < 4; k++) {
+        try {
+          await _plugin.cancel(baseId + k);
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Thông báo 3 lần liên tiếp cho việc gấp (Lần 1 ngay lập tức, Lần 2 & 3 cập nhật đè lên thẻ cũ để không chồng 3 thẻ)
   Future<void> notifyUrgentThreeTimes({
     required String title,
     required String body,
     required String spokenText,
     required String sourceTarget,
+    String? taskId,
+    String? reminderId,
     int intervalMinutes = 2,
     bool speakVoice = true,
     double speechRate = 0.48,
     double voiceVolume = 1.0,
   }) async {
     await initialize();
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final muted = await _nativeTtsChannel
+            .invokeMethod<bool>('isNotificationsTempMuted');
+        if (muted == true) return;
+      } catch (_) {}
+    }
     _speechRate = speechRate.clamp(0.25, 0.85);
     final safeGap = intervalMinutes.clamp(1, 30);
     final baseId = 950000 + ((DateTime.now().millisecondsSinceEpoch ~/ 1000) % 10000) * 4;
@@ -556,9 +796,12 @@ class ReminderService {
     }
     final basePayload = jsonEncode({
       'target': sourceTarget,
+      'title': title,
       'snippet': body,
       'spoken': spokenText,
       'urgentBaseId': baseId,
+      if (taskId != null && taskId.isNotEmpty) 'taskId': taskId,
+      if (reminderId != null && reminderId.isNotEmpty) 'reminderId': reminderId,
     });
 
     // Lần 1/3: phát ngay lập tức
@@ -595,26 +838,52 @@ class ReminderService {
         details: details,
         payload: jsonEncode({
           'target': sourceTarget,
+          'title': title,
           'snippet': body,
           'spoken': attemptSpoken,
           'urgentBaseId': baseId,
+          if (taskId != null && taskId.isNotEmpty) 'taskId': taskId,
+          if (reminderId != null && reminderId.isNotEmpty) 'reminderId': reminderId,
         }),
       );
 
-      if (speakVoice && spokenText.trim().isNotEmpty) {
-        final timer = Timer(Duration(minutes: k * safeGap), () {
-          if (isTargetAcknowledged(sourceTarget)) return;
-          speakVietnamese(
+      final prevNotifId = baseId + k - 1;
+      final curNotifId = baseId + k;
+      final timer = Timer(Duration(minutes: k * safeGap), () async {
+        // Tự xóa thẻ lần trước để không bao giờ xếp chồng 3 thẻ trùng nhau trên thanh thông báo
+        try {
+          await _plugin.cancel(prevNotifId);
+        } catch (_) {}
+        if (!kIsWeb && Platform.isAndroid) {
+          try {
+            final muted = await _nativeTtsChannel
+                .invokeMethod<bool>('isNotificationsTempMuted');
+            if (muted == true) {
+              try {
+                await _plugin.cancel(curNotifId);
+              } catch (_) {}
+              return;
+            }
+          } catch (_) {}
+        }
+        if (isTargetAcknowledged(sourceTarget)) {
+          try {
+            await _plugin.cancel(curNotifId);
+          } catch (_) {}
+          return;
+        }
+        if (speakVoice && spokenText.trim().isNotEmpty) {
+          await speakVietnamese(
             attemptSpoken,
             speechRate: _speechRate,
             volume: voiceVolume,
           );
-        });
-        _urgentVoiceTimers.add(timer);
-        _urgentTimersByBaseId.putIfAbsent(baseId, () => <Timer>[]).add(timer);
-        if (tKey.isNotEmpty) {
-          _urgentTimersByTarget.putIfAbsent(tKey, () => <Timer>[]).add(timer);
         }
+      });
+      _urgentVoiceTimers.add(timer);
+      _urgentTimersByBaseId.putIfAbsent(baseId, () => <Timer>[]).add(timer);
+      if (tKey.isNotEmpty) {
+        _urgentTimersByTarget.putIfAbsent(tKey, () => <Timer>[]).add(timer);
       }
     }
   }
@@ -726,7 +995,14 @@ class ReminderService {
         body: body,
         when: fireAt,
         details: details,
-        payload: item.alertMode.usesVoice ? body : '',
+        payload: jsonEncode({
+          'reminderId': item.id,
+          'notificationId': item.notificationId,
+          'target': item.sourceTarget,
+          'title': item.title,
+          'snippet': body,
+          'spoken': item.alertMode.usesVoice ? body : '',
+        }),
         matchComponents: matchComponents,
       );
       if (ok) anyScheduled = true;
