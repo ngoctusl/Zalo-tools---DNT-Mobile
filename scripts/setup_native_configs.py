@@ -3781,50 +3781,33 @@ class ZaloKeepAliveService : Service() {{
                 }}
                 val cancelPi = PendingIntent.getBroadcast(context, (notifId and 0x3FFF) * 3 + 3, cancelIntent, piFlags)
 
-                val res = context.resources
                 val pkg = context.packageName
-                val compactId = res.getIdentifier("layout_notif_alert_compact", "layout", pkg)
-                val expandedId = res.getIdentifier("layout_notif_alert_expanded", "layout", pkg)
-                if (compactId == 0 || expandedId == 0) return false
 
                 fun bindViews(rv: RemoteViews, isExpanded: Boolean) {{
-                    val titleId = res.getIdentifier("tv_alert_title", "id", pkg)
-                    val bodyId = res.getIdentifier("tv_alert_body", "id", pkg)
-                    val summaryId = res.getIdentifier("tv_alert_summary", "id", pkg)
-                    val muteBtnId = res.getIdentifier("btn_alert_mute", "id", pkg)
-                    val cancelBtnId = res.getIdentifier("btn_alert_cancel", "id", pkg)
-                    val doneBtnId = res.getIdentifier("btn_alert_done", "id", pkg)
-                    if (titleId != 0) rv.setTextViewText(titleId, title)
-                    if (bodyId != 0) rv.setTextViewText(bodyId, body)
-                    if (isExpanded && summaryId != 0) {{
+                    rv.setTextViewText(R.id.tv_alert_title, title)
+                    rv.setTextViewText(R.id.tv_alert_body, body)
+                    if (isExpanded) {{
                         if (summary.isNotBlank()) {{
-                            rv.setViewVisibility(summaryId, android.view.View.VISIBLE)
-                            rv.setTextViewText(summaryId, summary)
+                            rv.setViewVisibility(R.id.tv_alert_summary, android.view.View.VISIBLE)
+                            rv.setTextViewText(R.id.tv_alert_summary, summary)
                         }} else {{
-                            rv.setViewVisibility(summaryId, android.view.View.GONE)
+                            rv.setViewVisibility(R.id.tv_alert_summary, android.view.View.GONE)
                         }}
                     }}
-                    if (muteBtnId != 0) rv.setOnClickPendingIntent(muteBtnId, mutePi)
-                    if (cancelBtnId != 0) {{
-                        if (includeDone) {{
-                            rv.setViewVisibility(cancelBtnId, android.view.View.VISIBLE)
-                            rv.setOnClickPendingIntent(cancelBtnId, cancelPi)
-                        }} else {{
-                            rv.setViewVisibility(cancelBtnId, android.view.View.GONE)
-                        }}
-                    }}
-                    if (doneBtnId != 0) {{
-                        if (includeDone) {{
-                            rv.setViewVisibility(doneBtnId, android.view.View.VISIBLE)
-                            rv.setOnClickPendingIntent(doneBtnId, donePi)
-                        }} else {{
-                            rv.setViewVisibility(doneBtnId, android.view.View.GONE)
-                        }}
+                    rv.setOnClickPendingIntent(R.id.btn_alert_mute, mutePi)
+                    if (includeDone) {{
+                        rv.setViewVisibility(R.id.btn_alert_cancel, android.view.View.VISIBLE)
+                        rv.setOnClickPendingIntent(R.id.btn_alert_cancel, cancelPi)
+                        rv.setViewVisibility(R.id.btn_alert_done, android.view.View.VISIBLE)
+                        rv.setOnClickPendingIntent(R.id.btn_alert_done, donePi)
+                    }} else {{
+                        rv.setViewVisibility(R.id.btn_alert_cancel, android.view.View.GONE)
+                        rv.setViewVisibility(R.id.btn_alert_done, android.view.View.GONE)
                     }}
                 }}
 
-                val compactRv = RemoteViews(pkg, compactId)
-                val expandedRv = RemoteViews(pkg, expandedId)
+                val compactRv = RemoteViews(pkg, R.layout.layout_notif_alert_compact)
+                val expandedRv = RemoteViews(pkg, R.layout.layout_notif_alert_expanded)
                 bindViews(compactRv, false)
                 bindViews(expandedRv, true)
 
@@ -3833,6 +3816,7 @@ class ZaloKeepAliveService : Service() {{
                     .setContentTitle(title)
                     .setContentText(body)
                     .setContentIntent(openPi)
+                    .setStyle(NotificationCompat.DecoratedCustomViewStyle())
                     .setCustomContentView(compactRv)
                     .setCustomBigContentView(expandedRv)
                     .setCustomHeadsUpContentView(compactRv)
@@ -4703,27 +4687,27 @@ def configure_notification_bar_resources():
     (drawable_dir / "bg_notif_alert_btn_mute.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-        '    <solid android:color="#4064748B" />\n'
-        '    <stroke android:width="1dp" android:color="#8C94A3B8" />\n'
-        '    <corners android:radius="10dp" />\n'
+        '    <solid android:color="#D9334155" />\n'
+        '    <stroke android:width="1dp" android:color="#B394A3B8" />\n'
+        '    <corners android:radius="12dp" />\n'
         '</shape>\n',
         encoding="utf-8",
     )
     (drawable_dir / "bg_notif_alert_btn_cancel.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-        '    <solid android:color="#40FB7185" />\n'
-        '    <stroke android:width="1dp" android:color="#8CFDA4AF" />\n'
-        '    <corners android:radius="10dp" />\n'
+        '    <solid android:color="#D9BE123C" />\n'
+        '    <stroke android:width="1dp" android:color="#B3FDA4AF" />\n'
+        '    <corners android:radius="12dp" />\n'
         '</shape>\n',
         encoding="utf-8",
     )
     (drawable_dir / "bg_notif_alert_btn_done.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-        '    <solid android:color="#4010B981" />\n'
-        '    <stroke android:width="1dp" android:color="#8C6EE7B7" />\n'
-        '    <corners android:radius="10dp" />\n'
+        '    <solid android:color="#D9047857" />\n'
+        '    <stroke android:width="1dp" android:color="#B36EE7B7" />\n'
+        '    <corners android:radius="12dp" />\n'
         '</shape>\n',
         encoding="utf-8",
     )
@@ -4733,17 +4717,15 @@ def configure_notification_bar_resources():
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingStart="10dp"
-    android:paddingEnd="10dp"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp">
+    android:paddingTop="1dp"
+    android:paddingBottom="1dp">
 
     <TextView
         android:id="@+id/tv_alert_title"
+        style="@style/TextAppearance.Compat.Notification.Title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Thông báo Zalo Tools"
-        android:textColor="#FFFFFF"
         android:textSize="12.5sp"
         android:textStyle="bold"
         android:maxLines="1"
@@ -4751,11 +4733,11 @@ def configure_notification_bar_resources():
 
     <TextView
         android:id="@+id/tv_alert_body"
+        style="@style/TextAppearance.Compat.Notification.Line2"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="1dp"
         android:text=""
-        android:textColor="#E2E8F0"
         android:textSize="11sp"
         android:maxLines="1"
         android:ellipsize="end" />
@@ -4775,7 +4757,7 @@ def configure_notification_bar_resources():
             android:background="@drawable/bg_notif_alert_btn_mute"
             android:gravity="center"
             android:text="🔕 Tắt báo"
-            android:textColor="#F1F5F9"
+            android:textColor="#FFFFFF"
             android:textSize="10.5sp"
             android:textStyle="bold"
             android:maxLines="1"
@@ -4790,7 +4772,7 @@ def configure_notification_bar_resources():
             android:background="@drawable/bg_notif_alert_btn_cancel"
             android:gravity="center"
             android:text="❌ Hủy hẹn"
-            android:textColor="#FFE4E6"
+            android:textColor="#FFFFFF"
             android:textSize="10.5sp"
             android:textStyle="bold"
             android:maxLines="1"
@@ -4804,8 +4786,8 @@ def configure_notification_bar_resources():
             android:layout_marginStart="5dp"
             android:background="@drawable/bg_notif_alert_btn_done"
             android:gravity="center"
-            android:text="✅ Hoàn thành"
-            android:textColor="#D1FAE5"
+            android:text="✅ Xong"
+            android:textColor="#FFFFFF"
             android:textSize="10.5sp"
             android:textStyle="bold"
             android:maxLines="1"
@@ -4823,10 +4805,8 @@ def configure_notification_bar_resources():
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:paddingStart="10dp"
-    android:paddingEnd="10dp"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp">
+    android:paddingTop="1dp"
+    android:paddingBottom="1dp">
 
     <LinearLayout
         android:layout_width="0dp"
