@@ -482,6 +482,186 @@ class MainActivity : FlutterActivity() {{
         }}
     }}
 
+    private data class TtsQueueItem(
+        val text: String,
+        val volume: Float,
+        val speechRate: Float,
+        val streamName: String,
+        val boostDb: Int,
+        val maxStreamVolume: Boolean
+    )
+
+    private val ttsQueue = java.util.ArrayDeque<TtsQueueItem>()
+    private var isTtsSpeaking: Boolean = false
+    private var currentTtsText: String = ""
+    private var ttsWatchdog: Runnable? = null
+
+    private fun clearTtsQueueAndStop() {{
+        ttsQueue.clear()
+        isTtsSpeaking = false
+        currentTtsText = ""
+        ttsWatchdog?.let {{ mainHandler.removeCallbacks(it) }}
+        ttsWatchdog = null
+        cleanupTtsPlayback()
+        try {{ nativeTts?.stop() }} catch (_: Exception) {{}}
+    }}
+
+    private fun finishCurrentTtsAndAdvance() {{
+        ttsWatchdog?.let {{ mainHandler.removeCallbacks(it) }}
+        ttsWatchdog = null
+        cleanupTtsPlayback()
+        isTtsSpeaking = false
+        currentTtsText = ""
+        if (ttsQueue.isNotEmpty()) {{
+            mainHandler.postDelayed({{ playNextTtsInQueue() }}, 350L)
+        }}
+    }}
+
+    private fun playNextTtsInQueue() {{
+        if (isTtsSpeaking) return
+        val item = ttsQueue.pollFirst() ?: return
+        val ttsEngine = nativeTts
+        if (ttsEngine == null || !nativeTtsReady) {{
+            ttsQueue.addFirst(item)
+            return
+        }}
+        isTtsSpeaking = true
+        currentTtsText = item.text
+        val wd = Runnable {{
+            if (isTtsSpeaking) {{
+                finishCurrentTtsAndAdvance()
+            }}
+        }}
+        ttsWatchdog?.let {{ mainHandler.removeCallbacks(it) }}
+        ttsWatchdog = wd
+        mainHandler.postDelayed(wd, 45000L)
+
+        try {{
+            cleanupTtsPlayback()
+            val (usage, streamType) = resolveAudioStreamConfig(item.streamName)
+            val safeVol = item.volume.coerceIn(0.05f, 1.0f)
+            val safeBoost = item.boostDb.coerceIn(0, 15)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(usage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            ttsEngine.setAudioAttributes(attrs)
+            ttsEngine.language = Locale("vi", "VN")
+            ttsEngine.setSpeechRate((item.speechRate * 2.0f).coerceIn(0.5f, 1.8f))
+            ttsEngine.setPitch(1.0f)
+            val params = Bundle()
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol)
+            params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
+
+            val directFallback = {{
+                try {{
+                    val fgUttId = "zalo_fg_${{System.currentTimeMillis()}}"
+                    ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
+                        override fun onStart(utteranceId: String?) {{}}
+                        override fun onDone(utteranceId: String?) {{
+                            if (utteranceId == fgUttId) {{
+                                mainHandler.post {{ finishCurrentTtsAndAdvance() }}
+                            }}
+                        }}
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {{
+                            if (utteranceId == fgUttId) {{
+                                mainHandler.post {{ finishCurrentTtsAndAdvance() }}
+                            }}
+                        }}
+                    }})
+                    val spRes = ttsEngine.speak(item.text, TextToSpeech.QUEUE_FLUSH, params, fgUttId)
+                    if (spRes != TextToSpeech.SUCCESS) {{
+                        finishCurrentTtsAndAdvance()
+                    }}
+                }} catch (_: Exception) {{
+                    finishCurrentTtsAndAdvance()
+                }}
+            }}
+
+            if (safeBoost <= 0 && !item.maxStreamVolume) {{
+                directFallback()
+            }} else {{
+                val uttId = "zalo_wav_${{System.currentTimeMillis()}}"
+                val wavFile = File(cacheDir, "$uttId.wav")
+                activeTtsWavFile = wavFile
+                ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
+                    override fun onStart(utteranceId: String?) {{}}
+                    override fun onDone(utteranceId: String?) {{
+                        if (utteranceId != uttId) return
+                        mainHandler.post {{
+                            if (!wavFile.exists() || wavFile.length() < 64L) {{
+                                directFallback()
+                                return@post
+                            }}
+                            try {{
+                                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                if (am != null) {{
+                                    if (item.maxStreamVolume) {{
+                                        try {{
+                                            savedStreamType = streamType
+                                            savedStreamVol = am.getStreamVolume(streamType)
+                                            val maxV = am.getStreamMaxVolume(streamType)
+                                            am.setStreamVolume(streamType, maxV, 0)
+                                        }} catch (_: Exception) {{}}
+                                    }}
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                            .setAudioAttributes(attrs)
+                                            .build()
+                                        ttsFocusRequest = req
+                                        try {{ am.requestAudioFocus(req) }} catch (_: Exception) {{}}
+                                    }}
+                                }}
+                                val mp = MediaPlayer()
+                                ttsMediaPlayer = mp
+                                mp.setAudioAttributes(attrs)
+                                mp.setDataSource(wavFile.absolutePath)
+                                mp.setVolume(safeVol, safeVol)
+                                mp.setOnCompletionListener {{
+                                    finishCurrentTtsAndAdvance()
+                                }}
+                                mp.setOnErrorListener {{ _, _, _ ->
+                                    finishCurrentTtsAndAdvance()
+                                    true
+                                }}
+                                mp.prepare()
+                                if (safeBoost > 0) {{
+                                    try {{
+                                        val le = LoudnessEnhancer(mp.audioSessionId)
+                                        le.setTargetGain(safeBoost * 100)
+                                        le.enabled = true
+                                        ttsLoudnessEnhancer = le
+                                    }} catch (_: Exception) {{}}
+                                }}
+                                mp.start()
+                            }} catch (_: Exception) {{
+                                cleanupTtsPlayback()
+                                directFallback()
+                            }}
+                        }}
+                    }}
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {{
+                        if (utteranceId == uttId) {{
+                            mainHandler.post {{
+                                cleanupTtsPlayback()
+                                directFallback()
+                            }}
+                        }}
+                    }}
+                }})
+                val res = ttsEngine.synthesizeToFile(item.text, params, wavFile, uttId)
+                if (res != TextToSpeech.SUCCESS) {{
+                    cleanupTtsPlayback()
+                    directFallback()
+                }}
+            }}
+        }} catch (_: Exception) {{
+            finishCurrentTtsAndAdvance()
+        }}
+    }}
+
     private fun speakViaNativeTts(
         text: String,
         volume: Float,
@@ -492,133 +672,29 @@ class MainActivity : FlutterActivity() {{
     ) {{
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val doSpeak = {{
-            try {{
-                val ttsEngine = nativeTts
-                if (ttsEngine != null && nativeTtsReady) {{
-                    cleanupTtsPlayback()
-                    ttsEngine.stop()
-                    val (usage, streamType) = resolveAudioStreamConfig(streamName)
-                    val safeVol = volume.coerceIn(0.05f, 1.0f)
-                    val safeBoost = boostDb.coerceIn(0, 15)
-                    val attrs = AudioAttributes.Builder()
-                        .setUsage(usage)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                    ttsEngine.setAudioAttributes(attrs)
-                    ttsEngine.language = Locale("vi", "VN")
-                    ttsEngine.setSpeechRate((speechRate * 2.0f).coerceIn(0.5f, 1.8f))
-                    ttsEngine.setPitch(1.0f)
-                    val params = Bundle()
-                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol)
-                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
-
-                    val directFallback = {{
-                        try {{
-                            ttsEngine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "zalo_fg_${{System.currentTimeMillis()}}")
-                        }} catch (_: Exception) {{}}
-                    }}
-
-                    if (safeBoost <= 0 && !maxStreamVolume) {{
-                        directFallback()
-                    }} else {{
-                        val uttId = "zalo_wav_${{System.currentTimeMillis()}}"
-                        val wavFile = File(cacheDir, "$uttId.wav")
-                        activeTtsWavFile = wavFile
-                        ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
-                            override fun onStart(utteranceId: String?) {{}}
-                            override fun onDone(utteranceId: String?) {{
-                                if (utteranceId != uttId) return
-                                mainHandler.post {{
-                                    if (!wavFile.exists() || wavFile.length() < 64L) {{
-                                        directFallback()
-                                        return@post
-                                    }}
-                                    try {{
-                                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                                        if (am != null) {{
-                                            if (maxStreamVolume) {{
-                                                try {{
-                                                    savedStreamType = streamType
-                                                    savedStreamVol = am.getStreamVolume(streamType)
-                                                    val maxV = am.getStreamMaxVolume(streamType)
-                                                    am.setStreamVolume(streamType, maxV, 0)
-                                                }} catch (_: Exception) {{}}
-                                            }}
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                                                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                                                    .setAudioAttributes(attrs)
-                                                    .build()
-                                                ttsFocusRequest = req
-                                                try {{ am.requestAudioFocus(req) }} catch (_: Exception) {{}}
-                                            }}
-                                        }}
-                                        val mp = MediaPlayer()
-                                        ttsMediaPlayer = mp
-                                        mp.setAudioAttributes(attrs)
-                                        mp.setDataSource(wavFile.absolutePath)
-                                        mp.setVolume(safeVol, safeVol)
-                                        mp.setOnCompletionListener {{
-                                            cleanupTtsPlayback()
-                                        }}
-                                        mp.setOnErrorListener {{ _, _, _ ->
-                                            cleanupTtsPlayback()
-                                            true
-                                        }}
-                                        mp.prepare()
-                                        if (safeBoost > 0) {{
-                                            try {{
-                                                val le = LoudnessEnhancer(mp.audioSessionId)
-                                                le.setTargetGain(safeBoost * 100)
-                                                le.enabled = true
-                                                ttsLoudnessEnhancer = le
-                                            }} catch (_: Exception) {{}}
-                                        }}
-                                        mp.start()
-                                    }} catch (_: Exception) {{
-                                        cleanupTtsPlayback()
-                                        directFallback()
-                                    }}
-                                }}
-                            }}
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(utteranceId: String?) {{
-                                if (utteranceId == uttId) {{
-                                    mainHandler.post {{
-                                        cleanupTtsPlayback()
-                                        directFallback()
-                                    }}
-                                }}
-                            }}
-                        }})
-                        val res = ttsEngine.synthesizeToFile(clean, params, wavFile, uttId)
-                        if (res != TextToSpeech.SUCCESS) {{
-                            cleanupTtsPlayback()
-                            directFallback()
+        mainHandler.post {{
+            if (clean == currentTtsText || ttsQueue.peekLast()?.text == clean) {{
+                return@post
+            }}
+            while (ttsQueue.size >= 6) {{
+                ttsQueue.pollFirst()
+            }}
+            ttsQueue.addLast(
+                TtsQueueItem(clean, volume, speechRate, streamName, boostDb, maxStreamVolume)
+            )
+            if (nativeTts == null) {{
+                try {{
+                    nativeTts = TextToSpeech(applicationContext) {{ status ->
+                        if (status == TextToSpeech.SUCCESS) {{
+                            nativeTtsReady = true
+                            try {{ nativeTts?.language = Locale("vi", "VN") }} catch (_: Exception) {{}}
+                            mainHandler.post {{ playNextTtsInQueue() }}
                         }}
                     }}
-                }}
-            }} catch (_: Exception) {{}}
-        }}
-        if (nativeTts == null) {{
-            pendingTtsSpeak = doSpeak
-            try {{
-                nativeTts = TextToSpeech(applicationContext) {{ status ->
-                    if (status == TextToSpeech.SUCCESS) {{
-                        nativeTtsReady = true
-                        try {{ nativeTts?.language = Locale("vi", "VN") }} catch (_: Exception) {{}}
-                        val pending = pendingTtsSpeak
-                        pendingTtsSpeak = null
-                        pending?.invoke()
-                    }}
-                }}
-            }} catch (_: Exception) {{
-                pendingTtsSpeak = null
+                }} catch (_: Exception) {{}}
+            }} else if (nativeTtsReady && !isTtsSpeaking) {{
+                playNextTtsInQueue()
             }}
-        }} else if (!nativeTtsReady) {{
-            pendingTtsSpeak = doSpeak
-        }} else {{
-            doSpeak()
         }}
     }}
 
@@ -1402,8 +1478,7 @@ class MainActivity : FlutterActivity() {{
                 }}
                 "stopTts" -> {{
                     pendingTtsSpeak = null
-                    cleanupTtsPlayback()
-                    try {{ nativeTts?.stop() }} catch (_: Exception) {{}}
+                    mainHandler.post {{ clearTtsQueueAndStop() }}
                     result.success(true)
                 }}
                 "showSimulatedBubble" -> {{

@@ -2229,6 +2229,28 @@ class AppController extends ChangeNotifier {
     return out;
   }
 
+  String _buildIncomingVoiceLead(
+    MonitoredTarget target,
+    List<ZaloMessage> incoming,
+  ) {
+    final others = incoming
+        .where((m) => !m.isSelf && m.text.trim().isNotEmpty)
+        .toList();
+    if (others.isEmpty) return '';
+    final latest = others.last;
+    var text = latest.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (text.length > 150) {
+      text = '${text.substring(0, 150)}...';
+    }
+    if (target.isGroup) {
+      final sender = latest.sender.trim();
+      return sender.isNotEmpty
+          ? 'Nhóm ${target.name}, $sender vừa nhắn: $text'
+          : 'Nhóm ${target.name} vừa nhắn: $text';
+    }
+    return '${target.name} vừa nhắn: $text';
+  }
+
   String _normalizeAssistantPronouns(String raw) {
     return raw
         .replaceAll(RegExp(r'\b(nhắn|gửi(?:\s+tin(?:\s+nhắn)?)?|báo|hỏi|nói)\s+cho\s+cháu\b', caseSensitive: false), r'$1 cho bạn')
@@ -2295,9 +2317,10 @@ class AppController extends ChangeNotifier {
             ? MessageImportance.high
             : importance;
 
+    final hasSpokenReply = spokenReplySuffix.trim().isNotEmpty;
     final threshold =
         matchedTarget?.minNotifyImportance ?? settings.minNotifyImportance;
-    if (!threshold.allows(effectiveImportance)) {
+    if (!threshold.allows(effectiveImportance) && !hasSpokenReply) {
       statusLog =
           '$srcQuote: tin mức ${effectiveImportance.shortLabel} (dưới ngưỡng "${threshold.shortLabel}", bỏ qua thông báo).';
       notifyListeners();
@@ -2322,10 +2345,16 @@ class AppController extends ChangeNotifier {
           ? voiceSummary.trim()
           : defaultSpoken,
     );
-    final baseSpoken = _sanitizeVoiceText(
+    var baseSpoken = _sanitizeVoiceText(
       rawBaseSpoken,
-      allowReplyMention: allowReplySpoken,
+      allowReplyMention: false,
     );
+    final cleanFallback = (fallbackSpoken ?? '').trim();
+    if (baseSpoken.isEmpty ||
+        RegExp(r'^(đã|tôi đã)\s+(tự động\s+)?trả lời', caseSensitive: false)
+            .hasMatch(baseSpoken)) {
+      baseSpoken = cleanFallback.isNotEmpty ? cleanFallback : defaultSpoken;
+    }
     final cleanReplySuffix = allowReplySpoken ? spokenReplySuffix.trim() : '';
     final spoken = cleanReplySuffix.isNotEmpty
         ? (baseSpoken.isNotEmpty ? '$baseSpoken. $cleanReplySuffix' : cleanReplySuffix)
@@ -2843,6 +2872,7 @@ class AppController extends ChangeNotifier {
           targetName: target.name,
           summary: result.summary,
           voiceSummary: result.voiceSummary,
+          fallbackSpoken: _buildIncomingVoiceLead(target, batch),
           newTasks: result.tasks,
           newReminders: result.reminders,
           alertLevel: target.alertLevel,
@@ -3498,6 +3528,10 @@ class AppController extends ChangeNotifier {
           targetName: targetName,
           summary: result.summary,
           voiceSummary: result.voiceSummary,
+          fallbackSpoken: _buildIncomingVoiceLead(
+            target,
+            unansweredNewIncoming.isNotEmpty ? unansweredNewIncoming : batchForAi,
+          ),
           newTasks: result.tasks,
           newReminders: result.reminders,
           alertLevel: target.alertLevel,
@@ -4275,9 +4309,14 @@ class AppController extends ChangeNotifier {
     }
     final mentionedPeople =
         LocalSearchService.extractMentionedPeople(incomingCombined);
+    final isDocumentQuestion = RegExp(
+      r'(công văn|văn bản|tài liệu|quyết định|kế hoạch|hướng dẫn|tờ trình|biểu mẫu|mẫu|file|pdf|word|excel|báo cáo|thông báo mới)',
+      caseSensitive: false,
+    ).hasMatch(incomingCombined);
     final isSchoolOrWorkQuestion = mentionedPeople.isNotEmpty ||
+        isDocumentQuestion ||
         RegExp(
-          r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này|tuần trước|tuần rồi|tháng trước|tháng rồi|thời điểm này|gần đây|dạo này|tổng kết|hoạt động|sự kiện|có tin gì|năm ngoái|đ/c|đồng chí|nhắn gì|gửi gì|vụ gì|chuyện gì|tình hình|thông báo)',
+          r'(trường|thcs|lịch|họp|thi đua|báo cáo|công văn|kế hoạch|nghỉ|dạy|lớp|học sinh|tổ|chuyên môn|giáo viên|\bgv\b|bgh|công đoàn|chi bộ|nộp|hạn|phụ huynh|điểm|thi|kiểm tra|cơ quan|hôm nay|ngày mai|tuần này|tuần trước|tuần rồi|tháng trước|tháng rồi|thời điểm này|gần đây|dạo này|tổng kết|hoạt động|sự kiện|có tin gì|việc gì|năm ngoái|đ/c|đồng chí|nhắn gì|gửi gì|vụ gì|chuyện gì|tình hình|thông báo)',
           caseSensitive: false,
         ).hasMatch(incomingCombined);
     final allowedIds = target.allowedSharedSourceIds.toSet();
@@ -4312,11 +4351,8 @@ class AppController extends ChangeNotifier {
       if (mentionedPeople.isNotEmpty && s.isGroup && (s.isMonitored || s.isSharedSource)) {
         return true;
       }
-      if (isSchoolOrWorkQuestion && s.isMonitored && s.isGroup) {
-        final lowS = s.name.toLowerCase();
-        if (RegExp(r'(trường|thcs|gv|giáo viên|hội đồng|chuyên môn|tổ|bgh|công đoàn|chi bộ|lớp|phụ huynh|cơ quan|mb)').hasMatch(lowS)) {
-          return true;
-        }
+      if (isSchoolOrWorkQuestion && (s.isMonitored || s.isSharedSource) && s.isGroup) {
+        return true;
       }
       return false;
     }).toList();
@@ -4395,11 +4431,50 @@ class AppController extends ChangeNotifier {
       return id;
     }
 
-    const maxTotalChars = 7500;
+    const maxTotalChars = 8500;
     final queryText = incomingMessages
         .map((m) => '${m.sender} ${m.text}')
         .join(' ')
         .trim();
+
+    if (isSchoolOrWorkQuestion && (myPendingTasks.isNotEmpty || myPendingReminders.isNotEmpty)) {
+      buf.writeln('[VIỆC ĐANG CÓ THỰC TẾ HIỆN TẠI (ƯU TIÊN NÊU CỤ THỂ KHI ĐƯỢC HỎI)]:');
+      for (final tk in myPendingTasks) {
+        buf.writeln(
+            '- Việc: ${tk.title}${tk.deadline.isNotEmpty ? " (Hạn: ${tk.deadline})" : ""}${tk.sourceTarget.isNotEmpty ? " [Nhóm: ${tk.sourceTarget}]" : ""}');
+      }
+      for (final rm in myPendingReminders) {
+        final dt = rm.scheduledAt;
+        final dtStr =
+            '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')} ${dt.day}/${dt.month}';
+        buf.writeln('- Lịch: ${rm.title} lúc $dtStr${rm.description.isNotEmpty ? " (${rm.description})" : ""}');
+      }
+      buf.writeln();
+    }
+    if (isSchoolOrWorkQuestion && fileAnalyses.isNotEmpty) {
+      final allowedSourceNames = sources.map((s) => s.name.toLowerCase()).toSet();
+      final recentFiles = fileAnalyses
+          .where((f) =>
+              allowedSourceNames.isEmpty ||
+              allowedSourceNames.contains(f.sourceTarget.toLowerCase()) ||
+              f.isOfficialDocument)
+          .toList()
+        ..sort((a, b) => b.analyzedAt.compareTo(a.analyzedAt));
+      if (recentFiles.isNotEmpty) {
+        buf.writeln('[CÔNG VĂN / FILE TÀI LIỆU MỚI NHẤT ĐÃ NHẬN GẦN ĐÂY]:');
+        for (final f in recentFiles.take(isDocumentQuestion ? 6 : 4)) {
+          final dtTag =
+              '${f.analyzedAt.day.toString().padLeft(2, '0')}/${f.analyzedAt.month.toString().padLeft(2, '0')}';
+          final offTag = f.isOfficialDocument ? ' [CÔNG VĂN]' : '';
+          buf.writeln(
+              '- ($dtTag)$offTag "${f.fileName}" [từ ${f.sourceTarget}]: ${f.summary.trim()}');
+          if (f.keyPoints.isNotEmpty) {
+            buf.writeln('  Ý chính: ${f.keyPoints.take(3).join(" | ")}');
+          }
+        }
+        buf.writeln();
+      }
+    }
 
     if (mentionedPeople.isNotEmpty && sources.isNotEmpty) {
       final personHits = <ZaloMessage>[];
@@ -4512,8 +4587,7 @@ class AppController extends ChangeNotifier {
       // Bước 3: Chỉ tra cứu chi tiết vào đoạn chat gốc khi KHÔNG phải câu hỏi tổng quan
       // (hoặc khi nhóm đó chưa có bất kỳ tóm tắt phiên / tóm tắt tài liệu nào).
       List<ZaloMessage> selectedMsgs = <ZaloMessage>[];
-      final needRawDetail =
-          !isBroadOverview || (srcSessions.isEmpty && srcFiles.isEmpty);
+      final needRawDetail = true;
       if (needRawDetail) {
         if (!isBroadOverview) {
           selectedMsgs = await _localSearch.searchMessagesWithContext(

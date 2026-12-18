@@ -835,7 +835,7 @@ Chỉ trả về nội dung văn bản thuần bằng tiếng Việt rõ ràng, 
           '(Người dùng đã cho phép trích xuất thông tin từ các nhóm nguồn dưới đây để trả lời cho "$targetName". Quy tắc tra cứu bắt buộc:\n'
           '0. Các mục có nhãn [NHÓM CHUNG VỚI ...] là nhóm mà cả Tôi và đối phương đều là thành viên — hãy chủ động đối chiếu thông tin, thông báo, lịch và văn bản từ các nhóm chung đó để trả lời đúng ý cho đối phương.\n'
           '1. Phân biệt rõ đối tượng câu hỏi: nếu hỏi việc chung của trường/cơ quan thì tổng hợp lịch/thông báo chung đúng mốc thời gian; nếu hỏi việc liên quan đến chính người hỏi thì ưu tiên lọc mục có tên hoặc vai trò của người hỏi; nếu hỏi lịch/việc của Tôi thì đối chiếu hồ sơ cá nhân của Tôi.\n'
-          '2. Chỉ dùng thông tin có thật trong nguồn, KHÔNG suy diễn thêm và KHÔNG tiết lộ chuyện riêng tư không liên quan.\n'
+          '2. BẮT BUỘC DÙNG SỰ KIỆN/CÔNG VĂN/VIỆC CỤ THỂ CÓ THẬT trong nguồn (nêu rõ tên việc, tên file/công văn, người gửi, mốc hạn). TUYỆT ĐỐI KHÔNG BỊA CHUYỆN CHUNG CHUNG kiểu "đang làm hồ sơ cuối năm", "sửa máy tính", hay nói "chưa thấy có công văn/việc gì mới" khi dữ liệu bên dưới ĐÃ CÓ thông tin thực tế! Chỉ được báo chưa có khi đã kiểm tra hết danh sách mà thật sự không có mục nào liên quan.\n'
           '3. Nếu có mục "DANH SÁCH FILE / CÔNG VĂN CÓ SẴN ĐỂ GỬI KÈM" [DOC_x] và câu hỏi thực sự cần văn bản gốc, công văn, lịch công tác chi tiết hoặc biểu mẫu đính kèm, hãy điền mã [DOC_x] (tối đa 2 mã) vào trường attachFileIds của phần tử suggestedReplies tương ứng và nhắc nhẹ trong câu trả lời rằng mình gửi kèm văn bản):');
       contextBuf.writeln(sharedSourceContext.trim());
     }
