@@ -416,6 +416,9 @@ class AppSettings {
   final bool smartVoiceSummaryEnabled;
   final bool urgentRepeatThreeTimes;
   final int urgentRepeatCount;
+  final bool offlineSttEnabled;
+  final bool offlineSttAutoTranscribeVideos;
+  final bool autoInspectLinks;
   final int urgentRepeatIntervalMinutes;
   final bool keepPhoneZaloNotifications;
   final bool autoOpenUnreadMonitored;
@@ -463,6 +466,9 @@ class AppSettings {
     this.smartVoiceSummaryEnabled = true,
     this.urgentRepeatThreeTimes = false,
     this.urgentRepeatCount = 3,
+    this.offlineSttEnabled = true,
+    this.offlineSttAutoTranscribeVideos = false,
+    this.autoInspectLinks = true,
     this.urgentRepeatIntervalMinutes = 2,
     this.keepPhoneZaloNotifications = true,
     this.autoOpenUnreadMonitored = true,
@@ -585,6 +591,9 @@ class AppSettings {
     bool? smartVoiceSummaryEnabled,
     bool? urgentRepeatThreeTimes,
     int? urgentRepeatCount,
+    bool? offlineSttEnabled,
+    bool? offlineSttAutoTranscribeVideos,
+    bool? autoInspectLinks,
     int? urgentRepeatIntervalMinutes,
     bool? keepPhoneZaloNotifications,
     bool? autoOpenUnreadMonitored,
@@ -637,6 +646,10 @@ class AppSettings {
           urgentRepeatThreeTimes ?? this.urgentRepeatThreeTimes,
       urgentRepeatCount:
           (urgentRepeatCount ?? this.urgentRepeatCount).clamp(1, 5),
+      offlineSttEnabled: offlineSttEnabled ?? this.offlineSttEnabled,
+      offlineSttAutoTranscribeVideos:
+          offlineSttAutoTranscribeVideos ?? this.offlineSttAutoTranscribeVideos,
+      autoInspectLinks: autoInspectLinks ?? this.autoInspectLinks,
       urgentRepeatIntervalMinutes:
           urgentRepeatIntervalMinutes ?? this.urgentRepeatIntervalMinutes,
       keepPhoneZaloNotifications:
@@ -690,6 +703,9 @@ class AppSettings {
         'smartVoiceSummaryEnabled': smartVoiceSummaryEnabled,
         'urgentRepeatThreeTimes': urgentRepeatThreeTimes,
         'urgentRepeatCount': urgentRepeatCount,
+        'offlineSttEnabled': offlineSttEnabled,
+        'offlineSttAutoTranscribeVideos': offlineSttAutoTranscribeVideos,
+        'autoInspectLinks': autoInspectLinks,
         'urgentRepeatIntervalMinutes': urgentRepeatIntervalMinutes,
         'keepPhoneZaloNotifications': keepPhoneZaloNotifications,
         'autoOpenUnreadMonitored': autoOpenUnreadMonitored,
@@ -784,6 +800,10 @@ class AppSettings {
       urgentRepeatThreeTimes: json['urgentRepeatThreeTimes'] as bool? ?? false,
       urgentRepeatCount:
           ((json['urgentRepeatCount'] as num?)?.toInt() ?? 3).clamp(1, 5),
+      offlineSttEnabled: json['offlineSttEnabled'] as bool? ?? true,
+      offlineSttAutoTranscribeVideos:
+          json['offlineSttAutoTranscribeVideos'] as bool? ?? false,
+      autoInspectLinks: json['autoInspectLinks'] as bool? ?? true,
       urgentRepeatIntervalMinutes:
           ((json['urgentRepeatIntervalMinutes'] as num?)?.toInt() ?? 2)
               .clamp(1, 30),

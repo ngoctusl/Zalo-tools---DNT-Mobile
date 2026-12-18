@@ -6,6 +6,7 @@ import '../models/app_settings.dart';
 import '../models/knowledge_file.dart';
 import '../services/phone_zalo_listener_service.dart';
 import '../state/app_controller.dart';
+import '../services/offline_stt_service.dart';
 import '../theme/app_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -18,6 +19,11 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  OfflineSttStatus _sttStatus = const OfflineSttStatus();
+  bool _sttDownloading = false;
+  double _sttProgress = 0;
+  String _sttStage = '';
+  bool _sttTranscribing = false;
   late TextEditingController _promptCtrl;
   late TextEditingController _userFullNameCtrl;
   late TextEditingController _userAliasesCtrl;
@@ -55,6 +61,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    OfflineSttService.instance.getStatus().then((st) {
+      if (mounted) setState(() => _sttStatus = st);
+    });
     final s = widget.controller.settings;
     _promptCtrl = TextEditingController(text: s.systemPrompt);
     _userFullNameCtrl = TextEditingController(text: s.userFullName);
@@ -1841,6 +1850,345 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                     ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // 2B2. PHIÊN ÂM GIỌNG NÓI & VIDEO OFFLINE (0Đ)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            margin: EdgeInsets.zero,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: Icon(
+                Icons.graphic_eq_rounded,
+                color: _sttStatus.isReady
+                    ? const Color(0xFF059669)
+                    : AppTheme.primaryAdaptive,
+              ),
+              title: const Text(
+                'Phiên âm Giọng nói & Video Offline (0đ)',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              subtitle: Text(
+                _sttStatus.isReady
+                    ? 'Mô hình tiếng Việt sẵn sàng (${_sttStatus.sizeLabel}) • Tách âm từ mọi audio & video'
+                    : 'Chưa tải mô hình tiếng Việt (~74 MB) • Chạy 100% trên máy, không tốn API',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Dùng mô hình Zipformer tiếng Việt INT8 (sherpa-onnx) chạy thẳng trên chip điện thoại + Android MediaCodec tự tách âm thanh từ tin nhắn thoại (.m4a, .aac, .mp3, .ogg, .wav) và video (.mp4, .mkv, .mov, .webm).',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    if (_sttDownloading || _sttTranscribing) ...[
+                      LinearProgressIndicator(
+                        value: _sttDownloading ? _sttProgress : null,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _sttStage.isNotEmpty
+                            ? _sttStage
+                            : 'Đang xử lý...',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.primaryAdaptive,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _sttDownloading || _sttTranscribing
+                                ? null
+                                : () async {
+                                    setState(() {
+                                      _sttDownloading = true;
+                                      _sttProgress = 0.02;
+                                      _sttStage = 'Đang chuẩn bị tải mô hình tiếng Việt...';
+                                    });
+                                    final res = await OfflineSttService.instance
+                                        .downloadAndInstallModel(
+                                      onProgress: (p, stg) {
+                                        if (!mounted) return;
+                                        setState(() {
+                                          _sttProgress = p;
+                                          _sttStage = stg;
+                                        });
+                                      },
+                                    );
+                                    final st = await OfflineSttService.instance.getStatus();
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _sttDownloading = false;
+                                      _sttStatus = st;
+                                      _sttStage = '';
+                                    });
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(res.message)),
+                                    );
+                                  },
+                            icon: Icon(
+                              _sttStatus.isReady
+                                  ? Icons.check_circle_outline_rounded
+                                  : Icons.download_rounded,
+                              size: 17,
+                            ),
+                            label: Text(
+                              _sttStatus.isReady
+                                  ? 'Tải lại mô hình (${_sttStatus.sizeLabel})'
+                                  : 'Tải mô hình tiếng Việt (~74 MB)',
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        if (_sttStatus.isReady) ...[
+                          const SizedBox(width: 8),
+                          IconButton.outlined(
+                            tooltip: 'Xóa mô hình Offline để giải phóng bộ nhớ',
+                            onPressed: _sttDownloading || _sttTranscribing
+                                ? null
+                                : () async {
+                                    await OfflineSttService.instance.deleteModel();
+                                    final st = await OfflineSttService.instance.getStatus();
+                                    if (!mounted) return;
+                                    setState(() => _sttStatus = st);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Đã xóa mô hình phiên âm Offline.'),
+                                      ),
+                                    );
+                                  },
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 19,
+                              color: AppTheme.danger,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: (!_sttStatus.isReady || _sttDownloading || _sttTranscribing)
+                            ? null
+                            : () async {
+                                setState(() {
+                                  _sttTranscribing = true;
+                                  _sttStage = 'Đang chọn tệp âm thanh / video...';
+                                });
+                                final res = await widget.controller
+                                    .pickAndTranscribeMediaOffline(
+                                  onStage: (stg) {
+                                    if (mounted) setState(() => _sttStage = stg);
+                                  },
+                                );
+                                if (!mounted) return;
+                                setState(() {
+                                  _sttTranscribing = false;
+                                  _sttStage = '';
+                                });
+                                if (!res.ok) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(res.error)),
+                                  );
+                                  return;
+                                }
+                                await showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    scrollable: true,
+                                    title: Text(
+                                      'Kết quả trích xuất: ${res.fileName}',
+                                      style: const TextStyle(fontSize: 15),
+                                    ),
+                                    content: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Thời lượng âm thanh: ${res.durationSec.toStringAsFixed(1)} giây${res.frames.isNotEmpty ? " • ${res.frames.length} khung hình video" : ""} (Offline 0đ)',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: AppTheme.textSecondary,
+                                          ),
+                                        ),
+                                        if (res.frames.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          SizedBox(
+                                            height: 76,
+                                            child: ListView.separated(
+                                              scrollDirection: Axis.horizontal,
+                                              itemCount: res.frames.length,
+                                              separatorBuilder: (_, __) =>
+                                                  const SizedBox(width: 6),
+                                              itemBuilder: (_, idx) => ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                child: Image.memory(
+                                                  res.frames[idx],
+                                                  height: 76,
+                                                  width: 112,
+                                                  fit: BoxFit.cover,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        if (res.summary.isNotEmpty) ...[
+                                          const SizedBox(height: 10),
+                                          const Text(
+                                            'Tổng hợp (Ảnh + Lời nói):',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          SelectableText(
+                                            res.summary,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(height: 10),
+                                        const Text(
+                                          'Văn bản trích xuất từ âm thanh:',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        SelectableText(
+                                          res.text.isEmpty
+                                              ? '(Không nhận diện được lời nói rõ ràng trong tệp này)'
+                                              : res.text,
+                                          style: const TextStyle(fontSize: 13.5, height: 1.45),
+                                        ),
+                                      ],
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx),
+                                        child: const Text('Đóng'),
+                                      ),
+                                      if (res.text.isNotEmpty)
+                                        FilledButton.icon(
+                                          onPressed: () {
+                                            Clipboard.setData(
+                                              ClipboardData(text: res.text),
+                                            );
+                                            Navigator.pop(ctx);
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              const SnackBar(
+                                                content: Text('Đã sao chép văn bản trích xuất.'),
+                                              ),
+                                            );
+                                          },
+                                          icon: const Icon(Icons.copy_rounded, size: 16),
+                                          label: const Text('Sao chép'),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
+                        icon: const Icon(Icons.audio_file_rounded, size: 17),
+                        label: const Text(
+                          'Chọn file Âm thanh / Video để trích xuất chữ ngay',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động phiên âm tin nhắn thoại Zalo',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        'Tự dịch tin nhắn thoại Zalo Web sang chữ để tóm tắt, đặt lịch & trả lời',
+                        style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                      ),
+                      value: widget.controller.settings.offlineSttEnabled,
+                      onChanged: (v) async {
+                        await widget.controller.updateSettings(
+                          widget.controller.settings
+                              .copyWith(offlineSttEnabled: v),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động tách âm & phiên âm Video Zalo',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        'Tự rút 3 khung hình + tách tiếng phiên âm từ video .mp4 gửi trong nhóm Zalo',
+                        style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                      ),
+                      value: widget.controller.settings.offlineSttAutoTranscribeVideos,
+                      onChanged: (v) async {
+                        await widget.controller.updateSettings(
+                          widget.controller.settings
+                              .copyWith(offlineSttAutoTranscribeVideos: v),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Tự động mở & phân tích đường link qua WebView',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        'Mở ngầm đường link trong tin nhắn Zalo để đọc nội dung trang hoặc chụp ảnh màn hình cho AI phân tích',
+                        style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                      ),
+                      value: widget.controller.settings.autoInspectLinks,
+                      onChanged: (v) async {
+                        await widget.controller.updateSettings(
+                          widget.controller.settings
+                              .copyWith(autoInspectLinks: v),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
                   ],
                 ),
               ],

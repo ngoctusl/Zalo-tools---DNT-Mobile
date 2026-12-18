@@ -946,7 +946,20 @@ class ZaloJsBridge {
         var pTitle = paramsObj ? (paramsObj.fileName || paramsObj.fName || paramsObj.title || paramsObj.name || '') : '';
         var rawTitle = normalizeTitle(String(oTitle || pTitle || ''));
         var rawDesc = (obj && typeof obj.description === 'string') ? normalizeTitle(obj.description) : '';
-        if (rawTitle && isRealAttachmentFileName(rawTitle, msgType)) {
+        var mtLower = String(msgType || '').toLowerCase();
+        var hrefClean = href ? href.toLowerCase().split('?')[0] : '';
+        var isVoiceMsg = href && (mtLower.indexOf('voice') >= 0 || /\.(m4a|aac|mp3|ogg|opus|amr|wav)$/.test(hrefClean));
+        var isVideoMsg = href && (mtLower.indexOf('video') >= 0 || /\.(mp4|mov|mkv|webm|3gp)$/.test(hrefClean));
+        if (isVoiceMsg) {
+          var vId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
+          var vExt = (hrefClean.match(/\.(m4a|aac|mp3|ogg|opus|amr|wav)$/) || [null, 'm4a'])[1];
+          attachments.push({ name: 'thoai_' + vId + '.' + vExt, url: href, mimeType: 'audio/' + (vExt === 'm4a' ? 'mp4' : vExt), sizeLabel: '' });
+          if (rawDesc) text = rawDesc;
+        } else if (isVideoMsg) {
+          var vidId = (m && (m.msgId || m.cliMsgId)) ? String(m.msgId || m.cliMsgId) : String(Date.now());
+          attachments.push({ name: rawTitle && /\.(mp4|mov|mkv|webm|3gp)$/i.test(rawTitle) ? rawTitle : ('video_' + vidId + '.mp4'), url: href, mimeType: 'video/mp4', sizeLabel: '' });
+          if (rawDesc) text = rawDesc;
+        } else if (rawTitle && isRealAttachmentFileName(rawTitle, msgType)) {
           attachments.push({ name: rawTitle, url: href, mimeType: '', sizeLabel: '' });
           if (rawDesc) text = rawDesc;
         } else {

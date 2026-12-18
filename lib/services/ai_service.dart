@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
@@ -11,6 +12,7 @@ import '../models/work_task.dart';
 import '../models/zalo_message.dart';
 import 'file_parser_service.dart';
 import 'local_search_service.dart';
+import 'web_link_inspector_service.dart';
 
 class AiReplyItem {
   final String replyText;
@@ -2308,4 +2310,104 @@ class _ApiCallOutput {
   final String apiName;
 
   const _ApiCallOutput({required this.text, required this.apiName});
+
+  Future<String> _callMultimodalWithFallback({
+    required AppSettings settings,
+    required String prompt,
+    required List<Uint8List> jpegImages,
+    AiTaskSlot taskSlot = AiTaskSlot.fileAnalysis,
+  }) async {
+    final profiles = settings.orderedProfilesForSlot(taskSlot);
+    if (profiles.isEmpty) return '';
+    if (jpegImages.isNotEmpty) {
+      final geminiProfiles =
+          profiles.where((p) => p.provider == AiProvider.gemini).toList();
+      for (final profile in geminiProfiles) {
+        try {
+          final parts = <Map<String, dynamic>>[
+            {'text': prompt},
+            for (final img in jpegImages.take(4))
+              {
+                'inline_data': {
+                  'mime_type': 'image/jpeg',
+                  'data': base64Encode(img),
+                }
+              },
+          ];
+          final payload = {
+            'contents': [
+              {'parts': parts}
+            ],
+            'generationConfig': {'temperature': 0.2},
+          };
+          final out = await _postGeminiGenerateContent(
+            profile: profile,
+            payload: payload,
+            timeout: const Duration(seconds: 40),
+            errorLabel: profile.name,
+          );
+          if (out.trim().isNotEmpty) return out.trim();
+        } catch (_) {}
+      }
+    }
+    try {
+      final out = await _callTextWithFallback(
+        settings: settings,
+        userPrompt: prompt,
+        taskSlot: taskSlot,
+      );
+      return out.text.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<String> summarizeVideoFromFramesAndTranscript({
+    required AppSettings settings,
+    required String fileName,
+    required List<Uint8List> frames,
+    required String transcript,
+    String targetName = '',
+  }) async {
+    final cleanTrans = transcript.trim();
+    final prompt = '''
+Hãy tổng hợp thông tin ngắn gọn, rõ ràng bằng tiếng Việt (3-5 câu) cho video "$fileName"${targetName.isNotEmpty ? ' trong "$targetName"' : ''} dựa trên ${frames.length} khung hình trích xuất từ video và đoạn phiên âm lời nói dưới đây:
+- Lời nói trích xuất từ âm thanh: ${cleanTrans.isEmpty ? '(Không có lời nói rõ ràng)' : cleanTrans}
+
+Yêu cầu:
+1. Nêu rõ nội dung hình ảnh chính thấy trong video (chữ trên màn hình/bảng/slide, bối cảnh, hoạt động) kết hợp với thông tin nghe được từ lời nói.
+2. Nếu có lịch họp, hạn nộp, thông báo hoặc yêu cầu công việc thì nhấn mạnh rõ.
+3. Viết ngắn gọn, thực tế, không bịa thêm chi tiết không có.
+''';
+    return _callMultimodalWithFallback(
+      settings: settings,
+      prompt: prompt,
+      jpegImages: frames,
+      taskSlot: AiTaskSlot.fileAnalysis,
+    );
+  }
+
+  Future<String> summarizeWebLink({
+    required AppSettings settings,
+    required WebLinkInspectionResult inspection,
+  }) async {
+    final hasShot = inspection.screenshotBytes != null &&
+        inspection.screenshotBytes!.isNotEmpty;
+    final excerpt = inspection.textExcerpt.trim();
+    final prompt = '''
+Hãy tóm tắt ngắn gọn, chính xác bằng tiếng Việt (2-4 câu) nội dung chính của đường link sau:
+- URL: ${inspection.url}
+- Tiêu đề trang: ${inspection.title.isEmpty ? '(không rõ)' : inspection.title}
+- Nội dung văn bản đọc từ trang:
+${excerpt.isEmpty ? '(Trang ít chữ hoặc hiển thị bằng ảnh/biểu mẫu — hãy đọc trực tiếp từ ảnh chụp màn hình đính kèm)' : excerpt}
+
+Yêu cầu: Nêu thẳng thông tin cốt lõi (thông báo gì, lịch/hạn nộp/mốc thời gian, yêu cầu điền form hoặc nội dung bài viết), không nói vòng vo.
+''';
+    return _callMultimodalWithFallback(
+      settings: settings,
+      prompt: prompt,
+      jpegImages: hasShot ? [inspection.screenshotBytes!] : const [],
+      taskSlot: AiTaskSlot.fileAnalysis,
+    );
+  }
 }

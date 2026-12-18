@@ -322,7 +322,16 @@ import android.security.keystore.KeyProperties
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.graphics.Bitmap
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import java.io.ByteArrayOutputStream
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
 import android.os.Handler
@@ -423,9 +432,11 @@ class MainActivity : FlutterActivity() {{
     private val reqPickFile = 5101
     private val reqSaveBackup = 5103
     private val reqConfirmLock = 5105
+    private val reqPickMedia = 5106
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingBackupResult: MethodChannel.Result? = null
     private var pendingLockResult: MethodChannel.Result? = null
+    private var pendingPickMediaResult: MethodChannel.Result? = null
     private var pendingBackupBytes: ByteArray? = null
     private var nativeTts: TextToSpeech? = null
     private var nativeTtsReady = false
@@ -654,6 +665,16 @@ class MainActivity : FlutterActivity() {{
                     }}
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, reqPickFile)
+                }} else if (call.method == "pickMediaToTempPath") {{
+                    pendingPickMediaResult?.success(null)
+                    pendingPickMediaResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {{
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*"))
+                    }}
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, reqPickMedia)
                 }} else if (call.method == "saveFileToCache") {{
                     try {{
                         val rawName = (call.argument<String>("fileName") ?: "file.bin").replace(Regex("[^a-zA-Z0-9._ \u00C0-\u1EF9-]"), "_")
@@ -804,6 +825,38 @@ class MainActivity : FlutterActivity() {{
                         }} catch (e: Exception) {{
                             result.success(null)
                         }}
+                    }}
+                    "getSttModelDir" -> {{
+                        try {{
+                            val dir = File(filesDir, "stt_models")
+                            if (!dir.exists()) dir.mkdirs()
+                            result.success(dir.absolutePath)
+                        }} catch (e: Exception) {{
+                            result.success("")
+                        }}
+                    }}
+                    "extractAudioToWav16k" -> {{
+                        val inputPath = call.argument<String>("inputPath") ?: ""
+                        if (inputPath.isBlank() || !File(inputPath).exists()) {{
+                            result.success(mapOf("ok" to false, "error" to "Không tìm thấy tệp âm thanh/video đầu vào."))
+                            return@setMethodCallHandler
+                        }}
+                        Thread {{
+                            val resMap = extractMediaAudioToWav16k(inputPath)
+                            mainHandler.post {{ result.success(resMap) }}
+                        }}.start()
+                    }}
+                    "extractVideoKeyframes" -> {{
+                        val inputPath = call.argument<String>("inputPath") ?: ""
+                        val count = (call.argument<Int>("count") ?: 3).coerceIn(1, 5)
+                        if (inputPath.isBlank() || !File(inputPath).exists()) {{
+                            result.success(mapOf("ok" to false, "frames" to emptyList<ByteArray>(), "durationSec" to 0.0))
+                            return@setMethodCallHandler
+                        }}
+                        Thread {{
+                            val resMap = extractVideoKeyframesNative(inputPath, count)
+                            mainHandler.post {{ result.success(resMap) }}
+                        }}.start()
                     }}
                     "authenticateDeviceLock" -> {{
                         try {{
@@ -1330,6 +1383,36 @@ class MainActivity : FlutterActivity() {{
             }}
             return
         }}
+        if (requestCode == reqPickMedia) {{
+            val pending = pendingPickMediaResult
+            pendingPickMediaResult = null
+            val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {{
+                pending?.success(null)
+                return
+            }}
+            Thread {{
+                try {{
+                    val name = resolveDisplayName(uri) ?: "media_file"
+                    val ext = name.substringAfterLast('.', "bin").lowercase()
+                        .replace(Regex("[^a-z0-9]"), "").ifEmpty {{ "bin" }}
+                    val outFile = File(cacheDir, "stt_pick_${{System.currentTimeMillis()}}.$ext")
+                    contentResolver.openInputStream(uri)?.use {{ inp ->
+                        FileOutputStream(outFile).use {{ out -> inp.copyTo(out) }}
+                    }}
+                    mainHandler.post {{
+                        if (outFile.exists() && outFile.length() > 0) {{
+                            pending?.success(mapOf("name" to name, "path" to outFile.absolutePath))
+                        }} else {{
+                            pending?.success(null)
+                        }}
+                    }}
+                }} catch (e: Exception) {{
+                    mainHandler.post {{ pending?.success(null) }}
+                }}
+            }}.start()
+            return
+        }}
         if (requestCode == reqConfirmLock) {{
             val pending = pendingLockResult
             pendingLockResult = null
@@ -1341,6 +1424,196 @@ class MainActivity : FlutterActivity() {{
             return
         }}
         super.onActivityResult(requestCode, resultCode, data)
+    }}
+
+    private fun extractMediaAudioToWav16k(inputPath: String): Map<String, Any> {{
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {{
+            extractor.setDataSource(inputPath)
+            var audioTrackIdx = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {{
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {{
+                    audioTrackIdx = i
+                    format = f
+                    break
+                }}
+            }}
+            if (audioTrackIdx < 0 || format == null) {{
+                return mapOf("ok" to false, "error" to "Tệp không chứa rãnh âm thanh (audio track).")
+            }}
+            extractor.selectTrack(audioTrackIdx)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return mapOf("ok" to false, "error" to "Không xác định được định dạng âm thanh.")
+            var srcSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 16000
+            var srcChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val monoPcmOut = ByteArrayOutputStream()
+            val bufInfo = MediaCodec.BufferInfo()
+            var sawInputEos = false
+            var sawOutputEos = false
+            val targetRate = 16000
+            // Giới hạn an toàn tối đa 20 phút audio để không tràn bộ nhớ
+            val maxMonoSamples = targetRate * 60 * 20
+            var writtenMonoSamples = 0
+
+            while (!sawOutputEos && writtenMonoSamples < maxMonoSamples) {{
+                if (!sawInputEos) {{
+                    val inIdx = codec.dequeueInputBuffer(10000L)
+                    if (inIdx >= 0) {{
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {{
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {{
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEos = true
+                            }} else {{
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }}
+                        }}
+                    }}
+                }}
+                val outIdx = codec.dequeueOutputBuffer(bufInfo, 10000L)
+                if (outIdx >= 0) {{
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && bufInfo.size > 0) {{
+                        outBuf.position(bufInfo.offset)
+                        outBuf.limit(bufInfo.offset + bufInfo.size)
+                        val chunk = ByteArray(bufInfo.size)
+                        outBuf.get(chunk)
+                        val shortCount = chunk.size / 2
+                        val frameCount = if (srcChannels > 0) shortCount / srcChannels else shortCount
+                        if (frameCount > 0) {{
+                            val bb = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN)
+                            val monoSrc = ShortArray(frameCount)
+                            for (fi in 0 until frameCount) {{
+                                var acc = 0
+                                for (ch in 0 until srcChannels) {{
+                                    acc += bb.short.toInt()
+                                }}
+                                monoSrc[fi] = (acc / srcChannels.coerceAtLeast(1)).coerceIn(-32768, 32767).toShort()
+                            }}
+                            if (srcSampleRate == targetRate) {{
+                                val outB = ByteBuffer.allocate(frameCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                for (s in monoSrc) outB.putShort(s)
+                                monoPcmOut.write(outB.array())
+                                writtenMonoSamples += frameCount
+                            }} else {{
+                                val ratio = srcSampleRate.toDouble() / targetRate.toDouble()
+                                val dstCount = (frameCount / ratio).toInt().coerceAtLeast(1)
+                                val outB = ByteBuffer.allocate(dstCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                for (di in 0 until dstCount) {{
+                                    val srcPos = di * ratio
+                                    val i0 = srcPos.toInt().coerceIn(0, frameCount - 1)
+                                    val i1 = (i0 + 1).coerceIn(0, frameCount - 1)
+                                    val frac = srcPos - i0
+                                    val v = monoSrc[i0] * (1.0 - frac) + monoSrc[i1] * frac
+                                    outB.putShort(v.toInt().coerceIn(-32768, 32767).toShort())
+                                }}
+                                monoPcmOut.write(outB.array())
+                                writtenMonoSamples += dstCount
+                            }}
+                        }}
+                    }}
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {{
+                        sawOutputEos = true
+                    }}
+                }} else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {{
+                    val newFmt = codec.outputFormat
+                    if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {{
+                        srcSampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }}
+                    if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {{
+                        srcChannels = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }}
+                }}
+            }}
+
+            val pcmBytes = monoPcmOut.toByteArray()
+            if (pcmBytes.isEmpty()) {{
+                return mapOf("ok" to false, "error" to "Không giải mã được dữ liệu âm thanh từ tệp này.")
+            }}
+            val wavFile = File(cacheDir, "stt_16k_${{System.currentTimeMillis()}}.wav")
+            FileOutputStream(wavFile).use {{ fos ->
+                val dataLen = pcmBytes.size
+                val totalLen = dataLen + 36
+                val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                header.put("RIFF".toByteArray(Charsets.US_ASCII))
+                header.putInt(totalLen)
+                header.put("WAVE".toByteArray(Charsets.US_ASCII))
+                header.put("fmt ".toByteArray(Charsets.US_ASCII))
+                header.putInt(16)
+                header.putShort(1)
+                header.putShort(1)
+                header.putInt(targetRate)
+                header.putInt(targetRate * 2)
+                header.putShort(2)
+                header.putShort(16)
+                header.put("data".toByteArray(Charsets.US_ASCII))
+                header.putInt(dataLen)
+                fos.write(header.array())
+                fos.write(pcmBytes)
+                fos.flush()
+            }}
+            val durSec = writtenMonoSamples.toDouble() / targetRate.toDouble()
+            return mapOf("ok" to true, "wavPath" to wavFile.absolutePath, "durationSec" to durSec)
+        }} catch (e: Exception) {{
+            return mapOf("ok" to false, "error" to "Lỗi tách âm thanh MediaCodec: ${{e.message ?: e.javaClass.simpleName}}")
+        }} finally {{
+            try {{ codec?.stop() }} catch (_: Exception) {{}}
+            try {{ codec?.release() }} catch (_: Exception) {{}}
+            try {{ extractor.release() }} catch (_: Exception) {{}}
+        }}
+    }}
+
+    private fun extractVideoKeyframesNative(inputPath: String, count: Int): Map<String, Any> {{
+        val retriever = MediaMetadataRetriever()
+        try {{
+            retriever.setDataSource(inputPath)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val durSec = durMs / 1000.0
+            val fractions = when (count) {{
+                1 -> listOf(0.3)
+                2 -> listOf(0.25, 0.75)
+                4 -> listOf(0.12, 0.38, 0.65, 0.88)
+                5 -> listOf(0.10, 0.30, 0.50, 0.70, 0.90)
+                else -> listOf(0.15, 0.50, 0.85)
+            }}
+            val frames = mutableListOf<ByteArray>()
+            for (frac in fractions) {{
+                val timeUs = if (durMs > 0L) (durMs * 1000L * frac).toLong() else 0L
+                val rawBmp = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(timeUs)
+                    ?: continue
+                val maxW = 720
+                val bmp = if (rawBmp.width > maxW) {{
+                    val nh = (rawBmp.height * maxW / rawBmp.width.coerceAtLeast(1)).coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(rawBmp, maxW, nh, true)
+                    if (scaled !== rawBmp) rawBmp.recycle()
+                    scaled
+                }} else {{
+                    rawBmp
+                }}
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                bmp.recycle()
+                val bytes = baos.toByteArray()
+                if (bytes.isNotEmpty()) frames.add(bytes)
+            }}
+            return mapOf("ok" to frames.isNotEmpty(), "frames" to frames, "durationSec" to durSec)
+        }} catch (e: Exception) {{
+            return mapOf("ok" to false, "frames" to emptyList<ByteArray>(), "durationSec" to 0.0)
+        }} finally {{
+            try {{ retriever.release() }} catch (_: Exception) {{}}
+        }}
     }}
 
     private fun getOrCreateVaultSecretKey(): SecretKey {{

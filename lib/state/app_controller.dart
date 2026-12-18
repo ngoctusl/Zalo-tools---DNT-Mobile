@@ -27,6 +27,8 @@ import '../services/permission_service.dart';
 import '../services/phone_zalo_listener_service.dart';
 import '../services/reminder_service.dart';
 import '../services/storage_service.dart';
+import '../services/offline_stt_service.dart';
+import '../services/web_link_inspector_service.dart';
 import '../services/vault_service.dart';
 import '../services/zalo_js_bridge.dart';
 
@@ -523,6 +525,7 @@ class AppController extends ChangeNotifier {
     );
     messages = vaultHot.isNotEmpty ? vaultHot : cleanLegacy;
     vaultStats = await _vault.getStats();
+    unawaited(OfflineSttService.instance.getStatus());
     await _localSearch.init();
     unawaited(_seedLocalSearchIndex());
     tasks = await _storage.loadTasks();
@@ -3158,6 +3161,15 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    if (newMessages.isNotEmpty &&
+        settings.offlineSttEnabled &&
+        OfflineSttService.instance.isModelReadySync) {
+      await _enrichMessagesWithOfflineStt(newMessages);
+    }
+    if (newMessages.isNotEmpty && settings.autoInspectLinks) {
+      await _enrichMessagesWithWebLinks(newMessages);
+    }
+
     if (newMessages.isNotEmpty && !target.disableMessageStorage) {
       unawaited(_vault.appendMessages(newMessages));
       unawaited(_localSearch.indexMessages(newMessages));
@@ -5029,6 +5041,277 @@ class AppController extends ChangeNotifier {
         'Đã xóa toàn bộ kho tin nhắn đã lưu ($removedVaults hội thoại).';
     notifyListeners();
     return statusLog;
+  }
+
+  Future<String> _saveBytesToLocalCache(String fileName, Uint8List bytes) async {
+    try {
+      final saved = await _fileChannel.invokeMethod<String>(
+        'saveFileToCache',
+        {'fileName': fileName, 'bytes': bytes},
+      );
+      return (saved ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _enrichMessagesWithOfflineStt(List<ZaloMessage> msgs) async {
+    if (!settings.offlineSttEnabled ||
+        !OfflineSttService.instance.isModelReadySync) {
+      return;
+    }
+    for (var i = 0; i < msgs.length; i++) {
+      final m = msgs[i];
+      if (m.attachments.isEmpty) continue;
+      if (m.text.contains('[Phiên âm thoại]') ||
+          m.text.contains('[Phiên âm video]') ||
+          m.text.contains('[Phân tích video')) {
+        continue;
+      }
+      for (var ai = 0; ai < m.attachments.length; ai++) {
+        final att = m.attachments[ai];
+        final url = att.url.trim();
+        if (url.isEmpty || !url.startsWith('http')) continue;
+        final isVideo = OfflineSttService.isVideoFileName(att.name) ||
+            att.mimeType.toLowerCase().startsWith('video/');
+        final isAudio = !isVideo &&
+            (OfflineSttService.isAudioOrVideoFileName(att.name) ||
+                att.mimeType.toLowerCase().startsWith('audio/'));
+        if (!isAudio && !(isVideo && settings.offlineSttAutoTranscribeVideos)) {
+          continue;
+        }
+        try {
+          final resp = await http
+              .get(Uri.parse(url))
+              .timeout(const Duration(seconds: 30));
+          if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) continue;
+          // Lưu bản gốc vào máy để người dùng ấn mở trực tiếp được
+          final savedPath = await _saveBytesToLocalCache(att.name, resp.bodyBytes);
+          final updatedAtts = List<ZaloAttachment>.from(m.attachments);
+          if (savedPath.isNotEmpty) {
+            updatedAtts[ai] = att.copyWith(localPath: savedPath);
+          }
+
+          final ext = att.name.contains('.')
+              ? att.name.split('.').last.toLowerCase()
+              : (isVideo ? 'mp4' : 'm4a');
+          final sttRes = savedPath.isNotEmpty
+              ? await OfflineSttService.instance.transcribeFile(savedPath)
+              : await OfflineSttService.instance.transcribeBytes(
+                  resp.bodyBytes,
+                  ext: ext,
+                );
+          final transcript = sttRes.ok ? sttRes.text.trim() : '';
+
+          String extraInfo = '';
+          if (isVideo && savedPath.isNotEmpty) {
+            final kfRes = await OfflineSttService.instance
+                .extractVideoKeyframes(savedPath, count: 3);
+            String videoSummary = '';
+            if ((kfRes.frames.isNotEmpty || transcript.isNotEmpty) &&
+                settings.orderedActiveProfiles.isNotEmpty) {
+              videoSummary = await _ai.summarizeVideoFromFramesAndTranscript(
+                settings: settings,
+                fileName: att.name,
+                frames: kfRes.frames,
+                transcript: transcript,
+                targetName: m.targetName,
+              );
+            }
+            if (videoSummary.isNotEmpty) {
+              extraInfo = '[Phân tích video (${kfRes.frames.length} ảnh + thoại)]: $videoSummary';
+              if (transcript.isNotEmpty) {
+                extraInfo += '\n[Lời nói trích xuất]: $transcript';
+              }
+            } else if (transcript.isNotEmpty) {
+              extraInfo = '[Phiên âm video]: $transcript';
+            }
+            if (extraInfo.isNotEmpty) {
+              final fa = FileAnalysis(
+                id: 'vid_${DateTime.now().microsecondsSinceEpoch}',
+                fileName: att.name,
+                mimeType: att.mimeType.isNotEmpty ? att.mimeType : 'video/mp4',
+                sourceTarget: m.targetName,
+                sender: m.sender,
+                summary: videoSummary.isNotEmpty ? videoSummary : transcript,
+                keyPoints: [
+                  if (kfRes.frames.isNotEmpty)
+                    'Đã trích xuất ${kfRes.frames.length} khung hình + phiên âm offline',
+                ],
+                extractedTasks: const [],
+                extractedText: transcript,
+                localPath: savedPath,
+                analyzedAt: DateTime.now(),
+              );
+              fileAnalyses = [fa, ...fileAnalyses];
+              if (fileAnalyses.length > 250) {
+                fileAnalyses = fileAnalyses.sublist(0, 250);
+              }
+              await _storage.saveFileAnalyses(fileAnalyses);
+            }
+          } else if (transcript.isNotEmpty) {
+            extraInfo = '[Phiên âm thoại]: $transcript';
+          }
+
+          if (extraInfo.isNotEmpty || savedPath.isNotEmpty) {
+            final mergedText = extraInfo.isEmpty
+                ? m.text
+                : (m.text.trim().isEmpty
+                    ? extraInfo
+                    : '${m.text.trim()}\n$extraInfo');
+            msgs[i] = ZaloMessage(
+              id: m.id,
+              targetName: m.targetName,
+              sender: m.sender,
+              senderRole: m.senderRole,
+              replyToSender: m.replyToSender,
+              text: mergedText,
+              timeLabel: m.timeLabel,
+              isSelf: m.isSelf,
+              capturedAt: m.capturedAt,
+              attachments: updatedAtts,
+            );
+            if (extraInfo.isNotEmpty) {
+              statusLog =
+                  'Đã phân tích ${isVideo ? "video (ảnh + thoại)" : "tin nhắn thoại"} của ${m.sender}.';
+            }
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _enrichMessagesWithWebLinks(List<ZaloMessage> msgs) async {
+    if (!settings.autoInspectLinks) return;
+    var inspectedCount = 0;
+    for (var i = 0; i < msgs.length && inspectedCount < 1; i++) {
+      final m = msgs[i];
+      if (m.isSelf || m.text.trim().isEmpty) continue;
+      if (m.text.contains('[Nội dung link')) continue;
+      final urls = WebLinkInspectorService.extractInspectableUrls(m.text);
+      if (urls.isEmpty) continue;
+      final url = urls.first;
+      inspectedCount++;
+      try {
+        statusLog = 'Đang mở ngầm đường link qua WebView để phân tích...';
+        notifyListeners();
+        final insp = await WebLinkInspectorService.instance.inspectUrl(url);
+        if (!insp.ok) continue;
+        String summary = '';
+        if (settings.orderedActiveProfiles.isNotEmpty &&
+            (insp.screenshotBytes != null || insp.textExcerpt.length > 360)) {
+          summary = await _ai.summarizeWebLink(
+            settings: settings,
+            inspection: insp,
+          );
+        }
+        if (summary.isEmpty) {
+          final fallbackParts = <String>[
+            if (insp.title.isNotEmpty) insp.title,
+            if (insp.textExcerpt.isNotEmpty)
+              (insp.textExcerpt.length > 420
+                  ? '${insp.textExcerpt.substring(0, 420)}...'
+                  : insp.textExcerpt),
+          ];
+          summary = fallbackParts.join(' — ');
+        }
+        if (summary.trim().isEmpty) continue;
+        final titleTag = insp.title.isNotEmpty ? ' (${insp.title})' : '';
+        final shotTag = insp.screenshotBytes != null ? ' [đã chụp ảnh màn hình]' : '';
+        final enrichedText =
+            '${m.text.trim()}\n[Nội dung link$titleTag$shotTag]: ${summary.trim()}';
+        msgs[i] = ZaloMessage(
+          id: m.id,
+          targetName: m.targetName,
+          sender: m.sender,
+          senderRole: m.senderRole,
+          replyToSender: m.replyToSender,
+          text: enrichedText,
+          timeLabel: m.timeLabel,
+          isSelf: m.isSelf,
+          capturedAt: m.capturedAt,
+          attachments: m.attachments,
+        );
+        statusLog = 'Đã đọc & phân tích nội dung đường link$titleTag.';
+      } catch (_) {}
+    }
+  }
+
+  Future<({
+    bool ok,
+    String fileName,
+    String text,
+    String summary,
+    List<Uint8List> frames,
+    double durationSec,
+    String error,
+  })> pickAndTranscribeMediaOffline({
+    void Function(String stage)? onStage,
+  }) async {
+    final st = await OfflineSttService.instance.getStatus();
+    if (!st.isReady) {
+      return (
+        ok: false,
+        fileName: '',
+        text: '',
+        summary: '',
+        frames: <Uint8List>[],
+        durationSec: 0.0,
+        error: 'Bạn cần tải mô hình tiếng Việt Offline (~74 MB) trước khi trích xuất.',
+      );
+    }
+    onStage?.call('Đang mở trình chọn tệp âm thanh / video...');
+    final picked = await OfflineSttService.instance.pickMediaFileToTempPath();
+    if (picked == null) {
+      return (
+        ok: false,
+        fileName: '',
+        text: '',
+        summary: '',
+        frames: <Uint8List>[],
+        durationSec: 0.0,
+        error: 'Đã hủy chọn tệp.',
+      );
+    }
+    try {
+      final isVideo = OfflineSttService.isVideoFileName(picked.name);
+      List<Uint8List> frames = <Uint8List>[];
+      if (isVideo) {
+        onStage?.call('Đang trích xuất 3 khung hình đại diện từ "${picked.name}"...');
+        final kf = await OfflineSttService.instance
+            .extractVideoKeyframes(picked.path, count: 3);
+        frames = kf.frames;
+      }
+      onStage?.call('Đang tách âm thanh & phiên âm offline "${picked.name}"...');
+      final res = await OfflineSttService.instance.transcribeFile(picked.path);
+      String summary = '';
+      if (isVideo &&
+          (frames.isNotEmpty || res.text.trim().isNotEmpty) &&
+          settings.orderedActiveProfiles.isNotEmpty) {
+        onStage?.call('Đang tổng hợp hình ảnh + lời nói từ video...');
+        summary = await _ai.summarizeVideoFromFramesAndTranscript(
+          settings: settings,
+          fileName: picked.name,
+          frames: frames,
+          transcript: res.text,
+        );
+      }
+      return (
+        ok: res.ok || frames.isNotEmpty,
+        fileName: picked.name,
+        text: res.text,
+        summary: summary,
+        frames: frames,
+        durationSec: res.durationSec,
+        error: res.ok || frames.isNotEmpty ? '' : res.error,
+      );
+    } finally {
+      try {
+        final f = File(picked.path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
   }
 
   Future<String> cleanOldCachedFiles({int olderThanDays = 30}) async {
