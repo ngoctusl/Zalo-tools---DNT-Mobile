@@ -8,6 +8,7 @@ import 'screens/settings_screen.dart';
 import 'screens/targets_screen.dart';
 import 'screens/tasks_screen.dart';
 import 'screens/zalo_web_screen.dart';
+import 'services/app_update_service.dart';
 import 'state/app_controller.dart';
 import 'theme/app_theme.dart';
 
@@ -26,7 +27,9 @@ class ZaloWatchApp extends StatefulWidget {
 class _ZaloWatchAppState extends State<ZaloWatchApp>
     with WidgetsBindingObserver {
   final AppController _controller = AppController();
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   bool _promptedPermissions = false;
+  String? _promptedUpdateVersion;
 
   @override
   void initState() {
@@ -39,6 +42,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
         _promptedPermissions = true;
         _controller.requestAllPermissions();
       }
+      _checkUpdateOnStartup();
     });
   }
 
@@ -49,6 +53,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
       _controller.syncQuickControlsFromNative();
       _controller.drainNativeReplyLogs();
       _controller.syncTargetsFromPhoneNotifications();
+      _checkUpdateOnStartup();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -57,6 +62,24 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
           !_controller.isBackgroundWakeActive) {
         _controller.setPauseZaloWebForPhoneNotif(true);
       }
+    }
+  }
+
+  Future<void> _checkUpdateOnStartup() async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (!mounted) return;
+    final ready =
+        await AppUpdateService.instance.checkAndAutoDownloadInBackground();
+    if (!mounted || ready == null || !ready.info.hasUpdate) return;
+    if (_promptedUpdateVersion == ready.info.latestVersion) return;
+    _promptedUpdateVersion = ready.info.latestVersion;
+    final navCtx = _navKey.currentContext;
+    if (navCtx != null && navCtx.mounted) {
+      await AppUpdateService.showUpdateDialog(
+        navCtx,
+        ready.info,
+        preDownloadedPath: ready.downloadedApkPath,
+      );
     }
   }
 
@@ -95,6 +118,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
         AppTheme.syncBrightness(resolvedBrightness);
 
         return MaterialApp(
+          navigatorKey: _navKey,
           title: 'Zalo Tools - DNT',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,

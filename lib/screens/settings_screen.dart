@@ -6,6 +6,7 @@ import '../models/app_settings.dart';
 import '../models/knowledge_file.dart';
 import '../services/phone_zalo_listener_service.dart';
 import '../state/app_controller.dart';
+import '../services/app_update_service.dart';
 import '../services/offline_stt_service.dart';
 import '../theme/app_theme.dart';
 
@@ -24,6 +25,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   double _sttProgress = 0;
   String _sttStage = '';
   bool _sttTranscribing = false;
+  bool _checkingUpdate = false;
+  bool _autoUpdateEnabled = true;
+  String? _updateStatusText;
+  AppUpdateInfo? _latestUpdateInfo;
+  String? _downloadedUpdatePath;
   late TextEditingController _promptCtrl;
   late TextEditingController _userFullNameCtrl;
   late TextEditingController _userAliasesCtrl;
@@ -63,6 +69,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     OfflineSttService.instance.getStatus().then((st) {
       if (mounted) setState(() => _sttStatus = st);
+    });
+    AppUpdateService.instance.isAutoUpdateEnabled().then((enabled) {
+      final cachedInfo = AppUpdateService.instance.lastCheckedInfo;
+      final cachedPath = AppUpdateService.instance.lastDownloadedPath;
+      if (mounted) {
+        setState(() {
+          _autoUpdateEnabled = enabled;
+          if (cachedInfo != null) {
+            _latestUpdateInfo = cachedInfo;
+            _downloadedUpdatePath = cachedPath;
+            if (cachedInfo.hasUpdate) {
+              _updateStatusText = cachedPath != null
+                  ? 'Đã tải sẵn bản v${cachedInfo.latestVersion} — ấn Cập nhật để cài đặt!'
+                  : 'Đã tìm thấy phiên bản mới v${cachedInfo.latestVersion}!';
+            }
+          }
+        });
+      }
     });
     final s = widget.controller.settings;
     _promptCtrl = TextEditingController(text: s.systemPrompt);
@@ -3000,7 +3024,162 @@ class _SettingsScreenState extends State<SettingsScreen> {
               label: const Text('Lưu toàn bộ cài đặt'),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppTheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.system_update_rounded,
+                      size: 20,
+                      color: AppTheme.primaryAdaptive,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Cập nhật ứng dụng',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primarySoft,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'v$kAppVersion',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.primaryAdaptive,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    'Tự động tải bản cập nhật mới',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Tự kiểm tra, tải ngầm gói cài đặt mới nhất và nhắc ấn cập nhật để cài đặt.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                  value: _autoUpdateEnabled,
+                  onChanged: (val) async {
+                    setState(() => _autoUpdateEnabled = val);
+                    await AppUpdateService.instance.setAutoUpdateEnabled(val);
+                    if (val && mounted) {
+                      setState(() {
+                        _updateStatusText =
+                            'Đã bật tự động tải ngầm. Đang kiểm tra bản mới...';
+                      });
+                      final ready = await AppUpdateService.instance
+                          .checkAndAutoDownloadInBackground(force: true);
+                      if (!mounted) return;
+                      if (ready != null && ready.info.hasUpdate) {
+                        setState(() {
+                          _latestUpdateInfo = ready.info;
+                          _downloadedUpdatePath = ready.downloadedApkPath;
+                          _updateStatusText = ready.isDownloaded
+                              ? 'Đã tải sẵn bản v${ready.info.latestVersion} — ấn Cập nhật để cài đặt!'
+                              : 'Có phiên bản mới v${ready.info.latestVersion}!';
+                        });
+                        await AppUpdateService.showUpdateDialog(
+                          context,
+                          ready.info,
+                          preDownloadedPath: ready.downloadedApkPath,
+                        );
+                      } else {
+                        setState(() {
+                          _updateStatusText =
+                              'Bạn đang sử dụng phiên bản mới nhất (v$kAppVersion).';
+                        });
+                      }
+                    }
+                  },
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _updateStatusText ??
+                      'Kiểm tra và tải bản cập nhật mới nhất trực tiếp ngay trong ứng dụng.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _latestUpdateInfo?.hasUpdate == true
+                        ? AppTheme.primaryAdaptive
+                        : AppTheme.textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _checkingUpdate ? null : _checkAppUpdateManual,
+                      icon: _checkingUpdate
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 17),
+                      label: Text(_checkingUpdate
+                          ? 'Đang kiểm tra...'
+                          : 'Kiểm tra cập nhật'),
+                    ),
+                    if (_latestUpdateInfo?.hasUpdate == true)
+                      FilledButton.icon(
+                        onPressed: () => AppUpdateService.showUpdateDialog(
+                          context,
+                          _latestUpdateInfo!,
+                          preDownloadedPath: _downloadedUpdatePath,
+                        ),
+                        icon: Icon(
+                          _downloadedUpdatePath != null
+                              ? Icons.install_mobile_rounded
+                              : Icons.download_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                          _downloadedUpdatePath != null
+                              ? 'Cài đặt v${_latestUpdateInfo!.latestVersion} ngay'
+                              : 'Cập nhật v${_latestUpdateInfo!.latestVersion}',
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
           Center(
             child: Text(
               'Zalo Tools - DNT • Phiên bản v$kAppVersion\nZalo: 0345511996',
@@ -3016,6 +3195,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _checkAppUpdateManual() async {
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatusText = 'Đang tìm kiếm phiên bản mới...';
+    });
+    final res = await AppUpdateService.instance.checkForUpdate();
+    if (!mounted) return;
+    if (!res.isSuccess || res.info == null) {
+      setState(() {
+        _checkingUpdate = false;
+        _updateStatusText =
+            res.errorMessage ?? 'Không thể kiểm tra cập nhật lúc này.';
+      });
+      return;
+    }
+    final info = res.info!;
+    final readyPath = info.hasUpdate
+        ? await AppUpdateService.instance.getDownloadedApkPath(
+            info.latestVersion,
+            expectedSize: info.apkSizeBytes,
+          )
+        : null;
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      _latestUpdateInfo = info;
+      _downloadedUpdatePath = readyPath;
+      _updateStatusText = info.hasUpdate
+          ? (readyPath != null
+              ? 'Đã tải sẵn bản v${info.latestVersion} — ấn Cập nhật để cài đặt!'
+              : 'Đã tìm thấy phiên bản mới v${info.latestVersion}!')
+          : 'Bạn đang sử dụng phiên bản mới nhất (v$kAppVersion).';
+    });
+    if (info.hasUpdate && mounted) {
+      await AppUpdateService.showUpdateDialog(
+        context,
+        info,
+        preDownloadedPath: readyPath,
+      );
+    }
   }
 
   Future<void> _showNotifDebugInspectorDialog() async {

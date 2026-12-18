@@ -57,6 +57,7 @@ def configure_android():
             '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
             '<uses-permission android:name="android.permission.VIBRATE" />',
             '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+            '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         ]
         for perm in permissions:
             if perm not in content:
@@ -711,6 +712,98 @@ class MainActivity : FlutterActivity() {{
                         startActivity(Intent.createChooser(intent, "Mở tệp bằng"))
                         result.success(true)
                     }} catch (e: Exception) {{
+                        result.success(false)
+                    }}
+                }} else if (call.method == "getAppCacheDir") {{
+                    result.success(cacheDir.absolutePath)
+                }} else if (call.method == "installApk") {{
+                    try {{
+                        val path = call.argument<String>("path") ?: ""
+                        val file = File(path)
+                        if (!file.exists()) {{
+                            result.success("ERROR")
+                            return@setMethodCallHandler
+                        }}
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {{
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")
+                            ).apply {{
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }}
+                            startActivity(settingsIntent)
+                            result.success("NEED_PERMISSION")
+                            return@setMethodCallHandler
+                        }}
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {{
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }}
+                        startActivity(intent)
+                        result.success("OK")
+                    }} catch (_: Exception) {{
+                        result.success("ERROR")
+                    }}
+                }} else if (call.method == "showUpdateReadyNotification") {{
+                    try {{
+                        val version = (call.argument<String>("version") ?: "").trim()
+                        val path = (call.argument<String>("path") ?: "").trim()
+                        val file = File(path)
+                        if (!file.exists()) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                        if (nm == null) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val chId = "zalo_dnt_app_update_v1"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {{
+                            val ch = android.app.NotificationChannel(
+                                chId,
+                                "Cập nhật ứng dụng",
+                                android.app.NotificationManager.IMPORTANCE_HIGH
+                            ).apply {{
+                                description = "Thông báo khi đã tải xong phiên bản mới"
+                            }}
+                            nm.createNotificationChannel(ch)
+                        }}
+                        val tapIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {{
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")
+                            ).apply {{
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }}
+                        }} else {{
+                            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                            Intent(Intent.ACTION_VIEW).apply {{
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }}
+                        }}
+                        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                        }} else {{
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        }}
+                        val pi = android.app.PendingIntent.getActivity(this, 99401, tapIntent, piFlags)
+                        val titleTxt = if (version.isNotEmpty()) "🔄 Đã tải xong phiên bản v$version" else "🔄 Đã tải xong bản cập nhật mới"
+                        val bodyTxt = "Chạm vào đây để bấm Cập nhật và cài đặt ngay."
+                        val notif = androidx.core.app.NotificationCompat.Builder(this, chId)
+                            .setSmallIcon(applicationInfo.icon)
+                            .setContentTitle(titleTxt)
+                            .setContentText(bodyTxt)
+                            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(bodyTxt))
+                            .setContentIntent(pi)
+                            .setAutoCancel(true)
+                            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                            .build()
+                        nm.notify(99401, notif)
+                        result.success(true)
+                    }} catch (_: Exception) {{
                         result.success(false)
                     }}
                 }} else if (call.method == "saveBackupFile") {{
