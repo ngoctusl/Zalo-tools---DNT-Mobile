@@ -2861,7 +2861,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final fallbackOk = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Thiết bị chưa cài khóa màn hình'),
+          scrollable: true,
+        title: const Text('Thiết bị chưa cài khóa màn hình'),
           content: Text(
             'Điện thoại chưa bật mã PIN/mật khẩu/vân tay khóa màn hình.\n\nBạn vẫn chắc chắn muốn thực hiện: $subtitle?',
           ),
@@ -2892,6 +2893,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Xóa tin nhắn đã lưu?'),
         content: Text(
           'Xóa toàn bộ tin nhắn và tóm tắt phiên đã lưu của \"$targetName\" khỏi Kho mã hóa và bộ nhớ tìm kiếm.\n\nBước tiếp theo sẽ yêu cầu xác nhận khóa màn hình điện thoại.',
@@ -2926,6 +2928,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Xóa toàn bộ kho tin nhắn?'),
         content: const Text(
           'Thao tác này sẽ xóa sạch toàn bộ tin nhắn đã lưu trong Kho mã hóa AES-256 và chỉ mục tìm kiếm của mọi hội thoại (không xóa API Key, Hồ sơ, Bộ não tài liệu hay Danh sách nhóm).\n\nBước tiếp theo sẽ yêu cầu xác nhận khóa màn hình điện thoại.',

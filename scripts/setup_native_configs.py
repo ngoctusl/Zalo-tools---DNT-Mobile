@@ -3562,6 +3562,7 @@ class ZaloKeepAliveService : Service() {{
                     .setContentIntent(openPi)
                     .setCustomContentView(compactRv)
                     .setCustomBigContentView(expandedRv)
+                    .setCustomHeadsUpContentView(compactRv)
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(onlyAlertOnce)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -4459,10 +4460,197 @@ def configure_notification_bar_resources():
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingStart="12dp"
-    android:paddingEnd="12dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="3dp"
+    android:paddingBottom="3dp">
+
+    <TextView
+        android:id="@+id/tv_alert_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Thông báo Zalo Tools"
+        android:textColor="#FFFFFF"
+        android:textSize="12.5sp"
+        android:textStyle="bold"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/tv_alert_body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:text=""
+        android:textColor="#E2E8F0"
+        android:textSize="11sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/btn_alert_mute"
+            android:layout_width="0dp"
+            android:layout_height="24dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_notif_alert_btn_mute"
+            android:gravity="center"
+            android:text="🔕 Tắt báo"
+            android:textColor="#F1F5F9"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_cancel"
+            android:layout_width="0dp"
+            android:layout_height="24dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/bg_notif_alert_btn_cancel"
+            android:gravity="center"
+            android:text="❌ Hủy hẹn"
+            android:textColor="#FFE4E6"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_alert_done"
+            android:layout_width="0dp"
+            android:layout_height="24dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/bg_notif_alert_btn_done"
+            android:gravity="center"
+            android:text="✅ Hoàn thành"
+            android:textColor="#D1FAE5"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>
+"""
+    (layout_dir / "layout_notif_alert_compact.xml").write_text(alert_compact_xml, encoding="utf-8")
+
+    layout_land_dir = layout_dir.parent / "layout-land"
+    layout_land_dir.mkdir(parents=True, exist_ok=True)
+    alert_compact_land_xml = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="3dp"
+    android:paddingBottom="3dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:id="@+id/tv_alert_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Thông báo Zalo Tools"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/tv_alert_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:text=""
+            android:textColor="#E2E8F0"
+            android:textSize="10.5sp"
+            android:maxLines="1"
+            android:ellipsize="end" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/btn_alert_mute"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:minWidth="68dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:background="@drawable/bg_notif_alert_btn_mute"
+            android:gravity="center"
+            android:text="🔕 Tắt"
+            android:textColor="#F1F5F9"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+
+        <TextView
+            android:id="@+id/btn_alert_cancel"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:minWidth="68dp"
+            android:layout_marginStart="5dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:background="@drawable/bg_notif_alert_btn_cancel"
+            android:gravity="center"
+            android:text="❌ Hủy"
+            android:textColor="#FFE4E6"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+
+        <TextView
+            android:id="@+id/btn_alert_done"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:minWidth="74dp"
+            android:layout_marginStart="5dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:background="@drawable/bg_notif_alert_btn_done"
+            android:gravity="center"
+            android:text="✅ Xong"
+            android:textColor="#D1FAE5"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+    </LinearLayout>
+</LinearLayout>
+"""
+    (layout_land_dir / "layout_notif_alert_compact.xml").write_text(alert_compact_land_xml, encoding="utf-8")
+
+    alert_expanded_land_xml = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
 
     <TextView
         android:id="@+id/tv_alert_title"
@@ -4476,14 +4664,25 @@ def configure_notification_bar_resources():
         android:ellipsize="end" />
 
     <TextView
+        android:id="@+id/tv_alert_summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:text=""
+        android:textColor="#94A3B8"
+        android:textSize="10sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
         android:id="@+id/tv_alert_body"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="3dp"
         android:text=""
-        android:textColor="#E2E8F0"
+        android:textColor="#F1F5F9"
         android:textSize="11.5sp"
-        android:maxLines="1"
+        android:maxLines="2"
         android:ellipsize="end" />
 
     <LinearLayout
@@ -4500,7 +4699,7 @@ def configure_notification_bar_resources():
             android:layout_weight="1"
             android:background="@drawable/bg_notif_alert_btn_mute"
             android:gravity="center"
-            android:text="🔕 Tắt báo"
+            android:text="🔕 Tắt thông báo"
             android:textColor="#F1F5F9"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -4515,7 +4714,7 @@ def configure_notification_bar_resources():
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_notif_alert_btn_cancel"
             android:gravity="center"
-            android:text="❌ Hủy hẹn"
+            android:text="❌ Hủy lịch hẹn"
             android:textColor="#FFE4E6"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -4539,7 +4738,7 @@ def configure_notification_bar_resources():
     </LinearLayout>
 </LinearLayout>
 """
-    (layout_dir / "layout_notif_alert_compact.xml").write_text(alert_compact_xml, encoding="utf-8")
+    (layout_land_dir / "layout_notif_alert_expanded.xml").write_text(alert_expanded_land_xml, encoding="utf-8")
 
     alert_expanded_xml = """<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
