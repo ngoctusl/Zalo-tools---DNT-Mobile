@@ -2303,13 +2303,6 @@ QUY TẮC BẮT BUỘC:
         .trim();
     return (text: cleaned, usedApiName: res.apiName);
   }
-}
-
-class _ApiCallOutput {
-  final String text;
-  final String apiName;
-
-  const _ApiCallOutput({required this.text, required this.apiName});
 
   Future<String> _callMultimodalWithFallback({
     required AppSettings settings,
@@ -2317,7 +2310,7 @@ class _ApiCallOutput {
     required List<Uint8List> jpegImages,
     AiTaskSlot taskSlot = AiTaskSlot.fileAnalysis,
   }) async {
-    final profiles = settings.orderedProfilesForSlot(taskSlot);
+    final profiles = settings.orderedProfilesForTask(taskSlot);
     if (profiles.isEmpty) return '';
     if (jpegImages.isNotEmpty) {
       final geminiProfiles =
@@ -2410,4 +2403,12 @@ Yêu cầu: Nêu thẳng thông tin cốt lõi (thông báo gì, lịch/hạn n�
       taskSlot: AiTaskSlot.fileAnalysis,
     );
   }
+}
+
+class _ApiCallOutput {
+  final String text;
+  final String apiName;
+
+  const _ApiCallOutput({required this.text, required this.apiName});
+
 }
