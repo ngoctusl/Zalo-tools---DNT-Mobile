@@ -374,20 +374,21 @@ class AppUpdateService {
       }
       final total = response.contentLength ?? info.apkSizeBytes;
       var received = 0;
-      sink = tmpFile.openWrite();
+      final fileSink = tmpFile.openWrite();
+      sink = fileSink;
       await for (final chunk in response.stream) {
         if (isCancelled != null && isCancelled()) {
-          await sink.close();
+          await fileSink.close();
           sink = null;
           if (await tmpFile.exists()) await tmpFile.delete();
           return null;
         }
-        sink.add(chunk);
+        fileSink.add(chunk);
         received += chunk.length;
         onProgress(received, total > 0 ? total : info.apkSizeBytes);
       }
-      await sink.flush();
-      await sink.close();
+      await fileSink.flush();
+      await fileSink.close();
       sink = null;
       if (!await tmpFile.exists() || await tmpFile.length() < 100000) {
         if (await tmpFile.exists()) await tmpFile.delete();
