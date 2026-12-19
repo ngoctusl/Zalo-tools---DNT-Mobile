@@ -3156,23 +3156,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           : 'Kiểm tra cập nhật'),
                     ),
                     if (_latestUpdateInfo?.hasUpdate == true)
-                      FilledButton.icon(
-                        onPressed: () => AppUpdateService.showUpdateDialog(
-                          context,
-                          _latestUpdateInfo!,
-                          preDownloadedPath: _downloadedUpdatePath,
-                        ),
-                        icon: Icon(
-                          _downloadedUpdatePath != null
-                              ? Icons.install_mobile_rounded
-                              : Icons.download_rounded,
-                          size: 17,
-                        ),
-                        label: Text(
-                          _downloadedUpdatePath != null
-                              ? 'Cài đặt v${_latestUpdateInfo!.latestVersion} ngay'
-                              : 'Cập nhật v${_latestUpdateInfo!.latestVersion}',
-                        ),
+                      ValueListenableBuilder<AppUpdateDownloadState>(
+                        valueListenable: AppUpdateService.instance.downloadState,
+                        builder: (context, ds, _) {
+                          final ver = _latestUpdateInfo!.latestVersion;
+                          final isDl = ds.isDownloading && ds.version == ver;
+                          final readyPath =
+                              (ds.version == ver && ds.downloadedPath != null)
+                                  ? ds.downloadedPath
+                                  : _downloadedUpdatePath;
+                          final pct = ds.percent;
+                          return FilledButton.icon(
+                            onPressed: () => AppUpdateService.showUpdateDialog(
+                              context,
+                              _latestUpdateInfo!,
+                              preDownloadedPath: readyPath,
+                            ),
+                            icon: isDl
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Icon(
+                                    readyPath != null
+                                        ? Icons.install_mobile_rounded
+                                        : Icons.download_rounded,
+                                    size: 17,
+                                  ),
+                            label: Text(
+                              isDl
+                                  ? (pct != null
+                                      ? 'Đang tải nền v$ver ($pct%)'
+                                      : 'Đang tải nền v$ver...')
+                                  : (readyPath != null
+                                      ? 'Cài đặt v$ver ngay'
+                                      : 'Cập nhật v$ver'),
+                            ),
+                          );
+                        },
                       ),
                   ],
                 ),
@@ -3232,6 +3257,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : 'Bạn đang sử dụng phiên bản mới nhất (v$kAppVersion).';
     });
     if (info.hasUpdate && mounted) {
+      if (readyPath == null && info.hasApkAsset) {
+        // Luôn tự động tải ngầm ngay khi phát hiện bản mới
+        AppUpdateService.instance
+            .startSharedDownload(info, notifyWhenDone: true);
+      }
       await AppUpdateService.showUpdateDialog(
         context,
         info,

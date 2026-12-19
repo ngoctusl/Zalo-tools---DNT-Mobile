@@ -66,6 +66,32 @@ class AppUpdateReadyResult {
       downloadedApkPath != null && downloadedApkPath!.isNotEmpty;
 }
 
+class AppUpdateDownloadState {
+  final bool isDownloading;
+  final String version;
+  final int receivedBytes;
+  final int totalBytes;
+  final String? downloadedPath;
+  final String? errorMessage;
+  final bool cancelled;
+
+  const AppUpdateDownloadState({
+    this.isDownloading = false,
+    this.version = '',
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.downloadedPath,
+    this.errorMessage,
+    this.cancelled = false,
+  });
+
+  double? get progress =>
+      totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+
+  int? get percent =>
+      progress != null ? (progress! * 100).round().clamp(0, 100) : null;
+}
+
 class AppUpdateService {
   AppUpdateService._();
   static final AppUpdateService instance = AppUpdateService._();
@@ -80,16 +106,24 @@ class AppUpdateService {
       RegExp(r'https?://\S+|www\.\S+', caseSensitive: false);
   static final RegExp _semverRegex = RegExp(r'(\d+)\.(\d+)(?:\.(\d+))?');
 
+  final ValueNotifier<AppUpdateDownloadState> downloadState =
+      ValueNotifier<AppUpdateDownloadState>(const AppUpdateDownloadState());
+
   AppUpdateInfo? _lastCheckedInfo;
+  String? _lastReleaseEtag;
   String? _lastDownloadedPath;
   String? _lastDownloadedVersion;
   DateTime? _lastAutoCheckAt;
   bool _isAutoDownloading = false;
+  bool _cancelRequested = false;
+  Future<String?>? _activeDownloadFuture;
+  String? _activeDownloadVersion;
 
   AppUpdateInfo? get lastCheckedInfo => _lastCheckedInfo;
   String? get lastDownloadedPath => _lastDownloadedPath;
   String? get lastDownloadedVersion => _lastDownloadedVersion;
   bool get isAutoDownloading => _isAutoDownloading;
+  bool get isDownloading => downloadState.value.isDownloading;
 
   /// Mặc định bật sẵn (true) để tự động tải ngầm khi có bản mới nhất.
   Future<bool> isAutoUpdateEnabled() async {
@@ -108,21 +142,48 @@ class AppUpdateService {
     } catch (_) {}
   }
 
-  /// Chuẩn hóa và loại bỏ hoàn toàn mọi đường dẫn/URL khỏi ghi chú phát hành.
-  static String _sanitizeNotes(String raw) {
+  /// Chuẩn hóa ghi chú phát hành: loại bỏ URL, markdown thô và dòng boilerplate tải APK.
+  static String _sanitizeNotes(String raw, {bool fallbackIfEmpty = false}) {
     var text = raw.replaceAll('\r\n', '\n').trim();
-    if (text.isEmpty) return '';
+    if (text.isEmpty) {
+      return fallbackIfEmpty
+          ? '• Cải thiện hiệu năng, độ ổn định và cập nhật tính năng mới.'
+          : '';
+    }
     text = text.replaceAllMapped(
       RegExp(r'\[([^\]]+)\]\((https?://[^)]+)\)'),
       (m) => m.group(1) ?? '',
     );
     text = text.replaceAll(_urlStripRegex, '').trim();
-    final lines = text
-        .split('\n')
-        .map((l) => l.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trimRight())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    return lines.join('\n').trim();
+
+    final cleanLines = <String>[];
+    for (final rawLine in text.split('\n')) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final lower = line.toLowerCase();
+      // Bỏ các dòng boilerplate tự sinh khi đóng gói release cũ
+      if (lower.contains('tải trực tiếp file cài đặt') ||
+          lower.contains('không nén zip') ||
+          lower.contains('.apk') ||
+          lower.contains('direct download')) {
+        continue;
+      }
+      // Xóa ký tự markdown thô (###, **, __, `)
+      line = line.replaceFirst(RegExp(r'^#{1,6}\s*'), '');
+      line = line.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '');
+      if (line.startsWith('- ') || line.startsWith('* ')) {
+        line = '• ${line.substring(2).trim()}';
+      }
+      line = line.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trim();
+      if (line.isNotEmpty) {
+        cleanLines.add(line);
+      }
+    }
+
+    if (cleanLines.isEmpty && fallbackIfEmpty) {
+      return '• Cải thiện hiệu năng, độ ổn định và cập nhật tính năng mới.';
+    }
+    return cleanLines.join('\n').trim();
   }
 
   static List<int>? _parseVersionTuple(String raw) {
@@ -210,12 +271,16 @@ class AppUpdateService {
     }
   }
 
-  Future<AppUpdateCheckResult> checkForUpdate() async {
+  Future<AppUpdateCheckResult> checkForUpdate({bool useEtag = true}) async {
     try {
       final headers = <String, String>{
         'Accept': 'application/vnd.github+json',
         'User-Agent': 'ZaloToolsDNT/$kAppVersion',
       };
+      final latestHeaders = <String, String>{...headers};
+      if (useEtag && _lastReleaseEtag != null && _lastCheckedInfo != null) {
+        latestHeaders['If-None-Match'] = _lastReleaseEtag!;
+      }
 
       Map<String, dynamic>? releaseJson;
 
@@ -224,10 +289,23 @@ class AppUpdateService {
         '/repos/$_repoOwner/$_repoName/releases/latest',
       );
       final latestRes = await http
-          .get(latestUri, headers: headers)
+          .get(latestUri, headers: latestHeaders)
           .timeout(const Duration(seconds: 15));
 
+      if (latestRes.statusCode == 304 && _lastCheckedInfo != null) {
+        final cached = _lastCheckedInfo!;
+        if (cached.hasUpdate) {
+          await getDownloadedApkPath(cached.latestVersion,
+              expectedSize: cached.apkSizeBytes);
+        }
+        return AppUpdateCheckResult(info: cached);
+      }
+
       if (latestRes.statusCode == 200) {
+        final etag = latestRes.headers['etag'];
+        if (etag != null && etag.isNotEmpty) {
+          _lastReleaseEtag = etag;
+        }
         final decoded = jsonDecode(latestRes.body);
         if (decoded is Map<String, dynamic>) {
           releaseJson = decoded;
@@ -291,7 +369,7 @@ class AppUpdateService {
       final cleanTitle = _sanitizeNotes(
         name.isNotEmpty ? name : 'Phiên bản v$latestVer',
       );
-      final cleanNotes = _sanitizeNotes(body);
+      final cleanNotes = _sanitizeNotes(body, fallbackIfEmpty: true);
 
       final info = AppUpdateInfo(
         latestVersion: latestVer.isNotEmpty ? latestVer : kAppVersion,
@@ -323,6 +401,105 @@ class AppUpdateService {
             'Không thể kiểm tra phiên bản mới lúc này. Vui lòng thử lại sau.',
       );
     }
+  }
+
+  /// Hủy lượt tải APK đang chạy (nếu người dùng chủ động bấm "Hủy tải").
+  void cancelActiveDownload() {
+    if (_activeDownloadFuture != null) {
+      _cancelRequested = true;
+    }
+  }
+
+  /// Tải APK dùng chung cho cả hộp thoại và chế độ chạy nền (không bị hủy khi đóng hộp thoại).
+  Future<String?> startSharedDownload(
+    AppUpdateInfo info, {
+    bool notifyWhenDone = true,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    if (!info.hasApkAsset) return null;
+
+    if (_activeDownloadFuture != null &&
+        _activeDownloadVersion == info.latestVersion) {
+      return _activeDownloadFuture!;
+    }
+
+    _cancelRequested = false;
+    _activeDownloadVersion = info.latestVersion;
+    downloadState.value = AppUpdateDownloadState(
+      isDownloading: true,
+      version: info.latestVersion,
+      receivedBytes: 0,
+      totalBytes: info.apkSizeBytes,
+    );
+
+    final future = _runSharedDownload(info, notifyWhenDone: notifyWhenDone);
+    _activeDownloadFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (_activeDownloadFuture == future) {
+        _activeDownloadFuture = null;
+        _activeDownloadVersion = null;
+      }
+    }
+  }
+
+  Future<String?> _runSharedDownload(
+    AppUpdateInfo info, {
+    required bool notifyWhenDone,
+  }) async {
+    var lastEmitMs = 0;
+    final path = await downloadApk(
+      info,
+      onProgress: (r, t) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastEmitMs >= 150 || (t > 0 && r >= t)) {
+          lastEmitMs = nowMs;
+          downloadState.value = AppUpdateDownloadState(
+            isDownloading: true,
+            version: info.latestVersion,
+            receivedBytes: r,
+            totalBytes: t,
+          );
+        }
+      },
+      isCancelled: () => _cancelRequested,
+    );
+
+    if (_cancelRequested) {
+      downloadState.value = AppUpdateDownloadState(
+        isDownloading: false,
+        version: info.latestVersion,
+        cancelled: true,
+      );
+      return null;
+    }
+
+    if (path == null) {
+      downloadState.value = AppUpdateDownloadState(
+        isDownloading: false,
+        version: info.latestVersion,
+        errorMessage:
+            'Tải gói cài đặt thất bại. Vui lòng kiểm tra mạng và thử lại.',
+      );
+      return null;
+    }
+
+    downloadState.value = AppUpdateDownloadState(
+      isDownloading: false,
+      version: info.latestVersion,
+      receivedBytes: info.apkSizeBytes,
+      totalBytes: info.apkSizeBytes,
+      downloadedPath: path,
+    );
+
+    if (notifyWhenDone) {
+      await showUpdateReadyNotification(
+        version: info.latestVersion,
+        apkPath: path,
+      );
+    }
+    return path;
   }
 
   Future<String?> downloadApk(
@@ -422,7 +599,7 @@ class AppUpdateService {
       if (!enabled) return null;
       if (_lastAutoCheckAt != null &&
           DateTime.now().difference(_lastAutoCheckAt!) <
-              const Duration(hours: 3)) {
+              const Duration(minutes: 10)) {
         if (_lastCheckedInfo?.hasUpdate == true) {
           final readyPath = await getDownloadedApkPath(
             _lastCheckedInfo!.latestVersion,
@@ -442,7 +619,7 @@ class AppUpdateService {
         return null;
       }
     }
-    if (_isAutoDownloading) return null;
+    if (_isAutoDownloading || isDownloading) return null;
     _lastAutoCheckAt = DateTime.now();
 
     final res = await checkForUpdate();
@@ -455,16 +632,10 @@ class AppUpdateService {
 
     _isAutoDownloading = true;
     try {
-      final downloadedPath = await downloadApk(
+      final downloadedPath = await startSharedDownload(
         info,
-        onProgress: (_, __) {},
+        notifyWhenDone: true,
       );
-      if (downloadedPath != null) {
-        await showUpdateReadyNotification(
-          version: info.latestVersion,
-          apkPath: downloadedPath,
-        );
-      }
       return AppUpdateReadyResult(
         info: info,
         downloadedApkPath: downloadedPath,
@@ -500,7 +671,7 @@ class AppUpdateService {
     }
   }
 
-  /// Hiện hộp thoại cập nhật (không bao giờ hiện đường link).
+  /// Hiện hộp thoại cập nhật (không bao giờ hiện đường link, cho phép thu nhỏ chạy nền).
   static Future<void> showUpdateDialog(
     BuildContext context,
     AppUpdateInfo info, {
@@ -515,7 +686,7 @@ class AppUpdateService {
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (ctx) => _AppUpdateDialog(
         info: info,
         initialDownloadedPath: existingPath,
@@ -537,14 +708,11 @@ class _AppUpdateDialog extends StatefulWidget {
 }
 
 class _AppUpdateDialogState extends State<_AppUpdateDialog> {
-  bool _downloading = false;
-  bool _cancelled = false;
-  int _received = 0;
-  int _total = 0;
   String? _downloadedPath;
   String? _statusMessage;
   bool _isError = false;
   bool _needInstallPerm = false;
+  bool _autoInstallTriggered = false;
 
   @override
   void initState() {
@@ -554,11 +722,63 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       _downloadedPath = p;
       _statusMessage =
           'Đã tải sẵn gói cài đặt phiên bản v${widget.info.latestVersion}. Ấn nút "Cập nhật ngay" bên dưới để cài đặt.';
+    } else {
+      final ds = AppUpdateService.instance.downloadState.value;
+      if (ds.isDownloading && ds.version == widget.info.latestVersion) {
+        _statusMessage =
+            'Đang tải gói cài đặt phiên bản v${widget.info.latestVersion}... Bạn có thể bấm "Chạy nền" để tiếp tục dùng ứng dụng.';
+      } else if (widget.info.hasApkAsset) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _startDownloadAndInstall();
+        });
+      }
+    }
+    AppUpdateService.instance.downloadState.addListener(_onDownloadStateChanged);
+  }
+
+  @override
+  void dispose() {
+    AppUpdateService.instance.downloadState.removeListener(_onDownloadStateChanged);
+    super.dispose();
+  }
+
+  void _onDownloadStateChanged() {
+    if (!mounted) return;
+    final ds = AppUpdateService.instance.downloadState.value;
+    if (ds.version != widget.info.latestVersion) return;
+
+    if (!ds.isDownloading &&
+        ds.downloadedPath != null &&
+        ds.downloadedPath!.isNotEmpty &&
+        File(ds.downloadedPath!).existsSync()) {
+      setState(() {
+        _downloadedPath = ds.downloadedPath;
+        _isError = false;
+        _statusMessage = 'Đã tải xong! Đang mở trình cài đặt...';
+      });
+      if (!_autoInstallTriggered) {
+        _autoInstallTriggered = true;
+        _triggerInstall(ds.downloadedPath!);
+      }
+    } else if (!ds.isDownloading && ds.cancelled) {
+      setState(() {
+        _isError = false;
+        _statusMessage = 'Đã hủy tải bản cập nhật.';
+      });
+    } else if (!ds.isDownloading && ds.errorMessage != null) {
+      setState(() {
+        _isError = true;
+        _statusMessage = ds.errorMessage;
+      });
+    } else {
+      setState(() {});
     }
   }
 
   Future<void> _startDownloadAndInstall() async {
-    if (_downloading) return;
+    final ds = AppUpdateService.instance.downloadState.value;
+    if (ds.isDownloading && ds.version == widget.info.latestVersion) return;
+
     if (_downloadedPath != null && File(_downloadedPath!).existsSync()) {
       await _triggerInstall(_downloadedPath!);
       return;
@@ -572,53 +792,31 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       return;
     }
 
+    _autoInstallTriggered = false;
     setState(() {
-      _downloading = true;
-      _cancelled = false;
-      _received = 0;
-      _total = widget.info.apkSizeBytes;
       _isError = false;
       _needInstallPerm = false;
       _statusMessage =
-          'Đang tải gói cài đặt phiên bản v${widget.info.latestVersion}...';
+          'Đang tải gói cài đặt phiên bản v${widget.info.latestVersion}... Bạn có thể bấm "Chạy nền" để dùng ứng dụng như bình thường.';
     });
 
-    final path = await AppUpdateService.instance.downloadApk(
+    await AppUpdateService.instance.startSharedDownload(
       widget.info,
-      onProgress: (r, t) {
-        if (!mounted) return;
-        setState(() {
-          _received = r;
-          _total = t;
-        });
-      },
-      isCancelled: () => _cancelled,
+      notifyWhenDone: true,
     );
+  }
 
-    if (!mounted) return;
-    if (_cancelled) {
-      setState(() {
-        _downloading = false;
-        _statusMessage = 'Đã hủy tải bản cập nhật.';
-      });
-      return;
-    }
-    if (path == null) {
-      setState(() {
-        _downloading = false;
-        _isError = true;
-        _statusMessage =
-            'Tải gói cài đặt thất bại. Vui lòng kiểm tra mạng và thử lại.';
-      });
-      return;
-    }
-
-    setState(() {
-      _downloading = false;
-      _downloadedPath = path;
-      _statusMessage = 'Đã tải xong! Đang mở trình cài đặt...';
-    });
-    await _triggerInstall(path);
+  void _runInBackground() {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    Navigator.of(context).pop();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đang tải bản v${widget.info.latestVersion} ở chế độ nền. Sẽ hiện thông báo cài đặt ngay khi xong!',
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   Future<void> _triggerInstall(String path) async {
@@ -656,9 +854,15 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final info = widget.info;
+    final ds = AppUpdateService.instance.downloadState.value;
+    final isDownloading = ds.isDownloading && ds.version == info.latestVersion;
+    final received = isDownloading ? ds.receivedBytes : 0;
+    final total = isDownloading ? ds.totalBytes : info.apkSizeBytes;
+    final effectivePath = _downloadedPath ??
+        ((ds.version == info.latestVersion) ? ds.downloadedPath : null);
     final isReady =
-        _downloadedPath != null && File(_downloadedPath!).existsSync();
-    final progress = (_total > 0) ? (_received / _total).clamp(0.0, 1.0) : null;
+        effectivePath != null && File(effectivePath).existsSync() && !isDownloading;
+    final progress = (total > 0) ? (received / total).clamp(0.0, 1.0) : null;
     final pctText =
         progress != null ? '${(progress * 100).toStringAsFixed(0)}%' : '';
 
@@ -751,21 +955,21 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   info.releaseNotes,
                   style: TextStyle(
                     fontSize: 12,
-                    height: 1.4,
+                    height: 1.45,
                     color: AppTheme.textPrimary,
                   ),
                 ),
               ),
             ),
           ],
-          if (_downloading) ...[
+          if (isDownloading) ...[
             const SizedBox(height: 14),
             LinearProgressIndicator(value: progress),
             const SizedBox(height: 6),
             Text(
               progress != null
-                  ? 'Đang tải: $pctText (${_formatBytes(_received)} / ${_formatBytes(_total)})'
-                  : 'Đang tải: ${_formatBytes(_received)}...',
+                  ? 'Đang tải: $pctText (${_formatBytes(received)} / ${_formatBytes(total)})'
+                  : 'Đang tải: ${_formatBytes(received)}...',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -796,27 +1000,32 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       actions: [
         TextButton(
           onPressed: () {
-            if (_downloading) {
-              _cancelled = true;
+            if (isDownloading) {
+              AppUpdateService.instance.cancelActiveDownload();
             }
             Navigator.of(context).pop();
           },
-          child: Text(_downloading ? 'Hủy tải' : 'Để sau'),
+          child: Text(isDownloading ? 'Hủy tải' : 'Để sau'),
         ),
-        FilledButton.icon(
-          onPressed: _downloading ? null : _startDownloadAndInstall,
-          icon: Icon(
-            isReady
-                ? Icons.install_mobile_rounded
-                : Icons.download_rounded,
-            size: 18,
+        if (isDownloading)
+          FilledButton.icon(
+            onPressed: _runInBackground,
+            icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+            label: const Text('Chạy nền'),
+          )
+        else
+          FilledButton.icon(
+            onPressed: _startDownloadAndInstall,
+            icon: Icon(
+              isReady
+                  ? Icons.install_mobile_rounded
+                  : Icons.download_rounded,
+              size: 18,
+            ),
+            label: Text(
+              isReady ? 'Cập nhật ngay' : 'Tải & Cập nhật',
+            ),
           ),
-          label: Text(
-            isReady
-                ? 'Cập nhật ngay'
-                : (_downloading ? 'Đang tải...' : 'Tải & Cập nhật'),
-          ),
-        ),
       ],
     );
   }

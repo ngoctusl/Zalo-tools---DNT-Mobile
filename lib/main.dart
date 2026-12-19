@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'app_version.dart';
 import 'models/app_settings.dart';
@@ -30,6 +31,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   bool _promptedPermissions = false;
   String? _promptedUpdateVersion;
+  Timer? _autoUpdateTimer;
 
   @override
   void initState() {
@@ -43,6 +45,11 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
         _controller.requestAllPermissions();
       }
       _checkUpdateOnStartup();
+      _autoUpdateTimer?.cancel();
+      _autoUpdateTimer = Timer.periodic(
+        const Duration(minutes: 10),
+        (_) => AppUpdateService.instance.checkAndAutoDownloadInBackground(),
+      );
     });
   }
 
@@ -88,6 +95,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
 
   @override
   void dispose() {
+    _autoUpdateTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();

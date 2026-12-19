@@ -109,9 +109,7 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: Zalo Tools - DNT v${{ steps.meta.outputs.version }}
           make_latest: true
-          body: |
-            ### Tải trực tiếp file cài đặt (không nén ZIP):
-            - **Android (64-bit arm64-v8a):** `Zalo-Tools-DNT-v${{ steps.meta.outputs.version }}-Android.apk`
+          body_path: RELEASE_NOTES.md
           files: Zalo-Tools-DNT-v${{ steps.meta.outputs.version }}-Android.apk
 
       - name: Upload Android APK artifact
