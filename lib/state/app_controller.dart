@@ -4351,8 +4351,12 @@ class AppController extends ChangeNotifier {
       if (mentionedPeople.isNotEmpty && s.isGroup && (s.isMonitored || s.isSharedSource)) {
         return true;
       }
-      if (isSchoolOrWorkQuestion && (s.isMonitored || s.isSharedSource) && s.isGroup) {
-        return true;
+      if (isSchoolOrWorkQuestion && (s.isMonitored || s.isSharedSource)) {
+        if (s.isGroup || s.isSharedSource) return true;
+        final lowS = s.name.toLowerCase();
+        if (RegExp(r'(trường|thcs|thpt|mường bám|gv|giáo viên|hội đồng|chuyên môn|tổ|bgh|công đoàn|chi bộ|lớp|phụ huynh|cơ quan|mb)').hasMatch(lowS)) {
+          return true;
+        }
       }
       return false;
     }).toList();
@@ -4493,10 +4497,15 @@ class AppController extends ChangeNotifier {
             continue;
           }
           final matchedSender = mentionedPeople.any(
-            (p) => LocalSearchService.senderMatchesPerson(m.sender, p),
+            (p) => LocalSearchService.senderMatchesPerson(
+              m.sender,
+              p,
+              senderRole: m.senderRole,
+            ),
           );
           final matchedText = mentionedPeople.any(
-            (p) => LocalSearchService.senderMatchesPerson(m.text, p),
+            (p) => !p.startsWith('__role_') &&
+                LocalSearchService.senderMatchesPerson(m.text, p),
           );
           if (matchedSender || matchedText) {
             if (personSeenIds.add(m.id)) {
@@ -4510,8 +4519,11 @@ class AppController extends ChangeNotifier {
         final tailHits = personHits.length > 18
             ? personHits.sublist(personHits.length - 18)
             : personHits;
+        final readablePeople = mentionedPeople
+            .map(LocalSearchService.describeMentionedPerson)
+            .join(', ');
         buf.writeln(
-          '[TIN NHẮN / THÔNG BÁO TỪ NGƯỜI ĐƯỢC NHẮC (${mentionedPeople.join(", ")})'
+          '[TIN NHẮN / THÔNG BÁO TỪ NGƯỜI ĐƯỢC NHẮC ($readablePeople)'
           '${timeRange != null ? " — ${timeRange.label}" : ""}]:',
         );
         for (final m in tailHits) {
@@ -4522,12 +4534,6 @@ class AppController extends ChangeNotifier {
               : ' [Đính kèm: ${m.attachments.map((a) => a.name).join(", ")}]';
           buf.writeln('  • [${m.targetName} | $dtLabel] ${m.sender}: ${m.text}$attNote');
         }
-        buf.writeln();
-      } else {
-        buf.writeln(
-          '[TRA CỨU NGƯỜI ĐƯỢC NHẮC (${mentionedPeople.join(", ")})'
-          '${timeRange != null ? " — ${timeRange.label}" : ""}]: Không thấy tin nhắn nào khớp trong các nhóm chung (${sources.map((s) => s.name).join(", ")}).',
-        );
         buf.writeln();
       }
     }

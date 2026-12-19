@@ -830,13 +830,14 @@ class LocalSearchService {
     }
 
     // 5. Tuần / Hôm qua / Hôm nay / Dạo gần đây / Thời điểm này
-    if (RegExp(r'\b(tuan roi|tuan truoc|tuan vua roi|tuan qua)\b')
+    // Lưu ý thực tế tiếng Việt: hỏi "tuần rồi / cả tuần / tuần qua" vào cuối tuần (VD Thứ 6-CN)
+    // thường bao hàm cả 7 ngày vừa qua (tuần này) lẫn tuần trước — không được cắt cụt ở Chủ nhật trước!
+    if (RegExp(r'\b(ca tuan|tuan roi|tuan vua roi|tuan qua|tuan truoc)\b')
         .hasMatch(q)) {
       final startOfThisWeek = DateTime(now.year, now.month, now.day)
           .subtract(Duration(days: now.weekday - 1));
       final from = startOfThisWeek.subtract(const Duration(days: 7));
-      final to = startOfThisWeek.subtract(const Duration(seconds: 1));
-      return (from: from, to: to, label: 'Tuần trước');
+      return (from: from, to: now, label: 'Tuần vừa qua & gần đây');
     }
     if (RegExp(r'\b(tuan nay)\b').hasMatch(q)) {
       final startOfThisWeek = DateTime(now.year, now.month, now.day)
@@ -911,6 +912,23 @@ class LocalSearchService {
       }
     }
 
+    // Mẫu chức vụ lãnh đạo/trường học (VD: "thầy hiệu trưởng" -> khớp "Chú Hùng HT MB (Trưởng nhóm)")
+    if (RegExp(r'\b(hieu truong|thay ht|co ht|chu ht|bac ht)\b').hasMatch(norm)) {
+      found.add('__role_ht__');
+    }
+    if (RegExp(r'\b(hieu pho|pho hieu truong|thay pht|co pht|thay hp|co hp)\b').hasMatch(norm)) {
+      found.add('__role_pht__');
+    }
+    if (RegExp(r'\b(to truong|ttcm)\b').hasMatch(norm)) {
+      found.add('__role_ttcm__');
+    }
+    if (RegExp(r'\b(chu tich cong doan|ctcd)\b').hasMatch(norm)) {
+      found.add('__role_ctcd__');
+    }
+    if (RegExp(r'\b(bi thu chi bo|bi thu)\b').hasMatch(norm)) {
+      found.add('__role_bt__');
+    }
+
     // Mẫu 0 (có dấu chính xác): "cô <tên>" để tránh nhầm "có <từ>" ("có công văn gì") thành "cô"!
     final lowerOrig = query.toLowerCase();
     for (final m in RegExp(
@@ -950,18 +968,58 @@ class LocalSearchService {
 
   /// So khớp tên người hiển thị trên Zalo (VD: "A Khang Gv MB", "Chú Hùng HT MB")
   /// với tên người được nhắc trong câu hỏi (VD: "khang", "hùng").
-  static bool senderMatchesPerson(String senderName, String queryPerson) {
-    final sNorm = normalizeVi(senderName)
+  static String describeMentionedPerson(String token) {
+    switch (token) {
+      case '__role_ht__':
+        return 'Hiệu trưởng (HT / Trưởng nhóm)';
+      case '__role_pht__':
+        return 'Phó Hiệu trưởng (PHT / Phó nhóm)';
+      case '__role_ttcm__':
+        return 'Tổ trưởng chuyên môn';
+      case '__role_ctcd__':
+        return 'Chủ tịch Công đoàn';
+      case '__role_bt__':
+        return 'Bí thư';
+      default:
+        return token;
+    }
+  }
+
+  static bool senderMatchesPerson(
+    String senderName,
+    String queryPerson, {
+    String senderRole = '',
+  }) {
+    final combinedSender = '$senderName $senderRole';
+    final sNorm = normalizeVi(combinedSender)
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+    if (sNorm.isEmpty || queryPerson.trim().isEmpty) return false;
+
+    if (queryPerson == '__role_ht__') {
+      return RegExp(r'\b(ht|hieu truong|truong nhom)\b').hasMatch(sNorm);
+    }
+    if (queryPerson == '__role_pht__') {
+      return RegExp(r'\b(pht|hp|pho hieu truong|hieu pho|pho nhom)\b').hasMatch(sNorm);
+    }
+    if (queryPerson == '__role_ttcm__') {
+      return RegExp(r'\b(ttcm|to truong)\b').hasMatch(sNorm);
+    }
+    if (queryPerson == '__role_ctcd__') {
+      return RegExp(r'\b(ctcd|cong doan)\b').hasMatch(sNorm);
+    }
+    if (queryPerson == '__role_bt__') {
+      return RegExp(r'\b(bi thu|chi bo)\b').hasMatch(sNorm);
+    }
+
     final qNorm = normalizeVi(queryPerson)
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    if (sNorm.isEmpty || qNorm.isEmpty) return false;
+    if (qNorm.isEmpty) return false;
     if (sNorm == qNorm) return true;
     final qTokens = qNorm.split(' ').where((t) => t.length >= 2).toList();
     if (qTokens.isEmpty) return false;
