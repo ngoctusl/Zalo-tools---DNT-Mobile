@@ -225,6 +225,34 @@ def configure_android():
         print(f"[OK] Patched {groovy_path} (desugaring + proguard)")
 
 
+def configure_gradle_properties():
+    """Tối ưu gradle.properties để tăng tốc biên dịch Kotlin/R8 trên GitHub Actions."""
+    gp = ROOT / "android/gradle.properties"
+    if not gp.exists():
+        return
+    text = gp.read_text(encoding="utf-8")
+    if re.search(r"^org\.gradle\.jvmargs=", text, re.M):
+        text = re.sub(
+            r"^org\.gradle\.jvmargs=.*$",
+            "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError",
+            text,
+            flags=re.M,
+        )
+    else:
+        text += "\norg.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError\n"
+    for key, val in [
+        ("org.gradle.parallel", "true"),
+        ("org.gradle.caching", "true"),
+        ("kotlin.incremental", "true"),
+    ]:
+        if re.search(rf"^{re.escape(key)}=", text, re.M):
+            text = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={val}", text, flags=re.M)
+        else:
+            text += f"{key}={val}\n"
+    gp.write_text(text, encoding="utf-8")
+    print("[OK] Optimized android/gradle.properties (parallel, caching, -Xmx4G)")
+
+
 def configure_android_signing():
     """Cấu hình chữ ký release cố định để Android cho phép cập nhật đè không cần gỡ app."""
     jks = ROOT / "scripts/zalo_dnt_upload_key.jks"
@@ -5285,6 +5313,7 @@ if __name__ == "__main__":
     patch_pub_cache_proguard()
     configure_android()
     configure_android_signing()
+    configure_gradle_properties()
     configure_main_activity()
     configure_app_icons()
     configure_notification_bar_resources()
