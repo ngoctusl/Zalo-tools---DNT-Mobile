@@ -73,6 +73,9 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
     if (!mounted || ready == null || !ready.info.hasUpdate) return;
     if (_promptedUpdateVersion == ready.info.latestVersion) return;
     _promptedUpdateVersion = ready.info.latestVersion;
+    // Khi đã tải ngầm xong, hệ thống đã hiện thông báo nổi "Chạm để cài đặt ngay"
+    // nên không bật hộp thoại che màn hình làm phiền người dùng.
+    if (ready.isDownloaded) return;
     final navCtx = _navKey.currentContext;
     if (navCtx != null && navCtx.mounted) {
       await AppUpdateService.showUpdateDialog(

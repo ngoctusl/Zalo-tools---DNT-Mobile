@@ -429,6 +429,10 @@ class AppUpdateService {
             expectedSize: _lastCheckedInfo!.apkSizeBytes,
           );
           if (readyPath != null) {
+            await showUpdateReadyNotification(
+              version: _lastCheckedInfo!.latestVersion,
+              apkPath: readyPath,
+            );
             return AppUpdateReadyResult(
               info: _lastCheckedInfo!,
               downloadedApkPath: readyPath,

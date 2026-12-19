@@ -698,9 +698,52 @@ class MainActivity : FlutterActivity() {{
         }}
     }}
 
+    private var pendingInstallApkPath: String? = null
+
+    private fun launchApkInstaller(path: String): String {{
+        return try {{
+            val file = File(path)
+            if (!file.exists()) return "ERROR"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {{
+                pendingInstallApkPath = path
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:$packageName")
+                ).apply {{
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }}
+                startActivity(settingsIntent)
+                return "NEED_PERMISSION"
+            }}
+            pendingInstallApkPath = null
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {{
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }}
+            startActivity(installIntent)
+            try {{
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                nm?.cancel(99401)
+            }} catch (_: Exception) {{}}
+            "OK"
+        }} catch (_: Exception) {{
+            "ERROR"
+        }}
+    }}
+
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
         handleQuickLaunchIntent(intent)
+    }}
+
+    override fun onResume() {{
+        super.onResume()
+        val pendingApk = pendingInstallApkPath
+        if (pendingApk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {{
+            pendingInstallApkPath = null
+            mainHandler.postDelayed({{ launchApkInstaller(pendingApk) }}, 250L)
+        }}
     }}
 
     override fun onNewIntent(intent: Intent) {{
@@ -710,6 +753,12 @@ class MainActivity : FlutterActivity() {{
     }}
 
     private fun handleQuickLaunchIntent(intent: Intent?) {{
+        val apkPath = intent?.getStringExtra("extra_install_apk_path")
+        if (!apkPath.isNullOrBlank()) {{
+            intent.removeExtra("extra_install_apk_path")
+            mainHandler.postDelayed({{ launchApkInstaller(apkPath) }}, 200L)
+            return
+        }}
         val target = intent?.getStringExtra("extra_open_target") ?: return
         if (target.isNotBlank()) {{
             dispatchOpenQuickTarget(target)
@@ -793,34 +842,8 @@ class MainActivity : FlutterActivity() {{
                 }} else if (call.method == "getAppCacheDir") {{
                     result.success(cacheDir.absolutePath)
                 }} else if (call.method == "installApk") {{
-                    try {{
-                        val path = call.argument<String>("path") ?: ""
-                        val file = File(path)
-                        if (!file.exists()) {{
-                            result.success("ERROR")
-                            return@setMethodCallHandler
-                        }}
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {{
-                            val settingsIntent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                android.net.Uri.parse("package:$packageName")
-                            ).apply {{
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }}
-                            startActivity(settingsIntent)
-                            result.success("NEED_PERMISSION")
-                            return@setMethodCallHandler
-                        }}
-                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                        val intent = Intent(Intent.ACTION_VIEW).apply {{
-                            setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }}
-                        startActivity(intent)
-                        result.success("OK")
-                    }} catch (_: Exception) {{
-                        result.success("ERROR")
-                    }}
+                    val path = call.argument<String>("path") ?: ""
+                    result.success(launchApkInstaller(path))
                 }} else if (call.method == "showUpdateReadyNotification") {{
                     try {{
                         val version = (call.argument<String>("version") ?: "").trim()
@@ -835,30 +858,24 @@ class MainActivity : FlutterActivity() {{
                             result.success(false)
                             return@setMethodCallHandler
                         }}
-                        val chId = "zalo_dnt_app_update_v1"
+                        val chId = "zalo_dnt_app_update_v2"
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {{
                             val ch = android.app.NotificationChannel(
                                 chId,
-                                "Cập nhật ứng dụng",
+                                "Cập nhật ứng dụng Zalo Tools",
                                 android.app.NotificationManager.IMPORTANCE_HIGH
                             ).apply {{
-                                description = "Thông báo khi đã tải xong phiên bản mới"
+                                description = "Thông báo nổi khi đã tải xong phiên bản mới để chạm cài đặt ngay"
+                                enableVibration(true)
+                                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                             }}
                             nm.createNotificationChannel(ch)
                         }}
-                        val tapIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {{
-                            Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                android.net.Uri.parse("package:$packageName")
-                            ).apply {{
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }}
-                        }} else {{
-                            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                            Intent(Intent.ACTION_VIEW).apply {{
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }}
+                        // Dùng MainActivity làm trampoline để đảm bảo Android 14+ / HyperOS luôn mở trình cài đặt APK ngay khi chạm thông báo
+                        val tapIntent = Intent(this, MainActivity::class.java).apply {{
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            putExtra("extra_install_apk_path", file.absolutePath)
+                            putExtra("extra_install_apk_version", version)
                         }}
                         val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
                             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
@@ -866,15 +883,18 @@ class MainActivity : FlutterActivity() {{
                             android.app.PendingIntent.FLAG_UPDATE_CURRENT
                         }}
                         val pi = android.app.PendingIntent.getActivity(this, 99401, tapIntent, piFlags)
-                        val titleTxt = if (version.isNotEmpty()) "🔄 Đã tải xong phiên bản v$version" else "🔄 Đã tải xong bản cập nhật mới"
-                        val bodyTxt = "Chạm vào đây để bấm Cập nhật và cài đặt ngay."
+                        val titleTxt = if (version.isNotEmpty()) "🔄 Đã tải xong Zalo Tools v$version" else "🔄 Đã tải xong bản cập nhật mới"
+                        val bodyTxt = "Chạm vào thông báo này để cài đặt bản cập nhật ngay."
                         val notif = androidx.core.app.NotificationCompat.Builder(this, chId)
                             .setSmallIcon(applicationInfo.icon)
                             .setContentTitle(titleTxt)
                             .setContentText(bodyTxt)
                             .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(bodyTxt))
                             .setContentIntent(pi)
+                            .addAction(0, "Cài đặt ngay", pi)
                             .setAutoCancel(true)
+                            .setDefaults(androidx.core.app.NotificationCompat.DEFAULT_ALL)
+                            .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
                             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
                             .build()
                         nm.notify(99401, notif)
