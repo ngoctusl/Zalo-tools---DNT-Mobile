@@ -244,6 +244,8 @@ def configure_gradle_properties():
         ("org.gradle.parallel", "true"),
         ("org.gradle.caching", "true"),
         ("kotlin.incremental", "true"),
+        ("systemProp.org.gradle.internal.http.connectionTimeout", "120000"),
+        ("systemProp.org.gradle.internal.http.socketTimeout", "120000"),
     ]:
         if re.search(rf"^{re.escape(key)}=", text, re.M):
             text = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={val}", text, flags=re.M)

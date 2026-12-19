@@ -39,6 +39,29 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure Gradle Maven-first repositories
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-first.gradle
+          beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      mavenCentral()
+                      google()
+                      gradlePluginPortal()
+                  }
+              }
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      mavenCentral()
+                      google()
+                  }
+              }
+          }
+          EOF
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -68,11 +91,12 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             echo "Build attempt $attempt/3..."
-            if flutter build apk --release --target-platform android-arm64; then
+            if flutter build apk --release --target-platform android-arm64 --no-pub; then
               exit 0
             fi
-            echo "Build failed, waiting 15s before retry..."
-            sleep 15
+            echo "Build failed, clearing failed Gradle Kotlin metadata & waiting 25s before retry..."
+            rm -rf ~/.gradle/caches/modules-2/metadata-*/descriptors/org.jetbrains.kotlin || true
+            sleep 25
           done
           exit 1
 
