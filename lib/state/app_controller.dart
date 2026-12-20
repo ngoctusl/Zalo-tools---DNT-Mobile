@@ -3619,7 +3619,9 @@ class AppController extends ChangeNotifier {
             target,
             repliesToSend,
             sharedBundle.shareableFiles,
-            incomingMessages: fresh,
+            incomingMessages: unansweredNewIncoming.isNotEmpty
+                ? unansweredNewIncoming
+                : batchForAi,
           ));
         }
       }
