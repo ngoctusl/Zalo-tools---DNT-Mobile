@@ -2808,6 +2808,240 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         return out.toString().trim()
     }}
 
+    private fun formatIsoShortDate(iso: String): String {{
+        val t = iso.trim()
+        if (t.length >= 10 && t[4] == '-' && t[7] == '-') {{
+            val dd = t.substring(8, 10)
+            val mm = t.substring(5, 7)
+            val hhmm = if (t.length >= 16 && (t[10] == 'T' || t[10] == ' ')) " " + t.substring(11, 16) else ""
+            return "$dd/$mm$hhmm"
+        }}
+        return ""
+    }}
+
+    private fun buildNativeSharedContext(
+        target: NativeTarget,
+        batch: List<BufferedMsg>
+    ): String {{
+        val rawQ = batch.joinToString(" ") {{ it.text }}.trim()
+        val foldedQ = foldVietnamese(rawQ)
+        if (foldedQ.length <= 8) return ""
+
+        val isDocQ = Regex("(cong van|van ban|tai lieu|quyet dinh|ke hoach|huong dan|to trinh|bieu mau|file|pdf|word|excel|bao cao|thong bao)").containsMatchIn(foldedQ)
+        val asksLeaderHt = Regex("\\\\bhieu truong\\\\b").containsMatchIn(foldedQ) && !Regex("\\\\bpho hieu truong\\\\b").containsMatchIn(foldedQ)
+        val asksLeaderPht = Regex("\\\\bpho hieu truong\\\\b").containsMatchIn(foldedQ)
+        val isSchoolWorkQ = isDocQ || asksLeaderHt || asksLeaderPht || Regex(
+            "(truong|thcs|thpt|lich|hop|thi dua|nghi|day|lop|hoc sinh|chuyen mon|giao vien|\\\\bgv\\\\b|bgh|cong doan|chi bo|nop|han|phu huynh|diem|kiem tra|co quan|hom nay|ngay mai|tuan nay|tuan truoc|tuan roi|ca tuan|thang truoc|thang roi|gan day|dao nay|tong ket|hoat dong|su kien|co tin gi|viec gi|co gi moi|nhan gi|gui gi|vu gi|chuyen gi|tinh hinh|lien hoan|khen thuong)"
+        ).containsMatchIn(foldedQ)
+        if (!isSchoolWorkQ) return ""
+
+        val prefs = applicationContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val targetNorm = normalizeTitle(target.name)
+
+        // 1. Xác định các nhóm nguồn được theo dõi/chia sẻ (ưu tiên nhóm trường/cơ quan)
+        val groupPriority = mutableMapOf<String, Int>()
+        val targetsRaw = prefs.getString("flutter.zalo_ai_targets_v1", null)
+        try {{
+            if (!targetsRaw.isNullOrEmpty()) {{
+                val tArr = JSONArray(targetsRaw)
+                for (i in 0 until tArr.length()) {{
+                    val o = tArr.optJSONObject(i) ?: continue
+                    val n = o.optString("name", "").trim()
+                    if (n.isEmpty()) continue
+                    val nNorm = normalizeTitle(n)
+                    if (nNorm == targetNorm) continue
+                    val isGrp = o.optBoolean("isGroup", false)
+                    val isMon = o.optBoolean("isMonitored", false)
+                    val isShr = o.optBoolean("isSharedSource", false)
+                    if (!isMon && !isShr) continue
+                    val fName = foldVietnamese(n)
+                    var prio = (if (isShr) 5 else 0) + (if (isGrp) 3 else 0)
+                    if (Regex("(truong|thcs|thpt|muong bam|hoi dong|bgh|giao vien|gv|cong doan|chi bo|to |mb)").containsMatchIn(fName)) {{
+                        prio += 10
+                    }}
+                    if (isGrp || isShr || prio >= 10) {{
+                        groupPriority[nNorm] = prio
+                    }}
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        val sb = StringBuilder()
+        val maxChars = 6500
+
+        // 2. Công việc & Lịch hẹn đang có thực tế
+        val taskLines = mutableListOf<String>()
+        try {{
+            val tasksRaw = prefs.getString("flutter.zalo_ai_tasks_v1", null)
+            if (!tasksRaw.isNullOrEmpty()) {{
+                val arr = JSONArray(tasksRaw)
+                for (i in arr.length() - 1 downTo 0) {{
+                    if (taskLines.size >= 8) break
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optBoolean("isCompleted", false)) continue
+                    val title = o.optString("title", "").trim()
+                    if (title.isEmpty()) continue
+                    val dl = o.optString("deadline", "").trim()
+                    val src = o.optString("sourceTarget", "").trim()
+                    val line = StringBuilder("- Việc: ").append(title)
+                    if (dl.isNotEmpty()) line.append(" (Hạn: ").append(dl).append(")")
+                    if (src.isNotEmpty()) line.append(" [Nhóm: ").append(src).append("]")
+                    taskLines.add(line.toString())
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        val remLines = mutableListOf<String>()
+        try {{
+            val remRaw = prefs.getString("flutter.zalo_ai_reminders_v1", null)
+            if (!remRaw.isNullOrEmpty()) {{
+                val arr = JSONArray(remRaw)
+                for (i in arr.length() - 1 downTo 0) {{
+                    if (remLines.size >= 6) break
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optString("status", "active") != "active") continue
+                    val title = o.optString("title", "").trim()
+                    if (title.isEmpty()) continue
+                    val whenStr = formatIsoShortDate(o.optString("scheduledAt", ""))
+                    val desc = o.optString("description", "").trim()
+                    val line = StringBuilder("- Lịch: ").append(title)
+                    if (whenStr.isNotEmpty()) line.append(" (").append(whenStr).append(")")
+                    if (desc.isNotEmpty()) line.append(" - ").append(desc.take(120))
+                    remLines.add(line.toString())
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        if (taskLines.isNotEmpty() || remLines.isNotEmpty()) {{
+            sb.append("[VIỆC & LỊCH HẸN ĐANG CÓ THỰC TẾ]:\\n")
+            for (l in taskLines) sb.append(l).append("\\n")
+            for (l in remLines) sb.append(l).append("\\n")
+            sb.append("\\n")
+        }}
+
+        // 3. Công văn / Tài liệu đã phân tích gần đây
+        val fileItems = mutableListOf<Pair<String, String>>()
+        try {{
+            val filesRaw = prefs.getString("flutter.zalo_ai_files_v1", null)
+            if (!filesRaw.isNullOrEmpty()) {{
+                val arr = JSONArray(filesRaw)
+                for (i in 0 until arr.length()) {{
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fName = o.optString("fileName", "").trim()
+                    val sum = o.optString("summary", "").trim()
+                    if (fName.isEmpty() && sum.isEmpty()) continue
+                    val src = o.optString("sourceTarget", "").trim()
+                    val srcNorm = normalizeTitle(src)
+                    val isOff = o.optBoolean("isOfficialDocument", false)
+                    if (groupPriority.isNotEmpty() && !groupPriority.containsKey(srcNorm) && !isOff) continue
+                    val iso = o.optString("analyzedAt", "")
+                    val dtTag = formatIsoShortDate(iso)
+                    val kpArr = o.optJSONArray("keyPoints")
+                    val kps = mutableListOf<String>()
+                    if (kpArr != null) {{
+                        for (k in 0 until minOf(3, kpArr.length())) {{
+                            val kv = kpArr.optString(k, "").trim()
+                            if (kv.isNotEmpty()) kps.add(kv)
+                        }}
+                    }}
+                    val line = StringBuilder("- ")
+                    if (dtTag.isNotEmpty()) line.append("(").append(dtTag).append(") ")
+                    if (isOff) line.append("[CÔNG VĂN] ")
+                    line.append("\\"").append(fName).append("\\"")
+                    if (src.isNotEmpty()) line.append(" [từ ").append(src).append("]")
+                    if (sum.isNotEmpty()) line.append(": ").append(sum.take(260))
+                    if (kps.isNotEmpty()) line.append(" | Ý chính: ").append(kps.joinToString(" ; ").take(240))
+                    fileItems.add(Pair(iso, line.toString()))
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        if (fileItems.isNotEmpty()) {{
+            fileItems.sortByDescending {{ it.first }}
+            sb.append("[CÔNG VĂN / TÀI LIỆU MỚI NHẤT ĐÃ NHẬN]:\\n")
+            val capFiles = if (isDocQ) 8 else 5
+            for (fi in fileItems.take(capFiles)) {{
+                if (sb.length >= maxChars - 1800) break
+                sb.append(fi.second).append("\\n")
+            }}
+            sb.append("\\n")
+        }}
+
+        // 4. Tin nhắn / Thông báo mới nhất từ nhóm trường & lãnh đạo (HT/PHT)
+        val leaderHits = mutableListOf<String>()
+        val recentGroupMsgs = mutableListOf<Pair<Int, String>>()
+        try {{
+            val msgsRaw = prefs.getString("flutter.zalo_ai_messages_v1", null)
+            if (!msgsRaw.isNullOrEmpty()) {{
+                val arr = JSONArray(msgsRaw)
+                val trivialRe = Regex("^(ok|oke|vang|da|u|cam on|thanks|haha|hihi|👍|❤️|🙏)+[!.,\\\\s]*$")
+                for (i in arr.length() - 1 downTo 0) {{
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optBoolean("isSelf", false)) continue
+                    val src = o.optString("targetName", "").trim()
+                    val srcNorm = normalizeTitle(src)
+                    if (srcNorm.isEmpty() || srcNorm == targetNorm) continue
+                    val prio = groupPriority[srcNorm] ?: continue
+                    val txt = o.optString("text", "").trim()
+                    val attArr = o.optJSONArray("attachments")
+                    val attNames = mutableListOf<String>()
+                    if (attArr != null) {{
+                        for (a in 0 until attArr.length()) {{
+                            val ao = attArr.optJSONObject(a) ?: continue
+                            val an = ao.optString("name", "").trim()
+                            if (an.isNotEmpty()) attNames.add(an)
+                        }}
+                    }}
+                    if (txt.isEmpty() && attNames.isEmpty()) continue
+                    val fTxt = foldVietnamese(txt)
+                    if (attNames.isEmpty() && (fTxt.length < 8 || trivialRe.matches(fTxt))) continue
+
+                    val sender = o.optString("sender", "Không rõ").trim()
+                    val role = o.optString("senderRole", "").trim()
+                    val dtStr = formatIsoShortDate(o.optString("capturedAt", ""))
+                    val timeLbl = o.optString("timeLabel", "").trim()
+                    val whenTag = if (dtStr.isNotEmpty()) dtStr else timeLbl
+                    val roleTag = if (role.isNotEmpty()) " ($role)" else ""
+                    val attTag = if (attNames.isNotEmpty()) " [File: " + attNames.joinToString(", ") + "]" else ""
+                    val formatted = "• [$src | $whenTag] $sender$roleTag: " + txt.take(280) + attTag
+
+                    val fSenderRole = foldVietnamese("$sender $role")
+                    val isHt = Regex("(\\\\bht\\\\b|hieu truong|truong nhom)").containsMatchIn(fSenderRole) && !Regex("(\\\\bpht\\\\b|pho hieu truong)").containsMatchIn(fSenderRole)
+                    val isPht = Regex("(\\\\bpht\\\\b|pho hieu truong|pho nhom)").containsMatchIn(fSenderRole)
+                    if ((asksLeaderHt && isHt) || (asksLeaderPht && isPht)) {{
+                        if (leaderHits.size < 10) leaderHits.add(formatted)
+                    }}
+                    if (recentGroupMsgs.size < 22) {{
+                        recentGroupMsgs.add(Pair(prio, formatted))
+                    }}
+                    if (recentGroupMsgs.size >= 22 && (!asksLeaderHt && !asksLeaderPht || leaderHits.size >= 10)) {{
+                        break
+                    }}
+                }}
+            }}
+        }} catch (_: Exception) {{}}
+
+        if (leaderHits.isNotEmpty() && sb.length < maxChars - 300) {{
+            sb.append("[THÔNG BÁO TỪ LÃNH ĐẠO / HIỆU TRƯỞNG]:\\n")
+            for (lh in leaderHits.reversed()) {{
+                if (sb.length + lh.length + 4 > maxChars) break
+                sb.append(lh).append("\\n")
+            }}
+            sb.append("\\n")
+        }}
+
+        if (recentGroupMsgs.isNotEmpty() && sb.length < maxChars - 300) {{
+            recentGroupMsgs.sortByDescending {{ it.first }}
+            sb.append("[TIN NHẮN / THÔNG BÁO MỚI NHẤT TỪ CÁC NHÓM TRƯỜNG & NGUỒN CHUNG]:\\n")
+            for (rm in recentGroupMsgs.take(16)) {{
+                if (sb.length + rm.second.length + 4 > maxChars) break
+                sb.append(rm.second).append("\\n")
+            }}
+        }}
+
+        return sb.toString().trim()
+    }}
+
     private fun callAiForReply(
         settingsJson: JSONObject,
         target: NativeTarget,
@@ -2822,6 +3056,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         val userOtherInfo = settingsJson.optString("userOtherInfo", "").trim()
 
         val sb = StringBuilder()
+        val nowStr = java.text.SimpleDateFormat("HH:mm dd/MM/yyyy", java.util.Locale.getDefault()).format(java.util.Date())
+        sb.append("Thời gian hiện tại: ").append(nowStr).append(".\\n")
         sb.append("Bạn là trợ lý trả lời tin nhắn Zalo tự động cho người dùng (Tôi).\\n")
         if (userFullName.isNotEmpty()) sb.append("- Tên của Tôi: ").append(userFullName).append("\\n")
         if (userAliases.isNotEmpty()) sb.append("- Biệt danh: ").append(userAliases).append("\\n")
@@ -2865,6 +3101,13 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 sb.append("[Tài liệu chung: ").append(pair.first).append("]\\n").append(slice).append("\\n")
                 kbBudget -= slice.length
             }}
+        }}
+
+        val sharedCtx = buildNativeSharedContext(target, batch)
+        if (sharedCtx.isNotEmpty()) {{
+            sb.append("\\n=== DỮ LIỆU THỰC TẾ TỪ NHÓM TRƯỜNG, CÔNG VĂN & LỊCH VIỆC ===\\n")
+            sb.append("(QUY TẮC BẮT BUỘC: Khi đối phương hỏi tình hình trường, công văn/văn bản, lịch họp, thông báo mới hay tin từ Hiệu trưởng/lãnh đạo, BẮT BUỘC trả lời CỤ THỂ dựa trên dữ liệu có thật dưới đây — nêu rõ nội dung, tên công văn, mốc ngày giờ. Lưu ý: người có chữ HT hoặc (Trưởng nhóm) là Hiệu trưởng; PHT là Phó Hiệu trưởng. TUYỆT ĐỐI KHÔNG bịa rằng 'chưa thấy thông báo gì mới', 'tuần rồi trôi qua êm ru', 'chắc sắp họp bù đầu' khi dưới đây đang có dữ liệu thật! KHÔNG BAO GIỜ dùng đại từ thiếu tôn trọng như 'ổng', 'bả', 'lão'.)\\n")
+            sb.append(sharedCtx).append("\\n")
         }}
 
         val tKey = normalizeTitle(target.name)

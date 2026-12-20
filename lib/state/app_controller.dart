@@ -4437,7 +4437,7 @@ class AppController extends ChangeNotifier {
 
     const maxTotalChars = 8500;
     final queryText = incomingMessages
-        .map((m) => '${m.sender} ${m.text}')
+        .map((m) => m.text)
         .join(' ')
         .trim();
 
@@ -4646,9 +4646,26 @@ class AppController extends ChangeNotifier {
                       .toList()
                   : srcMsgs;
               final base = pool.isNotEmpty ? pool : srcMsgs;
-              final takeCount = isBroadOverview ? 5 : 3;
+              final takeCount = (isBroadOverview || isSchoolOrWorkQuestion) ? 8 : 4;
               final start = base.length > takeCount ? base.length - takeCount : 0;
               selectedMsgs = base.sublist(start);
+            } else if (isSchoolOrWorkQuestion && srcMsgs.isNotEmpty) {
+              // Luôn bổ sung thêm các tin thông báo mới nhất của nhóm trường để AI không bỏ sót sự kiện gần đây
+              final recentPool = timeRange != null
+                  ? srcMsgs
+                      .where((m) =>
+                          !m.capturedAt.isBefore(timeRange.from) &&
+                          !m.capturedAt.isAfter(timeRange.to))
+                      .toList()
+                  : srcMsgs;
+              final base = recentPool.isNotEmpty ? recentPool : srcMsgs;
+              final tailStart = base.length > 6 ? base.length - 6 : 0;
+              final existingIds = selectedMsgs.map((m) => m.id).toSet();
+              for (final m in base.sublist(tailStart)) {
+                if (existingIds.add(m.id)) {
+                  selectedMsgs.add(m);
+                }
+              }
             }
           }
         }
