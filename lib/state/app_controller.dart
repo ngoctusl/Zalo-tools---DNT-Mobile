@@ -2848,6 +2848,17 @@ class AppController extends ChangeNotifier {
             'Đã giữ lại câu trả lời mang tính hứa hẹn trong "${target.name}" để bạn tự xử lý: ${phoneReplies.first.replyText.trim()}';
         notifyListeners();
       }
+      if (!canAutoReply &&
+          latestEv.handledByNative &&
+          target.autoReplyEnabled &&
+          sharedBundle.shareableFiles.isNotEmpty) {
+        unawaited(_sendAttachedFilesForReplies(
+          target,
+          phoneReplies,
+          sharedBundle.shareableFiles,
+          incomingMessages: batch,
+        ));
+      }
       if (canAutoReply &&
           phoneReplies.isNotEmpty &&
           !holdPhoneUnknown &&
@@ -2924,6 +2935,7 @@ class AppController extends ChangeNotifier {
               target,
               phoneReplies,
               sharedBundle.shareableFiles,
+              incomingMessages: batch,
             ));
           }
         } else if (_webController != null) {
@@ -3607,6 +3619,7 @@ class AppController extends ChangeNotifier {
             target,
             repliesToSend,
             sharedBundle.shareableFiles,
+            incomingMessages: fresh,
           ));
         }
       }
@@ -4419,9 +4432,9 @@ class AppController extends ChangeNotifier {
       required String sourceTarget,
       bool isOfficialDocument = false,
     }) {
-      if (!target.allowShareAttachments) return '';
       final p = localPath.trim();
       if (p.isEmpty || seenPaths.contains(p)) return '';
+      if (!File(p).existsSync()) return '';
       seenPaths.add(p);
       final id = 'DOC_${docCounter++}';
       shareableFiles[id] = _ShareableDoc(
@@ -4467,11 +4480,19 @@ class AppController extends ChangeNotifier {
       if (recentFiles.isNotEmpty) {
         buf.writeln('[CÔNG VĂN / FILE TÀI LIỆU MỚI NHẤT ĐÃ NHẬN GẦN ĐÂY]:');
         for (final f in recentFiles.take(isDocumentQuestion ? 6 : 4)) {
+          final topDocId = registerDoc(
+            fileName: f.fileName,
+            mimeType: f.mimeType,
+            localPath: f.localPath,
+            sourceTarget: f.sourceTarget,
+            isOfficialDocument: f.isOfficialDocument,
+          );
+          final topDocTag = topDocId.isNotEmpty ? ' [$topDocId]' : '';
           final dtTag =
               '${f.analyzedAt.day.toString().padLeft(2, '0')}/${f.analyzedAt.month.toString().padLeft(2, '0')}';
           final offTag = f.isOfficialDocument ? ' [CÔNG VĂN]' : '';
           buf.writeln(
-              '- ($dtTag)$offTag "${f.fileName}" [từ ${f.sourceTarget}]: ${f.summary.trim()}');
+              '- ($dtTag)$topDocTag$offTag "${f.fileName}" [từ ${f.sourceTarget}]: ${f.summary.trim()}');
           if (f.keyPoints.isNotEmpty) {
             buf.writeln('  Ý chính: ${f.keyPoints.take(3).join(" | ")}');
           }
@@ -5029,9 +5050,9 @@ class AppController extends ChangeNotifier {
   Future<void> _sendAttachedFilesForReplies(
     MonitoredTarget target,
     List<AiReplyItem> replies,
-    Map<String, _ShareableDoc> shareableFiles,
-  ) async {
-    if (!target.allowShareAttachments) return;
+    Map<String, _ShareableDoc> shareableFiles, {
+    List<ZaloMessage> incomingMessages = const [],
+  }) async {
     final docs = <_ShareableDoc>[];
     final seenIds = <String>{};
     for (final r in replies) {
@@ -5043,6 +5064,38 @@ class AppController extends ChangeNotifier {
         }
       }
       if (docs.length >= 2) break;
+    }
+    // Tự động chọn văn bản/công văn liên quan nhất nếu AI chưa điền attachFileIds hoặc Kotlin đã trả lời chữ trước đó
+    if (docs.isEmpty && shareableFiles.isNotEmpty && incomingMessages.isNotEmpty) {
+      final qText = incomingMessages.map((m) => m.text).join(' ').trim();
+      final normQ = LocalSearchService.normalizeVi(qText);
+      final asksForDoc = RegExp(
+        r'(cong van|van ban|tai lieu|file|gui em|gui anh|gui chi|gui lai|file dau|ke hoach|quyet dinh|bieu mau|huong dan|bao cao|thong bao)',
+      ).hasMatch(normQ);
+      if (asksForDoc) {
+        final replyHint = replies.map((r) => r.replyText).join(' ');
+        final combinedQuery = '$qText $replyHint'.trim();
+        final scored = shareableFiles.entries.map((e) {
+          final d = e.value;
+          final s = LocalSearchService.scoreBm25Text(
+            combinedQuery,
+            '${d.fileName} ${d.sourceTarget}',
+            candidateTitle: d.fileName,
+          );
+          final bonus = d.isOfficialDocument ? 1.5 : 0.0;
+          return (id: e.key, doc: d, score: s + bonus);
+        }).toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
+        for (final item in scored) {
+          if (item.score > 0 && seenIds.add(item.id)) {
+            docs.add(item.doc);
+            if (docs.length >= 2) break;
+          }
+        }
+        if (docs.isEmpty && scored.isNotEmpty) {
+          docs.add(scored.first.doc);
+        }
+      }
     }
     if (docs.isEmpty) return;
 

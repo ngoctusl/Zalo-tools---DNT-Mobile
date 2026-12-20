@@ -1,3 +1,3 @@
-• Sửa dứt điểm lỗi AI trả lời nền nói "chưa thấy thông báo/công văn mới" khi đang dùng Zalo: cấp đầy đủ dữ liệu thực tế từ nhóm trường (tin nhắn mới nhất, công văn/tài liệu đã phân tích, việc & lịch hẹn, nhận diện Hiệu trưởng/PHT) cho cả dịch vụ tự trả lời nền Kotlin.
-• Tối ưu tìm kiếm nguồn tin chung trong ứng dụng để không bị lệch theo tên người hỏi, luôn đính kèm các thông báo và công văn mới nhất của trường.
-• Giữ chu kỳ tự động kiểm tra cập nhật nền 10 phút/lần (ETag), tải chạy nền và cài đặt 1 chạm.
+• Tự động gửi kèm file công văn, văn bản liên quan qua Zalo Web ngay khi đối phương hỏi thông tin hoặc xin xem tài liệu (kể cả khi dịch vụ nền vừa trả lời chữ trước đó), không còn tình trạng báo "file đây nhé" mà thiếu file.
+• Sửa chuẩn mức âm lượng thông báo giọng nói theo đúng thanh trượt tùy chỉnh (tỷ lệ trực tiếp theo % âm lượng thay vì luôn đẩy tối đa + khuếch đại +10dB như trước).
+• Giữ nguyên nền dữ liệu nhóm trường thực tế, cập nhật nền 10 phút/lần (ETag) và cài đặt 1 chạm.

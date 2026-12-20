@@ -579,8 +579,9 @@ class MainActivity : FlutterActivity() {{
             ttsEngine.language = Locale("vi", "VN")
             ttsEngine.setSpeechRate((item.speechRate * 2.0f).coerceIn(0.5f, 1.8f))
             ttsEngine.setPitch(1.0f)
+            val directGain = (safeVol * safeVol).coerceIn(0.02f, 1.0f)
             val params = Bundle()
-            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol)
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, directGain)
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
 
             val directFallback = {{
@@ -632,7 +633,8 @@ class MainActivity : FlutterActivity() {{
                                             savedStreamType = streamType
                                             savedStreamVol = am.getStreamVolume(streamType)
                                             val maxV = am.getStreamMaxVolume(streamType)
-                                            am.setStreamVolume(streamType, maxV, 0)
+                                            val targetStreamVol = Math.round(maxV * safeVol).coerceIn(1, maxV)
+                                            am.setStreamVolume(streamType, targetStreamVol, 0)
                                         }} catch (_: Exception) {{}}
                                     }}
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
@@ -647,7 +649,8 @@ class MainActivity : FlutterActivity() {{
                                 ttsMediaPlayer = mp
                                 mp.setAudioAttributes(attrs)
                                 mp.setDataSource(wavFile.absolutePath)
-                                mp.setVolume(safeVol, safeVol)
+                                val mpGain = if (item.maxStreamVolume) 1.0f else (safeVol * safeVol).coerceIn(0.02f, 1.0f)
+                                mp.setVolume(mpGain, mpGain)
                                 mp.setOnCompletionListener {{
                                     finishCurrentTtsAndAdvance()
                                 }}
@@ -656,10 +659,11 @@ class MainActivity : FlutterActivity() {{
                                     true
                                 }}
                                 mp.prepare()
-                                if (safeBoost > 0) {{
+                                val effectiveBoost = if (safeBoost > 0 && safeVol >= 0.75f) Math.round(safeBoost * ((safeVol - 0.75f) / 0.25f)) else 0
+                                if (effectiveBoost > 0) {{
                                     try {{
                                         val le = LoudnessEnhancer(mp.audioSessionId)
-                                        le.setTargetGain(safeBoost * 100)
+                                        le.setTargetGain(effectiveBoost * 100)
                                         le.enabled = true
                                         ttsLoudnessEnhancer = le
                                     }} catch (_: Exception) {{}}
@@ -2566,8 +2570,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                 .build()
             tts?.setAudioAttributes(attrs)
             tts?.setSpeechRate((speechRate * 2.0f).coerceIn(0.5f, 1.8f))
+            val directGain = (safeVol * safeVol).coerceIn(0.02f, 1.0f)
             val params = Bundle()
-            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol)
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, directGain)
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
 
             val fallback = {{
@@ -2597,7 +2602,9 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                                 try {{
                                     bgSavedStreamType = streamType
                                     bgSavedStreamVol = am.getStreamVolume(streamType)
-                                    am.setStreamVolume(streamType, am.getStreamMaxVolume(streamType), 0)
+                                    val maxV = am.getStreamMaxVolume(streamType)
+                                    val targetStreamVol = Math.round(maxV * safeVol).coerceIn(1, maxV)
+                                    am.setStreamVolume(streamType, targetStreamVol, 0)
                                 }} catch (_: Exception) {{}}
                             }}
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
@@ -2612,17 +2619,19 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                         bgMediaPlayer = mp
                         mp.setAudioAttributes(attrs)
                         mp.setDataSource(wavFile.absolutePath)
-                        mp.setVolume(safeVol, safeVol)
+                        val mpGain = if (maxStreamVolume) 1.0f else (safeVol * safeVol).coerceIn(0.02f, 1.0f)
+                        mp.setVolume(mpGain, mpGain)
                         mp.setOnCompletionListener {{ cleanupBgPlayback() }}
                         mp.setOnErrorListener {{ _, _, _ ->
                             cleanupBgPlayback()
                             true
                         }}
                         mp.prepare()
-                        if (safeBoost > 0) {{
+                        val effectiveBoost = if (safeBoost > 0 && safeVol >= 0.75f) Math.round(safeBoost * ((safeVol - 0.75f) / 0.25f)) else 0
+                        if (effectiveBoost > 0) {{
                             try {{
                                 val le = LoudnessEnhancer(mp.audioSessionId)
-                                le.setTargetGain(safeBoost * 100)
+                                le.setTargetGain(effectiveBoost * 100)
                                 le.enabled = true
                                 bgLoudness = le
                             }} catch (_: Exception) {{}}
@@ -3106,7 +3115,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         val sharedCtx = buildNativeSharedContext(target, batch)
         if (sharedCtx.isNotEmpty()) {{
             sb.append("\\n=== DỮ LIỆU THỰC TẾ TỪ NHÓM TRƯỜNG, CÔNG VĂN & LỊCH VIỆC ===\\n")
-            sb.append("(QUY TẮC BẮT BUỘC: Khi đối phương hỏi tình hình trường, công văn/văn bản, lịch họp, thông báo mới hay tin từ Hiệu trưởng/lãnh đạo, BẮT BUỘC trả lời CỤ THỂ dựa trên dữ liệu có thật dưới đây — nêu rõ nội dung, tên công văn, mốc ngày giờ. Lưu ý: người có chữ HT hoặc (Trưởng nhóm) là Hiệu trưởng; PHT là Phó Hiệu trưởng. TUYỆT ĐỐI KHÔNG bịa rằng 'chưa thấy thông báo gì mới', 'tuần rồi trôi qua êm ru', 'chắc sắp họp bù đầu' khi dưới đây đang có dữ liệu thật! KHÔNG BAO GIỜ dùng đại từ thiếu tôn trọng như 'ổng', 'bả', 'lão'.)\\n")
+            sb.append("(QUY TẮC BẮT BUỘC: Khi đối phương hỏi tình hình trường, công văn/văn bản, lịch họp, thông báo mới hay tin từ Hiệu trưởng/lãnh đạo, BẮT BUỘC trả lời CỤ THỂ dựa trên dữ liệu có thật dưới đây — nêu rõ nội dung, tên công văn, mốc ngày giờ. Lưu ý: người có chữ HT hoặc (Trưởng nhóm) là Hiệu trưởng; PHT là Phó Hiệu trưởng. TUYỆT ĐỐI KHÔNG bịa rằng 'chưa thấy thông báo gì mới', 'tuần rồi trôi qua êm ru', 'chắc sắp họp bù đầu' khi dưới đây đang có dữ liệu thật! KHÔNG BAO GIỜ dùng đại từ thiếu tôn trọng như 'ổng', 'bả', 'lão'. Nếu đối phương xin file/công văn, KHÔNG nói 'file đây nhé' hay bịa 'mạng lag' vì hệ thống sẽ tự gửi file đính kèm ngay sau tin nhắn của bạn — chỉ cần tóm tắt nhanh nội dung chính và báo đang gửi kèm văn bản ngay.)\\n")
             sb.append(sharedCtx).append("\\n")
         }}
 

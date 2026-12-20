@@ -329,7 +329,7 @@ class LocalSearchService {
       totalLen += t.length;
       final norm = normalizeVi(t);
       if (RegExp(
-        r'\b(hop|lich|hen|han|nop|bao cao|cong van|van ban|ke hoach|quyet dinh|thong bao|tai lieu|file|pdf|docx|xlsx|diem|thi|kiem tra|ngay mai|thu [2-7]|chu nhat|\d{1,2}h|\d{1,2}:\d{2}|\d{1,2}/\d{1,2})\b',
+        r'\b(hop|lich|hen|han|nop|bao cao|cong van|van ban|ke hoach|quyet dinh|thong bao|tai lieu|file|pdf|docx|xlsx|bieu mau|mau|gui em|gui anh|gui chi|gui lai|file dau|xin xem|xem cai|khoi nghiep|cccd|dinh danh|diem|thi|kiem tra|ngay mai|thu [2-7]|chu nhat|\d{1,2}h|\d{1,2}:\d{2}|\d{1,2}/\d{1,2})\b',
       ).hasMatch(norm)) {
         return true;
       }
