@@ -704,7 +704,7 @@ class MainActivity : FlutterActivity() {{
         boostDb: Int,
         maxStreamVolume: Boolean
     ) {{
-        val clean = text.trim()
+        val clean = normalizeVietnameseForTts(text)
         if (clean.isEmpty()) return
         mainHandler.post {{
             if (clean == currentTtsText || ttsQueue.peekLast()?.text == clean) {{
@@ -1866,6 +1866,166 @@ class MainActivity : FlutterActivity() {{
         return uri.lastPathSegment
     }}
 }}
+
+private val VI_TTS_LETTER_MAP = mapOf(
+    "a" to "a",
+    "b" to "bê",
+    "c" to "xê",
+    "d" to "dê",
+    "đ" to "đê",
+    "e" to "e",
+    "f" to "ép",
+    "g" to "gờ",
+    "h" to "hát",
+    "i" to "i",
+    "k" to "ca",
+    "l" to "lờ",
+    "m" to "mờ",
+    "n" to "nờ",
+    "o" to "o",
+    "p" to "pê",
+    "q" to "quy",
+    "r" to "rờ",
+    "s" to "ét",
+    "t" to "tê",
+    "u" to "u",
+    "v" to "vê",
+    "w" to "vê đúp",
+    "x" to "ích",
+    "y" to "i",
+    "z" to "dét"
+)
+
+private val VI_TTS_ALWAYS_SAFE_LETTERS = setOf("a", "b", "c", "e", "đ")
+private val VI_TTS_UPPER_SAFE_LETTERS = setOf("D", "G", "I", "L", "N", "Q", "V")
+private val VI_TTS_UPPER_WITH_SUB_LETTERS = setOf("H", "K", "M", "P", "R", "S", "T", "X")
+
+private const val VI_TTS_LB = "(?<![A-Za-z0-9À-ỹĐđ°])"
+private const val VI_TTS_LA = "(?![A-Za-z0-9À-ỹĐđ])"
+
+private val VI_TTS_CONTEXT_CLASS_LIST_RE = Regex(
+    "$VI_TTS_LB(các\\\\s+lớp|lớp|khối|phòng|tổ|nhóm|chi\\\\s+đội)(\\\\s+(?:\\\\d{{1,2}}\\\\s*[A-ZĐ](?:\\\\s*\\\\d{{1,2}})?|\\\\d{{1,2}}[a-zđ]\\\\d{{0,2}})(?:(?:\\\\s*[,/&\\\\-]\\\\s*|\\\\s+và\\\\s+|\\\\s+)(?:\\\\d{{1,2}}\\\\s*[A-ZĐ](?:\\\\s*\\\\d{{1,2}})?|\\\\d{{1,2}}[a-zđ]\\\\d{{0,2}}))*)$VI_TTS_LA",
+    RegexOption.IGNORE_CASE
+)
+private val VI_TTS_INNER_CLASS_TOKEN_RE = Regex(
+    "(\\\\d{{1,2}})(?:\\\\s*([A-ZĐ])|([a-zđ]))(?:\\\\s*(\\\\d{{1,2}}))?$VI_TTS_LA"
+)
+private val VI_TTS_TIME_HHMM_RE = Regex(
+    "$VI_TTS_LB([01]?\\\\d|2[0-3])[hH]([0-5]\\\\d)$VI_TTS_LA"
+)
+private val VI_TTS_TIME_HH_RE = Regex(
+    "$VI_TTS_LB([01]?\\\\d|2[0-3])h$VI_TTS_LA"
+)
+private val VI_TTS_TIME_MM_RE = Regex(
+    "$VI_TTS_LB(\\\\d{{1,3}})p$VI_TTS_LA"
+)
+private val VI_TTS_STANDALONE_CLASS_RE = Regex(
+    "$VI_TTS_LB(1[0-2]|[1-9])([A-Za-zĐđ])(\\\\d{{1,2}})?$VI_TTS_LA"
+)
+private val VI_TTS_LABEL_LETTER_RE = Regex(
+    "$VI_TTS_LB(lớp|khối|phòng|tổ|nhóm|khu|dãy|bảng|phần|mục|câu|loại|hạng|mức|bậc|nhà)\\\\s+([A-ZĐ])$VI_TTS_LA",
+    RegexOption.IGNORE_CASE
+)
+private val VI_TTS_DC_SLASH_RE = Regex("$VI_TTS_LB[Đđ]/[Cc]$VI_TTS_LA")
+private val VI_TTS_ABBREV_RULES = listOf(
+    Regex("${{VI_TTS_LB}}gvcn$VI_TTS_LA", RegexOption.IGNORE_CASE) to "giáo viên chủ nhiệm",
+    Regex("${{VI_TTS_LB}}cbgvnv$VI_TTS_LA", RegexOption.IGNORE_CASE) to "cán bộ giáo viên nhân viên",
+    Regex("${{VI_TTS_LB}}cbgv$VI_TTS_LA", RegexOption.IGNORE_CASE) to "cán bộ giáo viên",
+    Regex("${{VI_TTS_LB}}gv$VI_TTS_LA", RegexOption.IGNORE_CASE) to "giáo viên",
+    Regex("${{VI_TTS_LB}}bgh$VI_TTS_LA", RegexOption.IGNORE_CASE) to "ban giám hiệu",
+    Regex("${{VI_TTS_LB}}pht$VI_TTS_LA", RegexOption.IGNORE_CASE) to "phó hiệu trưởng",
+    Regex("${{VI_TTS_LB}}ht$VI_TTS_LA", RegexOption.IGNORE_CASE) to "hiệu trưởng",
+    Regex("${{VI_TTS_LB}}phhs$VI_TTS_LA", RegexOption.IGNORE_CASE) to "phụ huynh học sinh",
+    Regex("${{VI_TTS_LB}}hs$VI_TTS_LA", RegexOption.IGNORE_CASE) to "học sinh",
+    Regex("${{VI_TTS_LB}}ph$VI_TTS_LA", RegexOption.IGNORE_CASE) to "phụ huynh",
+    Regex("${{VI_TTS_LB}}thcs$VI_TTS_LA", RegexOption.IGNORE_CASE) to "trung học cơ sở",
+    Regex("${{VI_TTS_LB}}thpt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "trung học phổ thông",
+    Regex("${{VI_TTS_LB}}pgdđt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "phòng giáo dục và đào tạo",
+    Regex("${{VI_TTS_LB}}pgd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "phòng giáo dục",
+    Regex("${{VI_TTS_LB}}sgdđt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "sở giáo dục và đào tạo",
+    Regex("${{VI_TTS_LB}}sgd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "sở giáo dục",
+    Regex("${{VI_TTS_LB}}ubnd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "ủy ban nhân dân",
+    Regex("${{VI_TTS_LB}}tcm$VI_TTS_LA", RegexOption.IGNORE_CASE) to "tổ chuyên môn",
+    Regex("${{VI_TTS_LB}}tpt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "tổng phụ trách",
+    Regex("${{VI_TTS_LB}}bch$VI_TTS_LA", RegexOption.IGNORE_CASE) to "ban chấp hành",
+    Regex("${{VI_TTS_LB}}đtn$VI_TTS_LA", RegexOption.IGNORE_CASE) to "đoàn thanh niên",
+    Regex("${{VI_TTS_LB}}sđb$VI_TTS_LA", RegexOption.IGNORE_CASE) to "sổ đầu bài",
+    Regex("${{VI_TTS_LB}}lbg$VI_TTS_LA", RegexOption.IGNORE_CASE) to "lịch báo giảng",
+    Regex("${{VI_TTS_LB}}tkb$VI_TTS_LA", RegexOption.IGNORE_CASE) to "thời khóa biểu",
+    Regex("${{VI_TTS_LB}}sđt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "số điện thoại",
+    Regex("${{VI_TTS_LB}}sdt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "số điện thoại",
+    Regex("${{VI_TTS_LB}}khtn$VI_TTS_LA", RegexOption.IGNORE_CASE) to "khoa học tự nhiên",
+    Regex("${{VI_TTS_LB}}khxh$VI_TTS_LA", RegexOption.IGNORE_CASE) to "khoa học xã hội",
+    Regex("${{VI_TTS_LB}}cntt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "công nghệ thông tin",
+    Regex("${{VI_TTS_LB}}gdcd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "giáo dục công dân",
+    Regex("${{VI_TTS_LB}}gdtc$VI_TTS_LA", RegexOption.IGNORE_CASE) to "giáo dục thể chất",
+    Regex("${{VI_TTS_LB}}hk1$VI_TTS_LA", RegexOption.IGNORE_CASE) to "học kỳ 1",
+    Regex("${{VI_TTS_LB}}hki$VI_TTS_LA", RegexOption.IGNORE_CASE) to "học kỳ 1",
+    Regex("${{VI_TTS_LB}}hk2$VI_TTS_LA", RegexOption.IGNORE_CASE) to "học kỳ 2",
+    Regex("${{VI_TTS_LB}}hkii$VI_TTS_LA", RegexOption.IGNORE_CASE) to "học kỳ 2",
+    Regex("${{VI_TTS_LB}}cccd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "căn cước công dân",
+    Regex("${{VI_TTS_LB}}cmnd$VI_TTS_LA", RegexOption.IGNORE_CASE) to "chứng minh nhân dân",
+    Regex("${{VI_TTS_LB}}ko$VI_TTS_LA", RegexOption.IGNORE_CASE) to "không",
+    Regex("${{VI_TTS_LB}}đc$VI_TTS_LA", RegexOption.IGNORE_CASE) to "được",
+    Regex("${{VI_TTS_LB}}dc$VI_TTS_LA", RegexOption.IGNORE_CASE) to "được",
+    Regex("${{VI_TTS_LB}}mn$VI_TTS_LA", RegexOption.IGNORE_CASE) to "mọi người",
+    Regex("${{VI_TTS_LB}}đt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "điện thoại",
+    Regex("${{VI_TTS_LB}}dt$VI_TTS_LA", RegexOption.IGNORE_CASE) to "điện thoại"
+)
+
+private fun formatViClassCode(grade: String, letter: String, sub: String): String {{
+    val vi = VI_TTS_LETTER_MAP[letter.lowercase()] ?: letter.lowercase()
+    return if (sub.isNotEmpty()) "$grade $vi $sub" else "$grade $vi"
+}}
+
+internal fun normalizeVietnameseForTts(raw: String): String {{
+    var s = raw.trim()
+    if (s.isEmpty()) return ""
+    s = VI_TTS_CONTEXT_CLASS_LIST_RE.replace(s) {{ m ->
+        val prefix = m.groupValues[1]
+        val listPart = m.groupValues[2]
+        val converted = VI_TTS_INNER_CLASS_TOKEN_RE.replace(listPart) {{ tm ->
+            val grade = tm.groupValues[1]
+            val letter = tm.groupValues[2].ifEmpty {{ tm.groupValues[3] }}
+            val sub = tm.groupValues[4]
+            if (grade.isEmpty() || letter.isEmpty()) tm.value else formatViClassCode(grade, letter, sub)
+        }}
+        "$prefix$converted"
+    }}
+    s = VI_TTS_TIME_HHMM_RE.replace(s) {{ m ->
+        val hh = m.groupValues[1]
+        val mm = m.groupValues[2]
+        if (mm == "00") "$hh giờ" else "$hh giờ $mm"
+    }}
+    s = VI_TTS_TIME_HH_RE.replace(s) {{ m -> "${{m.groupValues[1]}} giờ" }}
+    s = VI_TTS_TIME_MM_RE.replace(s) {{ m -> "${{m.groupValues[1]}} phút" }}
+    s = VI_TTS_STANDALONE_CLASS_RE.replace(s) {{ m ->
+        val grade = m.groupValues[1]
+        val letter = m.groupValues[2]
+        val sub = m.groupValues[3]
+        val lower = letter.lowercase()
+        val hasSub = sub.isNotEmpty()
+        val shouldConvert = VI_TTS_ALWAYS_SAFE_LETTERS.contains(lower) ||
+            VI_TTS_UPPER_SAFE_LETTERS.contains(letter) ||
+            (hasSub && (VI_TTS_UPPER_WITH_SUB_LETTERS.contains(letter) || lower == "d"))
+        if (!shouldConvert) m.value else formatViClassCode(grade, letter, sub)
+    }}
+    s = VI_TTS_LABEL_LETTER_RE.replace(s) {{ m ->
+        val label = m.groupValues[1]
+        val letter = m.groupValues[2]
+        if (letter.isEmpty() || letter != letter.uppercase()) {{
+            m.value
+        }} else {{
+            val vi = VI_TTS_LETTER_MAP[letter.lowercase()] ?: letter.lowercase()
+            "$label $vi"
+        }}
+    }}
+    s = VI_TTS_DC_SLASH_RE.replace(s, "đồng chí")
+    for ((re, rep) in VI_TTS_ABBREV_RULES) {{
+        s = re.replace(s, rep)
+    }}
+    return s.replace(Regex("\\\\s+"), " ").trim()
+}}
 """
     target.write_text(kt_code, encoding="utf-8")
     print(f"[OK] Patched {target} with file_picker + permissions + zalo_notif MethodChannels")
@@ -2551,7 +2711,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         boostDb: Int = 10,
         maxStreamVolume: Boolean = true
     ) {{
-        val clean = text.trim()
+        val clean = normalizeVietnameseForTts(text)
         if (clean.isEmpty()) return
         initTtsIfNeeded()
         if (!ttsReady) return

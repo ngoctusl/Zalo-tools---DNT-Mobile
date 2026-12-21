@@ -892,44 +892,169 @@ class ReminderService {
     }
   }
 
+  static const Map<String, String> _viLetterPronunciation = {
+    'a': 'a',
+    'b': 'bê',
+    'c': 'xê',
+    'd': 'dê',
+    'đ': 'đê',
+    'e': 'e',
+    'f': 'ép',
+    'g': 'gờ',
+    'h': 'hát',
+    'i': 'i',
+    'k': 'ca',
+    'l': 'lờ',
+    'm': 'mờ',
+    'n': 'nờ',
+    'o': 'o',
+    'p': 'pê',
+    'q': 'quy',
+    'r': 'rờ',
+    's': 'ét',
+    't': 'tê',
+    'u': 'u',
+    'v': 'vê',
+    'w': 'vê đúp',
+    'x': 'ích',
+    'y': 'i',
+    'z': 'dét',
+  };
+
+  static String _formatVietnameseClassCode(String grade, String letter, String? sub) {
+    final vi = _viLetterPronunciation[letter.toLowerCase()] ?? letter.toLowerCase();
+    final suffix = (sub != null && sub.isNotEmpty) ? ' $sub' : '';
+    return '$grade $vi$suffix';
+  }
+
   static String _normalizeVietnameseForTts(String raw) {
     var s = raw.trim();
     if (s.isEmpty) return '';
-    // Chuẩn hóa các ký hiệu viết tắt phổ biến sang tiếng Việt tự nhiên để TTS đọc trôi chảy
-    s = s.replaceAll(RegExp(r'\b[Đđ]/[Cc]\b'), 'đồng chí');
+    const lb = r'(?<![A-Za-z0-9À-ỹĐđ°])';
+    const la = r'(?![A-Za-z0-9À-ỹĐđ])';
+
+    // 1. Chuẩn hóa tên lớp/khối/phòng/tổ kèm danh sách (vd: "lớp 8A 6A2", "các lớp 6A1, 7B, 8H và 9K", "lớp 8 A")
+    final contextClassListRe = RegExp(
+      '$lb(các\\s+lớp|lớp|khối|phòng|tổ|nhóm|chi\\s+đội)(\\s+(?:\\d{1,2}\\s*[A-ZĐ](?:\\s*\\d{1,2})?|\\d{1,2}[a-zđ]\\d{0,2})(?:(?:\\s*[,/&\\-]\\s*|\\s+và\\s+|\\s+)(?:\\d{1,2}\\s*[A-ZĐ](?:\\s*\\d{1,2})?|\\d{1,2}[a-zđ]\\d{0,2}))*)$la',
+      caseSensitive: false,
+    );
+    final innerClassTokenRe = RegExp(
+      '(\\d{1,2})(?:\\s*([A-ZĐ])|([a-zđ]))(?:\\s*(\\d{1,2}))?$la',
+    );
+    s = s.replaceAllMapped(contextClassListRe, (m) {
+      final prefix = m.group(1) ?? '';
+      final listPart = m.group(2) ?? '';
+      final converted = listPart.replaceAllMapped(innerClassTokenRe, (tm) {
+        final grade = tm.group(1) ?? '';
+        final letter = tm.group(2) ?? tm.group(3) ?? '';
+        final sub = tm.group(4);
+        if (grade.isEmpty || letter.isEmpty) return tm.group(0) ?? '';
+        return _formatVietnameseClassCode(grade, letter, sub);
+      });
+      return '$prefix$converted';
+    });
+
+    // 2. Chuẩn hóa giờ/phút trước khi xử lý mã lớp đứng độc lập (tránh nhầm 7H30, 8h, 15p)
+    s = s.replaceAllMapped(
+      RegExp('$lb([01]?\\d|2[0-3])[hH]([0-5]\\d)$la'),
+      (m) {
+        final hh = m.group(1) ?? '';
+        final mm = m.group(2) ?? '';
+        return mm == '00' ? '$hh giờ' : '$hh giờ $mm';
+      },
+    );
+    s = s.replaceAllMapped(
+      RegExp('$lb([01]?\\d|2[0-3])h$la'),
+      (m) => '${m.group(1)} giờ',
+    );
+    s = s.replaceAllMapped(
+      RegExp('$lb(\\d{1,3})p$la'),
+      (m) => '${m.group(1)} phút',
+    );
+
+    // 3. Chuẩn hóa mã lớp đứng độc lập không có từ "lớp" phía trước (vd: 8A, 6A2, 7B1, 9C, 8D, 6E, 7G)
+    const alwaysSafeLetters = {'a', 'b', 'c', 'e', 'đ'};
+    const upperSafeLetters = {'D', 'G', 'I', 'L', 'N', 'Q', 'V'};
+    const upperWithSubLetters = {'H', 'K', 'M', 'P', 'R', 'S', 'T', 'X'};
+    s = s.replaceAllMapped(
+      RegExp('$lb(1[0-2]|[1-9])([A-Za-zĐđ])(\\d{1,2})?$la'),
+      (m) {
+        final grade = m.group(1) ?? '';
+        final letter = m.group(2) ?? '';
+        final sub = m.group(3);
+        final lower = letter.toLowerCase();
+        final hasSub = sub != null && sub.isNotEmpty;
+        final shouldConvert = alwaysSafeLetters.contains(lower) ||
+            upperSafeLetters.contains(letter) ||
+            (hasSub && (upperWithSubLetters.contains(letter) || lower == 'd'));
+        if (!shouldConvert) return m.group(0) ?? '';
+        return _formatVietnameseClassCode(grade, letter, sub);
+      },
+    );
+
+    // 4. Chuẩn hóa chữ cái in hoa đơn sau danh từ phân loại (vd: khu A, dãy B, tổ C, loại D)
+    s = s.replaceAllMapped(
+      RegExp(
+        '$lb(lớp|khối|phòng|tổ|nhóm|khu|dãy|bảng|phần|mục|câu|loại|hạng|mức|bậc|nhà)\\s+([A-ZĐ])$la',
+        caseSensitive: false,
+      ),
+      (m) {
+        final label = m.group(1) ?? '';
+        final letter = m.group(2) ?? '';
+        if (letter.isEmpty || letter != letter.toUpperCase()) {
+          return m.group(0) ?? '';
+        }
+        final vi = _viLetterPronunciation[letter.toLowerCase()] ?? letter.toLowerCase();
+        return '$label $vi';
+      },
+    );
+
+    // 5. Chuẩn hóa các ký hiệu viết tắt phổ biến sang tiếng Việt tự nhiên để TTS đọc trôi chảy
+    s = s.replaceAll(RegExp('$lb[Đđ]/[Cc]$la'), 'đồng chí');
     final replacements = <MapEntry<RegExp, String>>[
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])gvcn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'giáo viên chủ nhiệm'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cbgvnv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'cán bộ giáo viên nhân viên'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cbgv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'cán bộ giáo viên'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])gv(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'giáo viên'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])bgh(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'ban giám hiệu'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])phhs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phụ huynh học sinh'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])hs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'học sinh'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ph(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phụ huynh'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])thcs(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'trung học cơ sở'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])thpt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'trung học phổ thông'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])pgdđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phòng giáo dục và đào tạo'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])pgd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'phòng giáo dục'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sgdđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sở giáo dục và đào tạo'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sgd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sở giáo dục'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ubnd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'ủy ban nhân dân'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])tcm(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'tổ chuyên môn'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sđb(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'sổ đầu bài'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])lbg(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'lịch báo giảng'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])tkb(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'thời khóa biểu'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sđt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'số điện thoại'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])sdt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'số điện thoại'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])khtn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'khoa học tự nhiên'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])khxh(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'khoa học xã hội'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cntt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'công nghệ thông tin'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cccd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'căn cước công dân'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])cmnd(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'chứng minh nhân dân'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])ko(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'không'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])đc(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'được'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])dc(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'được'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])mn(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'mọi người'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])đt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'điện thoại'),
-      MapEntry(RegExp(r'(?<=^|[\s,.;:!?(\[])dt(?=$|[\s,.;:!?\)\]])', caseSensitive: false), 'điện thoại'),
+      MapEntry(RegExp('${lb}gvcn$la', caseSensitive: false), 'giáo viên chủ nhiệm'),
+      MapEntry(RegExp('${lb}cbgvnv$la', caseSensitive: false), 'cán bộ giáo viên nhân viên'),
+      MapEntry(RegExp('${lb}cbgv$la', caseSensitive: false), 'cán bộ giáo viên'),
+      MapEntry(RegExp('${lb}gv$la', caseSensitive: false), 'giáo viên'),
+      MapEntry(RegExp('${lb}bgh$la', caseSensitive: false), 'ban giám hiệu'),
+      MapEntry(RegExp('${lb}pht$la', caseSensitive: false), 'phó hiệu trưởng'),
+      MapEntry(RegExp('${lb}ht$la', caseSensitive: false), 'hiệu trưởng'),
+      MapEntry(RegExp('${lb}phhs$la', caseSensitive: false), 'phụ huynh học sinh'),
+      MapEntry(RegExp('${lb}hs$la', caseSensitive: false), 'học sinh'),
+      MapEntry(RegExp('${lb}ph$la', caseSensitive: false), 'phụ huynh'),
+      MapEntry(RegExp('${lb}thcs$la', caseSensitive: false), 'trung học cơ sở'),
+      MapEntry(RegExp('${lb}thpt$la', caseSensitive: false), 'trung học phổ thông'),
+      MapEntry(RegExp('${lb}pgdđt$la', caseSensitive: false), 'phòng giáo dục và đào tạo'),
+      MapEntry(RegExp('${lb}pgd$la', caseSensitive: false), 'phòng giáo dục'),
+      MapEntry(RegExp('${lb}sgdđt$la', caseSensitive: false), 'sở giáo dục và đào tạo'),
+      MapEntry(RegExp('${lb}sgd$la', caseSensitive: false), 'sở giáo dục'),
+      MapEntry(RegExp('${lb}ubnd$la', caseSensitive: false), 'ủy ban nhân dân'),
+      MapEntry(RegExp('${lb}tcm$la', caseSensitive: false), 'tổ chuyên môn'),
+      MapEntry(RegExp('${lb}tpt$la', caseSensitive: false), 'tổng phụ trách'),
+      MapEntry(RegExp('${lb}bch$la', caseSensitive: false), 'ban chấp hành'),
+      MapEntry(RegExp('${lb}đtn$la', caseSensitive: false), 'đoàn thanh niên'),
+      MapEntry(RegExp('${lb}sđb$la', caseSensitive: false), 'sổ đầu bài'),
+      MapEntry(RegExp('${lb}lbg$la', caseSensitive: false), 'lịch báo giảng'),
+      MapEntry(RegExp('${lb}tkb$la', caseSensitive: false), 'thời khóa biểu'),
+      MapEntry(RegExp('${lb}sđt$la', caseSensitive: false), 'số điện thoại'),
+      MapEntry(RegExp('${lb}sdt$la', caseSensitive: false), 'số điện thoại'),
+      MapEntry(RegExp('${lb}khtn$la', caseSensitive: false), 'khoa học tự nhiên'),
+      MapEntry(RegExp('${lb}khxh$la', caseSensitive: false), 'khoa học xã hội'),
+      MapEntry(RegExp('${lb}cntt$la', caseSensitive: false), 'công nghệ thông tin'),
+      MapEntry(RegExp('${lb}gdcd$la', caseSensitive: false), 'giáo dục công dân'),
+      MapEntry(RegExp('${lb}gdtc$la', caseSensitive: false), 'giáo dục thể chất'),
+      MapEntry(RegExp('${lb}hk1$la', caseSensitive: false), 'học kỳ 1'),
+      MapEntry(RegExp('${lb}hki$la', caseSensitive: false), 'học kỳ 1'),
+      MapEntry(RegExp('${lb}hk2$la', caseSensitive: false), 'học kỳ 2'),
+      MapEntry(RegExp('${lb}hkii$la', caseSensitive: false), 'học kỳ 2'),
+      MapEntry(RegExp('${lb}cccd$la', caseSensitive: false), 'căn cước công dân'),
+      MapEntry(RegExp('${lb}cmnd$la', caseSensitive: false), 'chứng minh nhân dân'),
+      MapEntry(RegExp('${lb}ko$la', caseSensitive: false), 'không'),
+      MapEntry(RegExp('${lb}đc$la', caseSensitive: false), 'được'),
+      MapEntry(RegExp('${lb}dc$la', caseSensitive: false), 'được'),
+      MapEntry(RegExp('${lb}mn$la', caseSensitive: false), 'mọi người'),
+      MapEntry(RegExp('${lb}đt$la', caseSensitive: false), 'điện thoại'),
+      MapEntry(RegExp('${lb}dt$la', caseSensitive: false), 'điện thoại'),
     ];
     for (final entry in replacements) {
       s = s.replaceAll(entry.key, entry.value);
