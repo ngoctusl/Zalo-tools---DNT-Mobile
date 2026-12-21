@@ -112,13 +112,6 @@ jobs:
           body_path: RELEASE_NOTES.md
           files: Zalo-Tools-DNT-v${{ steps.meta.outputs.version }}-Android.apk
 
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Zalo-Tools-DNT-v${{ steps.meta.outputs.version }}-Android-APK
-          path: Zalo-Tools-DNT-v${{ steps.meta.outputs.version }}-Android.apk
-          compression-level: 0
-
       - name: Print Direct Download Links to Actions Summary
         run: |
           VER="${{ steps.meta.outputs.version }}"

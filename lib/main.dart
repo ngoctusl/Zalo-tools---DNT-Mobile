@@ -56,6 +56,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _controller.isAppInBackground = false;
       _controller.refreshPermissions();
       _controller.syncQuickControlsFromNative();
       _controller.drainNativeReplyLogs();
@@ -64,6 +65,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _controller.isAppInBackground = true;
       if (_controller.settings.autoPauseZaloWeb &&
           !_controller.settings.pauseZaloWebForPhoneNotif &&
           !_controller.isBackgroundWakeActive) {

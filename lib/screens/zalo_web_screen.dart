@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../app_version.dart';
+import '../services/app_update_service.dart';
 import '../services/zalo_js_bridge.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -18,6 +19,69 @@ class ZaloWebScreen extends StatefulWidget {
 class _ZaloWebScreenState extends State<ZaloWebScreen> {
   InAppWebViewController? _webController;
   double _progress = 0.0;
+  bool _checkingUpdateBadge = false;
+
+  Future<void> _onTapVersionBadge() async {
+    if (_checkingUpdateBadge) return;
+    final svc = AppUpdateService.instance;
+    final cached = svc.lastCheckedInfo;
+    final ds = svc.downloadState.value;
+
+    // Nếu đang tải nền hoặc đã tải sẵn bản mới -> mở ngay hộp thoại cập nhật
+    if (cached != null &&
+        cached.hasUpdate &&
+        (ds.isDownloading ||
+            (ds.downloadedPath != null && ds.version == cached.latestVersion))) {
+      await AppUpdateService.showUpdateDialog(
+        context,
+        cached,
+        preDownloadedPath: ds.downloadedPath,
+      );
+      return;
+    }
+
+    setState(() => _checkingUpdateBadge = true);
+    final res = await svc.checkForUpdate(useEtag: false);
+    if (!mounted) return;
+    setState(() => _checkingUpdateBadge = false);
+
+    if (!res.isSuccess || res.info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.errorMessage ?? 'Không thể kiểm tra cập nhật lúc này.',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
+    final info = res.info!;
+    if (!info.hasUpdate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Bạn đang dùng phiên bản mới nhất (v$kAppVersion).'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final readyPath = await svc.getDownloadedApkPath(
+      info.latestVersion,
+      expectedSize: info.apkSizeBytes,
+    );
+    if (!mounted) return;
+    if (readyPath == null && info.hasApkAsset) {
+      svc.startSharedDownload(info, notifyWhenDone: true);
+    }
+    await AppUpdateService.showUpdateDialog(
+      context,
+      info,
+      preDownloadedPath: readyPath,
+    );
+  }
 
   InAppWebViewSettings _buildSettings() {
     final useDesktop = widget.controller.settings.useDesktopUserAgent;
@@ -93,23 +157,78 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF0068FF), Color(0xFF0EA5E9)],
-                          ),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Text(
-                          'v$kAppVersion',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                        ),
+                      ValueListenableBuilder<AppUpdateDownloadState>(
+                        valueListenable:
+                            AppUpdateService.instance.downloadState,
+                        builder: (context, ds, _) {
+                          final cached =
+                              AppUpdateService.instance.lastCheckedInfo;
+                          final isDl = ds.isDownloading;
+                          final isReady = !isDl &&
+                              ds.downloadedPath != null &&
+                              cached?.hasUpdate == true &&
+                              ds.version == cached?.latestVersion;
+                          final pct = ds.percent;
+                          final label = _checkingUpdateBadge
+                              ? 'v$kAppVersion'
+                              : isDl
+                                  ? (pct != null ? '$pct%' : 'Đang tải')
+                                  : isReady
+                                      ? 'Cập nhật!'
+                                      : 'v$kAppVersion';
+                          final colors = isReady
+                              ? const [Color(0xFF16A34A), Color(0xFF22C55E)]
+                              : const [Color(0xFF0068FF), Color(0xFF0EA5E9)];
+                          return Tooltip(
+                            message: 'Chạm để kiểm tra & cập nhật phiên bản',
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: _onTapVersionBadge,
+                                borderRadius: BorderRadius.circular(12),
+                                child: Ink(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(colors: colors),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (_checkingUpdateBadge || isDl) ...[
+                                        const SizedBox(
+                                          width: 11,
+                                          height: 11,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 5),
+                                      ] else if (isReady) ...[
+                                        const Icon(
+                                          Icons.system_update_rounded,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 4),
+                                      ],
+                                      Text(
+                                        label,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),

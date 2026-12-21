@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
@@ -99,6 +100,9 @@ class AppController extends ChangeNotifier {
   VaultStats vaultStats = const VaultStats();
 
   bool isInitialized = false;
+  bool isAppInBackground = false;
+  bool _isHeadlessFileSending = false;
+  final List<_PendingWakeFileJob> _headlessFileQueue = [];
   bool isAnalyzing = false;
   bool isSyncingTargets = false;
   bool isDownloadingFile = false;
@@ -5002,6 +5006,189 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _enqueueHeadlessFileSend(
+    MonitoredTarget target,
+    List<_ShareableDoc> docs,
+  ) async {
+    if (docs.isEmpty) return;
+    _headlessFileQueue.add(_PendingWakeFileJob(target: target, docs: docs));
+    if (_isHeadlessFileSending) return;
+    _isHeadlessFileSending = true;
+    try {
+      while (_headlessFileQueue.isNotEmpty) {
+        final job = _headlessFileQueue.removeAt(0);
+        final ok = await _sendDocsViaHeadlessZaloWeb(job.target, job.docs);
+        if (!ok) {
+          // Dự phòng: xếp lại vào hàng đợi đánh thức khi mở app
+          _pendingWakeFileJobs.add(job);
+          if (!isAppInBackground &&
+              (settings.pauseZaloWebForPhoneNotif || _webController == null)) {
+            _restoreWebPausedAfterWake = true;
+            _wakeCatalogLoaded = true;
+            _wakeFinalMsgCheckDone = false;
+            await setPauseZaloWebForPhoneNotif(false);
+            _armWakeSafetyTimeout(seconds: 60);
+          }
+        }
+      }
+    } finally {
+      _isHeadlessFileSending = false;
+    }
+  }
+
+  /// Mở phiên Zalo Web ẩn (HeadlessInAppWebView) dùng chung cookie để gửi file công văn ngay cả khi app đang chạy nền.
+  Future<bool> _sendDocsViaHeadlessZaloWeb(
+    MonitoredTarget target,
+    List<_ShareableDoc> docs,
+  ) async {
+    if (kIsWeb || !Platform.isAndroid || docs.isEmpty) return false;
+    HeadlessInAppWebView? headless;
+    InAppWebViewController? ctrl;
+    final loadedCompleter = Completer<void>();
+    var sentCount = 0;
+
+    statusLog =
+        'Đang mở phiên Zalo Web ẩn để gửi ${docs.length} công văn tới "${target.name}"...';
+    notifyListeners();
+
+    try {
+      headless = HeadlessInAppWebView(
+        initialSize: const Size(1280, 900),
+        initialUrlRequest: URLRequest(url: WebUri('https://chat.zalo.me/')),
+        initialSettings: InAppWebViewSettings(
+          javaScriptEnabled: true,
+          domStorageEnabled: true,
+          databaseEnabled: true,
+          thirdPartyCookiesEnabled: true,
+          mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+          preferredContentMode: UserPreferredContentMode.DESKTOP,
+          userAgent: ZaloJsBridge.desktopUserAgent,
+          useHybridComposition: true,
+        ),
+        onWebViewCreated: (controller) {
+          ctrl = controller;
+          controller.addJavaScriptHandler(
+            handlerName: 'ZaloWatch',
+            callback: (args) {
+              return null;
+            },
+          );
+        },
+        onLoadStop: (controller, url) {
+          ctrl = controller;
+          if (!loadedCompleter.isCompleted) {
+            loadedCompleter.complete();
+          }
+        },
+        onReceivedError: (controller, request, error) {
+          if (request.isForMainFrame == true && !loadedCompleter.isCompleted) {
+            loadedCompleter.complete();
+          }
+        },
+      );
+
+      await headless.run();
+      await loadedCompleter.future
+          .timeout(const Duration(seconds: 15), onTimeout: () {});
+
+      final wc = ctrl;
+      if (wc == null) return false;
+
+      if (settings.keepPhoneZaloNotifications) {
+        try {
+          await wc.evaluateJavascript(
+              source: ZaloJsBridge.keepPhoneNotifStartScript);
+        } catch (_) {}
+      }
+
+      // Chờ Zalo Web SPA hoàn tất đăng nhập từ cookie sẵn có (tối đa ~16s)
+      var zaloReady = false;
+      for (var i = 0; i < 22; i++) {
+        await Future.delayed(const Duration(milliseconds: 700));
+        try {
+          final state = await wc.evaluateJavascript(source: """
+            (function() {
+              if (document.querySelector('[data-id="div_Conv_Item"], .conv-item, #contact-search-input, #richInput, #input_line_0')) return 'READY';
+              if (document.querySelector('.qrcode, canvas[aria-label*="QR"], [class*="qrcode"]')) return 'QR';
+              return 'LOADING';
+            })();
+          """);
+          final st = (state ?? '').toString().replaceAll('"', '').trim();
+          if (st == 'READY') {
+            zaloReady = true;
+            break;
+          }
+          if (st == 'QR') {
+            unawaited(logError(
+              'Không thể gửi file ngầm (chưa đăng nhập Zalo Web)',
+              'Hãy mở tab Zalo Web đăng nhập 1 lần để app tự gửi file công văn khi chạy ẩn.',
+              targetName: target.name,
+            ));
+            return false;
+          }
+        } catch (_) {}
+      }
+      if (!zaloReady) return false;
+
+      await wc.evaluateJavascript(source: ZaloJsBridge.initScript);
+      await Future.delayed(const Duration(milliseconds: 600));
+
+      await wc.evaluateJavascript(
+        source: ZaloJsBridge.buildOpenConversationCall(
+          target.name,
+          zaloId: target.zaloId.trim(),
+        ),
+      );
+      await Future.delayed(const Duration(milliseconds: 1400));
+
+      for (final doc in docs) {
+        try {
+          final file = File(doc.localPath);
+          if (!await file.exists()) continue;
+          final bytes = await file.readAsBytes();
+          if (bytes.isEmpty || bytes.length > 15 * 1024 * 1024) continue;
+          final b64 = base64Encode(bytes);
+          await wc.evaluateJavascript(
+            source: ZaloJsBridge.buildSendFileCall(
+              zaloId: target.zaloId.trim(),
+              targetName: target.name,
+              fileName: doc.fileName,
+              mimeType: doc.mimeType,
+              base64Data: b64,
+            ),
+          );
+          sentCount++;
+          await Future.delayed(const Duration(milliseconds: 3000));
+        } catch (e) {
+          unawaited(logError(
+            'Lỗi gửi kèm tệp ở chế độ ẩn',
+            'Tệp "${doc.fileName}": $e',
+            targetName: target.name,
+          ));
+        }
+      }
+
+      if (sentCount > 0) {
+        statusLog =
+            'Đã gửi ngầm $sentCount công văn/văn bản tới "${target.name}".';
+        notifyListeners();
+        return true;
+      }
+      return false;
+    } catch (e) {
+      unawaited(logError(
+        'Lỗi khởi tạo Zalo Web ẩn gửi file',
+        '$e',
+        targetName: target.name,
+      ));
+      return false;
+    } finally {
+      try {
+        await headless?.dispose();
+      } catch (_) {}
+    }
+  }
+
   Future<void> _executeSendDocsNow(
     MonitoredTarget target,
     List<_ShareableDoc> docs,
@@ -5101,17 +5288,11 @@ class AppController extends ChangeNotifier {
     }
     if (docs.isEmpty) return;
 
-    // Nếu Zalo Web đang ngắt (nhường thông báo ĐT), tự đánh thức nhanh để gửi file rồi tự ngắt lại
-    if (settings.pauseZaloWebForPhoneNotif || _webController == null) {
-      _pendingWakeFileJobs.add(_PendingWakeFileJob(target: target, docs: docs));
-      _restoreWebPausedAfterWake = true;
-      _wakeCatalogLoaded = true;
-      _wakeFinalMsgCheckDone = false;
-      statusLog =
-          'Đánh thức nhanh Zalo Web để gửi kèm ${docs.length} công văn tới "${target.name}"...';
-      notifyListeners();
-      await setPauseZaloWebForPhoneNotif(false);
-      _armWakeSafetyTimeout(seconds: 60);
+    // Khi app đang chạy ẩn hoặc Zalo Web đang tạm ngắt -> gửi ngầm bằng HeadlessInAppWebView ngay lập tức
+    if (isAppInBackground ||
+        settings.pauseZaloWebForPhoneNotif ||
+        _webController == null) {
+      unawaited(_enqueueHeadlessFileSend(target, docs));
       return;
     }
 
