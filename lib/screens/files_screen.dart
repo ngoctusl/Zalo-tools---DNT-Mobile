@@ -497,6 +497,66 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
+  Future<void> _runRecheckFileLocations(
+    AppController c, {
+    FileAnalysis? onlyFile,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 10),
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                onlyFile != null
+                    ? 'Đang kiểm tra lại vị trí "${onlyFile.fileName}"...'
+                    : 'Đang kiểm tra lại vị trí toàn bộ tài liệu...',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final msg = await c.recheckFileLocations(onlyFile: onlyFile);
+    if (!mounted) return;
+    messenger.clearSnackBars();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.fact_check_rounded, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Kết quả kiểm tra vị trí',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          msg,
+          style: const TextStyle(fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBackfillBanner(AppController c) {
     if (!c.isBackfillingHistory) return const SizedBox.shrink();
     final progress = c.backfillFilesTotal > 0
@@ -618,14 +678,7 @@ class _FilesScreenState extends State<FilesScreen> {
               OutlinedButton.icon(
                 onPressed: c.isVerifyingFileLocations
                     ? null
-                    : () async {
-                        final msg = await c.recheckFileLocations();
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(msg)),
-                          );
-                        }
-                      },
+                    : () => _runRecheckFileLocations(c),
                 style: OutlinedButton.styleFrom(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -908,17 +961,10 @@ class _FilesScreenState extends State<FilesScreen> {
                             OutlinedButton.icon(
                               onPressed: c.isVerifyingFileLocations
                                   ? null
-                                  : () async {
-                                      final msg = await c.recheckFileLocations(
+                                  : () => _runRecheckFileLocations(
+                                        c,
                                         onlyFile: f,
-                                      );
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          SnackBar(content: Text(msg)),
-                                        );
-                                      }
-                                    },
+                                      ),
                               style: OutlinedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 9, vertical: 6),

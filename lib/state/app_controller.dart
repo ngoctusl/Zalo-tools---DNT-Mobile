@@ -8263,17 +8263,27 @@ class AppController extends ChangeNotifier {
           _verifyFileLocCompleter =
               Completer<Map<String, List<Map<String, dynamic>>>>();
           try {
-            await _webController!.evaluateJavascript(
-              source: ZaloJsBridge.initScript,
-            );
-            await _webController!.evaluateJavascript(
-              source: ZaloJsBridge.buildVerifyFileLocationsCall(
-                wantedNames,
-                monitoredPayload,
-              ),
-            );
+            final hasFn = await _webController!
+                .evaluateJavascript(
+                  source:
+                      "typeof window.__zaloWatchVerifyFileLocations === 'function'",
+                )
+                .timeout(const Duration(seconds: 2));
+            if (hasFn != true) {
+              await _webController!
+                  .evaluateJavascript(source: ZaloJsBridge.initScript)
+                  .timeout(const Duration(seconds: 3));
+            }
+            await _webController!
+                .evaluateJavascript(
+                  source: ZaloJsBridge.buildVerifyFileLocationsCall(
+                    wantedNames,
+                    monitoredPayload,
+                  ),
+                )
+                .timeout(const Duration(seconds: 3));
             verifiedMap = await _verifyFileLocCompleter!.future
-                .timeout(const Duration(seconds: 12));
+                .timeout(const Duration(seconds: 8));
             verifiedFromWeb = true;
           } catch (_) {
             verifiedMap = {};
@@ -8469,14 +8479,17 @@ class AppController extends ChangeNotifier {
         await _storage.saveTargets(targets);
       }
 
-      final srcLabel = verifiedFromWeb ? 'Zalo Web' : 'lịch sử đã lưu';
+      final srcLabel = verifiedFromWeb ? 'Zalo Web' : 'lịch sử đã lưu trên máy';
+      final webPauseHint = !verifiedFromWeb
+          ? '\n(Zalo Web đang tạm ngắt hoặc chưa tải xong nên app đối chiếu qua lịch sử máy. Bạn có thể bấm "Đổi nhóm" hoặc "Xóa" ngay trên từng thẻ tài liệu nếu cần chỉnh tay.)'
+          : '';
       final resultMsg = (movedCount == 0 && removedDupCount == 0)
           ? (onlyFile != null
               ? ((verifiedMap[onlyFile.fileName.trim().toLowerCase()] ?? const []).isEmpty
-                  ? 'Chưa tìm thấy "${onlyFile.fileName}" trong $srcLabel của các nhóm đang theo dõi.'
-                  : 'Vị trí "${onlyFile.fileName}" đang khớp với $srcLabel.')
-              : 'Đã kiểm tra ${checkList.length} tài liệu qua $srcLabel: chưa phát hiện bản sai nhóm.')
-          : 'Đã kiểm tra qua $srcLabel: sửa vị trí $movedCount file, gỡ $removedDupCount bản trùng sai nhóm.';
+                  ? 'Chưa tìm thấy "${onlyFile.fileName}" trong $srcLabel của các nhóm đang theo dõi.$webPauseHint'
+                  : 'Vị trí "${onlyFile.fileName}" đang khớp với $srcLabel.$webPauseHint')
+              : 'Đã kiểm tra ${checkList.length} tài liệu qua $srcLabel: chưa phát hiện bản trùng hoặc sai nhóm.$webPauseHint')
+          : 'Đã kiểm tra qua $srcLabel: sửa vị trí $movedCount tài liệu, gỡ $removedDupCount bản trùng sai nhóm.';
       statusLog = resultMsg;
       return resultMsg;
     } finally {

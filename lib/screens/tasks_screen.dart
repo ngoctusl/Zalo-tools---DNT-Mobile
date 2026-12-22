@@ -673,6 +673,44 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  void _showUndoSnackBar({
+    required String message,
+    required VoidCallback onUndo,
+  }) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    late final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> ctrl;
+    ctrl = messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 6),
+        dismissDirection: DismissDirection.horizontal,
+        content: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragEnd: (details) {
+            if ((details.primaryVelocity ?? 0).abs() > 80) {
+              ctrl.close();
+            }
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Text(message),
+          ),
+        ),
+        action: SnackBarAction(
+          label: 'Hoàn tác',
+          onPressed: onUndo,
+        ),
+      ),
+    );
+    Future.delayed(const Duration(seconds: 6), () {
+      if (mounted) {
+        try {
+          ctrl.close();
+        } catch (_) {}
+      }
+    });
+  }
+
   void _setTaskStatusWithUndo(
     AppController c,
     WorkTask t,
@@ -681,15 +719,9 @@ class _TasksScreenState extends State<TasksScreen> {
   ) {
     final prevStatus = t.status;
     c.updateTaskStatus(t.id, newStatus);
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(actionMsg),
-        action: SnackBarAction(
-          label: 'Hoàn tác',
-          onPressed: () => c.updateTaskStatus(t.id, prevStatus),
-        ),
-      ),
+    _showUndoSnackBar(
+      message: actionMsg,
+      onUndo: () => c.updateTaskStatus(t.id, prevStatus),
     );
   }
 
@@ -736,19 +768,11 @@ class _TasksScreenState extends State<TasksScreen> {
     final prevStatus = r.status;
     await c.updateReminderStatus(r.id, newStatus);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          isCancel
-              ? 'Đã hủy lịch hẹn "${r.title}".'
-              : 'Đã hoàn thành lịch hẹn "${r.title}".',
-        ),
-        action: SnackBarAction(
-          label: 'Hoàn tác',
-          onPressed: () => c.updateReminderStatus(r.id, prevStatus),
-        ),
-      ),
+    _showUndoSnackBar(
+      message: isCancel
+          ? 'Đã hủy lịch hẹn "${r.title}".'
+          : 'Đã hoàn thành lịch hẹn "${r.title}".',
+      onUndo: () => c.updateReminderStatus(r.id, prevStatus),
     );
   }
 

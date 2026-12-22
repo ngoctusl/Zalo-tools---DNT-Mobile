@@ -219,6 +219,7 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        dismissDirection: DismissDirection.horizontal,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       dialogTheme: DialogThemeData(
@@ -370,6 +371,7 @@ class AppTheme {
         backgroundColor: _darkSurfaceSubtle,
         contentTextStyle: const TextStyle(color: _darkTextPrimary),
         behavior: SnackBarBehavior.floating,
+        dismissDirection: DismissDirection.horizontal,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       dialogTheme: DialogThemeData(
