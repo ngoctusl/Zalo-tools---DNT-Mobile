@@ -31,6 +31,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   bool _promptedPermissions = false;
   String? _promptedUpdateVersion;
+  String? _dismissedUpdateBannerVersion;
   Timer? _autoUpdateTimer;
 
   @override
@@ -47,7 +48,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
       _checkUpdateOnStartup();
       _autoUpdateTimer?.cancel();
       _autoUpdateTimer = Timer.periodic(
-        const Duration(minutes: 10),
+        const Duration(minutes: 3),
         (_) => AppUpdateService.instance.checkAndAutoDownloadInBackground(),
       );
     });
@@ -82,9 +83,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
     if (!mounted || ready == null || !ready.info.hasUpdate) return;
     if (_promptedUpdateVersion == ready.info.latestVersion) return;
     _promptedUpdateVersion = ready.info.latestVersion;
-    // Khi đã tải ngầm xong, hệ thống đã hiện thông báo nổi "Chạm để cài đặt ngay"
-    // nên không bật hộp thoại che màn hình làm phiền người dùng.
-    if (ready.isDownloaded) return;
+    // Hiển thị hộp thoại cập nhật (1 lần cho mỗi phiên bản mới) để người dùng bấm Cài đặt ngay
     final navCtx = _navKey.currentContext;
     if (navCtx != null && navCtx.mounted) {
       await AppUpdateService.showUpdateDialog(
@@ -249,6 +248,110 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                           SettingsScreen(controller: _controller),
                         ],
                       ),
+                    ),
+                    ValueListenableBuilder<AppUpdateDownloadState>(
+                      valueListenable: AppUpdateService.instance.downloadState,
+                      builder: (ctx, ds, _) {
+                        final cachedInfo = AppUpdateService.instance.lastCheckedInfo;
+                        final showDownloading = ds.isDownloading && ds.version.isNotEmpty;
+                        final showReady = !ds.isDownloading &&
+                            ds.downloadedPath != null &&
+                            ds.downloadedPath!.isNotEmpty &&
+                            ds.version.isNotEmpty &&
+                            _dismissedUpdateBannerVersion != ds.version;
+                        if (!showDownloading && !showReady) {
+                          return const SizedBox.shrink();
+                        }
+                        return Material(
+                          color: showReady
+                              ? const Color(0xFF065F46)
+                              : const Color(0xFF1E3A8A),
+                          child: InkWell(
+                            onTap: () async {
+                              if (showReady && ds.downloadedPath != null) {
+                                final navCtx = _navKey.currentContext;
+                                if (cachedInfo != null &&
+                                    navCtx != null &&
+                                    navCtx.mounted) {
+                                  await AppUpdateService.showUpdateDialog(
+                                    navCtx,
+                                    cachedInfo,
+                                    preDownloadedPath: ds.downloadedPath,
+                                  );
+                                } else {
+                                  await AppUpdateService.instance
+                                      .installApk(ds.downloadedPath!);
+                                }
+                              } else if (cachedInfo != null) {
+                                final navCtx = _navKey.currentContext;
+                                if (navCtx != null && navCtx.mounted) {
+                                  await AppUpdateService.showUpdateDialog(
+                                    navCtx,
+                                    cachedInfo,
+                                    preDownloadedPath: ds.downloadedPath,
+                                  );
+                                }
+                              }
+                            },
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 7),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        showReady
+                                            ? Icons.system_update_rounded
+                                            : Icons.downloading_rounded,
+                                        color: Colors.white,
+                                        size: 18,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          showReady
+                                              ? 'Đã tự động tải xong v${ds.version} • Chạm để cài đặt ngay'
+                                              : 'Đang tự động tải bản mới v${ds.version}${ds.percent != null ? ' (${ds.percent}%)' : '...'}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      if (showReady)
+                                        InkWell(
+                                          onTap: () => setState(() {
+                                            _dismissedUpdateBannerVersion =
+                                                ds.version;
+                                          }),
+                                          child: const Padding(
+                                            padding: EdgeInsets.all(2),
+                                            child: Icon(Icons.close_rounded,
+                                                color: Colors.white70, size: 17),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (showDownloading)
+                                  LinearProgressIndicator(
+                                    value: ds.progress,
+                                    minHeight: 2.5,
+                                    backgroundColor: Colors.white24,
+                                    valueColor:
+                                        const AlwaysStoppedAnimation<Color>(
+                                            Colors.white),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     AnimatedSize(
                       duration: const Duration(milliseconds: 180),

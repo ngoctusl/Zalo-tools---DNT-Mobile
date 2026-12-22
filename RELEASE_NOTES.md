@@ -1,3 +1,10 @@
+## v2.5.53
+- Thiết kế lại hoàn toàn giao diện thông báo đẩy khi tải xong bản cập nhật: dùng biểu tượng tải xong sắc nét chuẩn Android kèm màu nhấn xanh đặc trưng, hiển thị biểu tượng ứng dụng cỡ lớn bên phải, tiêu đề gọn sạch không rác emoji, kèm dung lượng gói cài đặt, tóm tắt điểm mới trực tiếp trong khung mở rộng và nút Cài đặt ngay.
+
+## v2.5.52
+- Nâng cấp cơ chế tự động kiểm tra và tải ngầm phiên bản mới: lưu gói cài đặt vào bộ nhớ bền vững của ứng dụng (không bị hệ điều hành tự dọn như thư mục cache), rút ngắn chu kỳ tự kiểm tra còn 90 giây khi mở lại app và 3 phút khi đang dùng (dùng ETag nên không tốn hạn mức), thêm giới hạn chờ 45 giây kèm tự thử lại nếu mạng chập chờn.
+- Hiển thị thanh trạng thái tự động tải và nút Chạm để cài đặt ngay ở mọi tab khi có bản mới, đồng thời bật hộp thoại cài đặt ngay sau khi tải xong thay vì ẩn im lặng.
+
 ## v2.5.51
 - Sửa lỗi biên dịch tại bộ chấm điểm đối chiếu vị trí tài liệu (thay thuộc tính không tồn tại bằng ghi chú vai trò và hồ sơ giao tiếp của nhóm theo dõi), giữ nguyên toàn bộ nâng cấp dọn trùng tài liệu và mặc định thu gọn 3 tab của v2.5.50.
 

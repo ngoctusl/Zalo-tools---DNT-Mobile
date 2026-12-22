@@ -249,23 +249,47 @@ class AppUpdateService {
     return apks.first;
   }
 
+  Future<String> _getUpdateBaseDir() async {
+    try {
+      final filesDir =
+          await _fileChannel.invokeMethod<String>('getAppFilesDir') ?? '';
+      if (filesDir.isNotEmpty) return filesDir;
+    } catch (_) {}
+    try {
+      return await _fileChannel.invokeMethod<String>('getAppCacheDir') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<String?> getDownloadedApkPath(String version, {int expectedSize = 0}) async {
     if (kIsWeb || !Platform.isAndroid) return null;
     try {
-      final cacheDir =
-          await _fileChannel.invokeMethod<String>('getAppCacheDir') ?? '';
-      if (cacheDir.isEmpty) return null;
       final safeVer = version.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
-      final file = File('$cacheDir/updates/zalo_tools_dnt_v$safeVer.apk');
-      if (!await file.exists()) return null;
-      final len = await file.length();
-      if (len < 100000) return null;
-      if (expectedSize > 0 && len < (expectedSize * 0.95).floor()) {
-        return null;
+      final dirs = <String>[];
+      try {
+        final fDir =
+            await _fileChannel.invokeMethod<String>('getAppFilesDir') ?? '';
+        if (fDir.isNotEmpty) dirs.add(fDir);
+      } catch (_) {}
+      try {
+        final cDir =
+            await _fileChannel.invokeMethod<String>('getAppCacheDir') ?? '';
+        if (cDir.isNotEmpty && !dirs.contains(cDir)) dirs.add(cDir);
+      } catch (_) {}
+      for (final baseDir in dirs) {
+        final file = File('$baseDir/updates/zalo_tools_dnt_v$safeVer.apk');
+        if (!await file.exists()) continue;
+        final len = await file.length();
+        if (len < 100000) continue;
+        if (expectedSize > 0 && len < (expectedSize * 0.95).floor()) {
+          continue;
+        }
+        _lastDownloadedPath = file.path;
+        _lastDownloadedVersion = version;
+        return file.path;
       }
-      _lastDownloadedPath = file.path;
-      _lastDownloadedVersion = version;
-      return file.path;
+      return null;
     } catch (_) {
       return null;
     }
@@ -497,6 +521,8 @@ class AppUpdateService {
       await showUpdateReadyNotification(
         version: info.latestVersion,
         apkPath: path,
+        notes: info.releaseNotes,
+        sizeLabel: info.formattedSize,
       );
     }
     return path;
@@ -519,11 +545,10 @@ class AppUpdateService {
       return existing;
     }
 
-    final cacheDir =
-        await _fileChannel.invokeMethod<String>('getAppCacheDir') ?? '';
-    if (cacheDir.isEmpty) return null;
+    final baseDir = await _getUpdateBaseDir();
+    if (baseDir.isEmpty) return null;
 
-    final updateDir = Directory('$cacheDir/updates');
+    final updateDir = Directory('$baseDir/updates');
     if (!await updateDir.exists()) {
       await updateDir.create(recursive: true);
     }
@@ -539,54 +564,68 @@ class AppUpdateService {
     final tmpFile = File('${updateDir.path}/zalo_tools_dnt_v$safeVer.apk.part');
     final outFile = File('${updateDir.path}/zalo_tools_dnt_v$safeVer.apk');
 
-    final client = http.Client();
-    IOSink? sink;
-    try {
-      final request = http.Request('GET', Uri.parse(info._apkDownloadUrl));
-      request.headers['User-Agent'] = 'ZaloToolsDNT/$kAppVersion';
-      final response =
-          await client.send(request).timeout(const Duration(seconds: 30));
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        return null;
-      }
-      final total = response.contentLength ?? info.apkSizeBytes;
-      var received = 0;
-      final fileSink = tmpFile.openWrite();
-      sink = fileSink;
-      await for (final chunk in response.stream) {
-        if (isCancelled != null && isCancelled()) {
-          await fileSink.close();
-          sink = null;
-          if (await tmpFile.exists()) await tmpFile.delete();
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (isCancelled != null && isCancelled()) return null;
+      final client = http.Client();
+      IOSink? sink;
+      try {
+        final request = http.Request('GET', Uri.parse(info._apkDownloadUrl));
+        request.headers['User-Agent'] = 'ZaloToolsDNT/$kAppVersion';
+        final response =
+            await client.send(request).timeout(const Duration(seconds: 30));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(seconds: 2));
+            continue;
+          }
           return null;
         }
-        fileSink.add(chunk);
-        received += chunk.length;
-        onProgress(received, total > 0 ? total : info.apkSizeBytes);
-      }
-      await fileSink.flush();
-      await fileSink.close();
-      sink = null;
-      if (!await tmpFile.exists() || await tmpFile.length() < 100000) {
-        if (await tmpFile.exists()) await tmpFile.delete();
+        final total = response.contentLength ?? info.apkSizeBytes;
+        var received = 0;
+        final fileSink = tmpFile.openWrite();
+        sink = fileSink;
+        await for (final chunk
+            in response.stream.timeout(const Duration(seconds: 45))) {
+          if (isCancelled != null && isCancelled()) {
+            await fileSink.close();
+            sink = null;
+            if (await tmpFile.exists()) await tmpFile.delete();
+            return null;
+          }
+          fileSink.add(chunk);
+          received += chunk.length;
+          onProgress(received, total > 0 ? total : info.apkSizeBytes);
+        }
+        await fileSink.flush();
+        await fileSink.close();
+        sink = null;
+        if (!await tmpFile.exists() || await tmpFile.length() < 100000) {
+          if (await tmpFile.exists()) await tmpFile.delete();
+          if (attempt == 0) continue;
+          return null;
+        }
+        if (await outFile.exists()) await outFile.delete();
+        await tmpFile.rename(outFile.path);
+        _lastDownloadedPath = outFile.path;
+        _lastDownloadedVersion = info.latestVersion;
+        return outFile.path;
+      } catch (_) {
+        try {
+          await sink?.close();
+        } catch (_) {}
+        try {
+          if (await tmpFile.exists()) await tmpFile.delete();
+        } catch (_) {}
+        if (attempt == 0 && (isCancelled == null || !isCancelled())) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
         return null;
+      } finally {
+        client.close();
       }
-      if (await outFile.exists()) await outFile.delete();
-      await tmpFile.rename(outFile.path);
-      _lastDownloadedPath = outFile.path;
-      _lastDownloadedVersion = info.latestVersion;
-      return outFile.path;
-    } catch (_) {
-      try {
-        await sink?.close();
-      } catch (_) {}
-      try {
-        if (await tmpFile.exists()) await tmpFile.delete();
-      } catch (_) {}
-      return null;
-    } finally {
-      client.close();
     }
+    return null;
   }
 
   /// Tự động kiểm tra ngầm, tải sẵn APK về máy và bắn thông báo nhắc bấm Cập nhật.
@@ -599,16 +638,25 @@ class AppUpdateService {
       if (!enabled) return null;
       if (_lastAutoCheckAt != null &&
           DateTime.now().difference(_lastAutoCheckAt!) <
-              const Duration(minutes: 10)) {
+              const Duration(seconds: 90)) {
         if (_lastCheckedInfo?.hasUpdate == true) {
           final readyPath = await getDownloadedApkPath(
             _lastCheckedInfo!.latestVersion,
             expectedSize: _lastCheckedInfo!.apkSizeBytes,
           );
           if (readyPath != null) {
+            downloadState.value = AppUpdateDownloadState(
+              isDownloading: false,
+              version: _lastCheckedInfo!.latestVersion,
+              receivedBytes: _lastCheckedInfo!.apkSizeBytes,
+              totalBytes: _lastCheckedInfo!.apkSizeBytes,
+              downloadedPath: readyPath,
+            );
             await showUpdateReadyNotification(
               version: _lastCheckedInfo!.latestVersion,
               apkPath: readyPath,
+              notes: _lastCheckedInfo!.releaseNotes,
+              sizeLabel: _lastCheckedInfo!.formattedSize,
             );
             return AppUpdateReadyResult(
               info: _lastCheckedInfo!,
@@ -648,12 +696,16 @@ class AppUpdateService {
   Future<void> showUpdateReadyNotification({
     required String version,
     required String apkPath,
+    String notes = '',
+    String sizeLabel = '',
   }) async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
       await _fileChannel.invokeMethod('showUpdateReadyNotification', {
         'version': version,
         'path': apkPath,
+        'notes': notes,
+        'sizeLabel': sizeLabel,
       });
     } catch (_) {}
   }

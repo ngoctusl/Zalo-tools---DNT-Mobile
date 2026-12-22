@@ -975,6 +975,8 @@ class MainActivity : FlutterActivity() {{
                     }}
                 }} else if (call.method == "getAppCacheDir") {{
                     result.success(cacheDir.absolutePath)
+                }} else if (call.method == "getAppFilesDir") {{
+                    result.success(filesDir.absolutePath)
                 }} else if (call.method == "installApk") {{
                     val path = call.argument<String>("path") ?: ""
                     result.success(launchApkInstaller(path))
@@ -982,6 +984,8 @@ class MainActivity : FlutterActivity() {{
                     try {{
                         val version = (call.argument<String>("version") ?: "").trim()
                         val path = (call.argument<String>("path") ?: "").trim()
+                        val rawNotes = (call.argument<String>("notes") ?: "").trim()
+                        val sizeLabel = (call.argument<String>("sizeLabel") ?: "").trim()
                         val file = File(path)
                         if (!file.exists()) {{
                             result.success(false)
@@ -1017,20 +1021,55 @@ class MainActivity : FlutterActivity() {{
                             android.app.PendingIntent.FLAG_UPDATE_CURRENT
                         }}
                         val pi = android.app.PendingIntent.getActivity(this, 99401, tapIntent, piFlags)
-                        val titleTxt = if (version.isNotEmpty()) "🔄 Đã tải xong Zalo Tools v$version" else "🔄 Đã tải xong bản cập nhật mới"
-                        val bodyTxt = "Chạm vào thông báo này để cài đặt bản cập nhật ngay."
-                        val notif = androidx.core.app.NotificationCompat.Builder(this, chId)
-                            .setSmallIcon(applicationInfo.icon)
+                        val titleTxt = if (version.isNotEmpty()) "Sẵn sàng cài đặt v$version" else "Sẵn sàng cài đặt bản cập nhật mới"
+                        val sizeHint = if (sizeLabel.isNotEmpty()) " ($sizeLabel)" else ""
+                        val shortBody = "Đã tải xong gói cập nhật$sizeHint. Chạm để cài đặt ngay."
+                        val previewNotes = rawNotes
+                            .split("\\n")
+                            .map {{ it.trim() }}
+                            .filter {{ it.isNotEmpty() }}
+                            .take(3)
+                            .joinToString("\\n")
+                        val expandedBody = if (previewNotes.isNotEmpty()) {{
+                            "$shortBody\\n$previewNotes"
+                        }} else {{
+                            shortBody
+                        }}
+                        val largeIconBmp: android.graphics.Bitmap? = try {{
+                            val d = packageManager.getApplicationIcon(applicationInfo)
+                            val sizePx = (48 * resources.displayMetrics.density).toInt().coerceIn(72, 192)
+                            val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+                            val canvas = android.graphics.Canvas(bmp)
+                            d.setBounds(0, 0, sizePx, sizePx)
+                            d.draw(canvas)
+                            bmp
+                        }} catch (_: Exception) {{
+                            null
+                        }}
+                        val builder = androidx.core.app.NotificationCompat.Builder(this, chId)
+                            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                            .setColor(0xFF0068FF.toInt())
+                            .setSubText("Cập nhật sẵn sàng")
                             .setContentTitle(titleTxt)
-                            .setContentText(bodyTxt)
-                            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(bodyTxt))
+                            .setContentText(shortBody)
+                            .setStyle(
+                                androidx.core.app.NotificationCompat.BigTextStyle()
+                                    .setBigContentTitle(titleTxt)
+                                    .setSummaryText(if (sizeLabel.isNotEmpty()) "Zalo Tools • $sizeLabel" else "Zalo Tools")
+                                    .bigText(expandedBody)
+                            )
                             .setContentIntent(pi)
-                            .addAction(0, "Cài đặt ngay", pi)
+                            .addAction(android.R.drawable.stat_sys_download_done, "Cài đặt ngay", pi)
+                            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_STATUS)
+                            .setShowWhen(true)
                             .setAutoCancel(true)
                             .setDefaults(androidx.core.app.NotificationCompat.DEFAULT_ALL)
                             .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
                             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
-                            .build()
+                        if (largeIconBmp != null) {{
+                            builder.setLargeIcon(largeIconBmp)
+                        }}
+                        val notif = builder.build()
                         nm.notify(99401, notif)
                         result.success(true)
                     }} catch (_: Exception) {{
