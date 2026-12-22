@@ -932,6 +932,120 @@ class _FilesScreenState extends State<FilesScreen> {
                                 style: TextStyle(fontSize: 11.5),
                               ),
                             ),
+                            if (f.localPath.trim().isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  final msg = await c
+                                      .shareFileAnalysisToZaloApp(f);
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(msg)),
+                                    );
+                                  }
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 9, vertical: 6),
+                                  minimumSize: const Size(0, 30),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.share_rounded, size: 14),
+                                label: const Text(
+                                  'Gửi Zalo',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final groupNames = c.targets
+                                    .where((t) => t.isMonitored)
+                                    .map((t) => t.name)
+                                    .toSet()
+                                    .toList()
+                                  ..sort();
+                                if (groupNames.isEmpty) return;
+                                final picked = await showModalBottomSheet<String>(
+                                  context: context,
+                                  showDragHandle: true,
+                                  builder: (ctx) => SafeArea(
+                                    child: ListView(
+                                      shrinkWrap: true,
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                              16, 4, 16, 8),
+                                          child: Text(
+                                            'Chuyển "${f.fileName}" sang nhóm đúng:',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 14,
+                                            ),
+                                          ),
+                                        ),
+                                        ...groupNames.map((g) => ListTile(
+                                              leading: Icon(
+                                                g.toLowerCase() ==
+                                                        f.sourceTarget
+                                                            .toLowerCase()
+                                                    ? Icons.check_circle_rounded
+                                                    : Icons.folder_outlined,
+                                                size: 20,
+                                              ),
+                                              title: Text(g),
+                                              onTap: () =>
+                                                  Navigator.pop(ctx, g),
+                                            )),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                                if (picked != null && picked.isNotEmpty) {
+                                  final msg = await c.moveFileAnalysisToTarget(
+                                      f, picked);
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(msg)),
+                                    );
+                                  }
+                                }
+                              },
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 6),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.drive_file_move_outlined,
+                                  size: 14),
+                              label: const Text(
+                                'Đổi nhóm',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final msg = await c.deleteFileAnalysis(f);
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(msg)),
+                                  );
+                                }
+                              },
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.redAccent,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 6),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 14),
+                              label: const Text(
+                                'Xóa',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
                           ],
                         ),
                       ],

@@ -873,6 +873,106 @@ class MainActivity : FlutterActivity() {{
                     }} catch (e: Exception) {{
                         result.success(false)
                     }}
+                }} else if (call.method == "shareFileToZalo") {{
+                    try {{
+                        val path = (call.argument<String>("path") ?: "").trim()
+                        val mimeHint = (call.argument<String>("mimeType") ?: "").trim()
+                        val file = File(path)
+                        if (!file.exists()) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val ext = file.extension.lowercase()
+                        val guessedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                        val mime = if (mimeHint.isNotBlank() && mimeHint != "application/octet-stream") mimeHint else (guessedMime ?: "*/*")
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val zaloIntent = Intent(Intent.ACTION_SEND).apply {{
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            setPackage("com.zing.zalo")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }}
+                        try {{
+                            startActivity(zaloIntent)
+                        }} catch (_: Exception) {{
+                            val fallback = Intent(Intent.ACTION_SEND).apply {{
+                                type = mime
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }}
+                            startActivity(Intent.createChooser(fallback, "Gửi tệp qua Zalo"))
+                        }}
+                        result.success(true)
+                    }} catch (e: Exception) {{
+                        result.success(false)
+                    }}
+                }} else if (call.method == "notifyShareFileToZalo") {{
+                    try {{
+                        val path = (call.argument<String>("path") ?: "").trim()
+                        val fileName = (call.argument<String>("fileName") ?: "").trim()
+                        val mimeHint = (call.argument<String>("mimeType") ?: "").trim()
+                        val targetName = (call.argument<String>("targetName") ?: "").trim()
+                        val file = File(path)
+                        if (!file.exists()) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                        if (nm == null) {{
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }}
+                        val chId = "zalo_dnt_share_file_v1"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {{
+                            val ch = android.app.NotificationChannel(
+                                chId,
+                                "Gửi nhanh tệp qua app Zalo",
+                                android.app.NotificationManager.IMPORTANCE_HIGH
+                            )
+                            nm.createNotificationChannel(ch)
+                        }}
+                        val ext = file.extension.lowercase()
+                        val guessedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                        val mime = if (mimeHint.isNotBlank() && mimeHint != "application/octet-stream") mimeHint else (guessedMime ?: "*/*")
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {{
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            setPackage("com.zing.zalo")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }}
+                        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                        }} else {{
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        }}
+                        val reqCode = (fileName.hashCode() and 0x7FFF) + 9100
+                        val pi = android.app.PendingIntent.getActivity(this, reqCode, shareIntent, piFlags)
+                        val title = "Gửi nhanh qua app Zalo: " + (if (fileName.isNotEmpty()) fileName else file.name)
+                        val body = if (targetName.isNotEmpty()) {{
+                            "Chạm để gửi thẳng tệp này cho $targetName qua app Zalo (không cần Zalo Web)."
+                        }} else {{
+                            "Chạm để gửi thẳng tệp này qua app Zalo (không cần Zalo Web)."
+                        }}
+                        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                            android.app.Notification.Builder(this, chId)
+                        }} else {{
+                            @Suppress("DEPRECATION")
+                            android.app.Notification.Builder(this)
+                        }}
+                        val notif = builder
+                            .setSmallIcon(android.R.drawable.ic_menu_share)
+                            .setContentTitle(title)
+                            .setContentText(body)
+                            .setStyle(android.app.Notification.BigTextStyle().bigText(body))
+                            .setContentIntent(pi)
+                            .setAutoCancel(true)
+                            .build()
+                        nm.notify(reqCode, notif)
+                        result.success(true)
+                    }} catch (e: Exception) {{
+                        result.success(false)
+                    }}
                 }} else if (call.method == "getAppCacheDir") {{
                     result.success(cacheDir.absolutePath)
                 }} else if (call.method == "installApk") {{
@@ -2096,7 +2196,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         val aiPersonaNotes: String,
         val knowledgeFiles: List<Pair<String, String>>,
         val speakNotification: Boolean,
-        val voiceVolume: Float
+        val voiceVolume: Float,
+        val memberPronouns: Map<String, Pair<String, String>> = emptyMap()
     )
 
     data class NativeApiProfile(
@@ -2854,6 +2955,19 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                             }}
                         }}
                     }}
+                    val mpMap = mutableMapOf<String, Pair<String, String>>()
+                    val mpArr = o.optJSONArray("memberPronouns")
+                    if (mpArr != null) {{
+                        for (mi in 0 until mpArr.length()) {{
+                            val mo = mpArr.optJSONObject(mi) ?: continue
+                            val mName = normalizeTitle(mo.optString("memberName", ""))
+                            val myP = mo.optString("myPronoun", "").trim()
+                            val theirP = mo.optString("theirPronoun", "").trim()
+                            if (mName.isNotEmpty() && myP.isNotEmpty() && theirP.isNotEmpty()) {{
+                                mpMap[mName] = Pair(myP, theirP)
+                            }}
+                        }}
+                    }}
                     targetsList.add(
                         NativeTarget(
                             name = name,
@@ -2866,7 +2980,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                             aiPersonaNotes = o.optString("aiPersonaNotes", "").trim(),
                             knowledgeFiles = kbList,
                             speakNotification = if (o.has("speakNotification")) o.optBoolean("speakNotification", speakDefault) else speakDefault,
-                            voiceVolume = o.optDouble("voiceVolume", 0.8).toFloat().coerceIn(0.1f, 1.0f)
+                            voiceVolume = o.optDouble("voiceVolume", 0.8).toFloat().coerceIn(0.1f, 1.0f),
+                            memberPronouns = mpMap
                         )
                     )
                 }}
@@ -2988,27 +3103,108 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         return ""
     }}
 
+    private fun resolveDirectionalPronouns(
+        target: NativeTarget,
+        hist: List<String>?,
+        batch: List<BufferedMsg>
+    ): Pair<String, String>? {{
+        val primarySender = normalizeTitle(batch.lastOrNull()?.sender ?: target.name)
+        val targetNorm = normalizeTitle(target.name)
+        target.memberPronouns[primarySender]?.let {{ return it }}
+        target.memberPronouns[targetNorm]?.let {{ return it }}
+        for ((k, v) in target.memberPronouns) {{
+            if (k.length >= 2 && (primarySender.contains(k) || k.contains(primarySender))) {{
+                return v
+            }}
+        }}
+
+        val notesCombined = (target.myRoleNote + "\\n" + target.aiPersonaNotes).trim()
+        if (notesCombined.isNotEmpty()) {{
+            val explicitDirRe = Regex(
+                "xưng\\\\s+(cháu|con|em|anh|chị|tôi|mình|thầy|cô)\\\\s*[-–—,/]\\\\s*(?:gọi|xưng hô với)?\\\\s*(?:đối phương|người nhắn|họ|mọi người)?\\\\s*(?:là\\\\s+)?(cô|chú|bác|ông|bà|anh|chị|em|thầy|bạn|phụ huynh|cháu|con)",
+                RegexOption.IGNORE_CASE
+            )
+            explicitDirRe.find(notesCombined)?.let {{ m ->
+                val me = m.groupValues[1].lowercase()
+                val peer = m.groupValues[2].lowercase()
+                if (me != peer) return Pair(me, peer)
+            }}
+        }}
+
+        val peerTexts = mutableListOf<String>()
+        for (m in batch) peerTexts.add(m.text)
+        if (hist != null) {{
+            for (line in hist.takeLast(8)) {{
+                if (!line.startsWith("Tôi:")) peerTexts.add(line)
+            }}
+        }}
+        val myTexts = mutableListOf<String>()
+        if (hist != null) {{
+            for (line in hist.takeLast(8)) {{
+                if (line.startsWith("Tôi:")) myTexts.add(line)
+            }}
+        }}
+        val peerAll = " " + peerTexts.joinToString(" ").lowercase() + " "
+        val myAll = " " + myTexts.joinToString(" ").lowercase() + " "
+
+        val peerSelfPatterns = listOf(
+            Regex("(?:cho|gửi|giúp|bảo|nhờ|xem|hỏi)\\\\s+(cô|chú|bác|ông|bà)\\\\b"),
+            Regex("\\\\b(cô|chú|bác|ông|bà)\\\\s+(?:xem|hỏi|nhờ|bảo|cần|muốn|đang|vừa|gửi)\\\\b")
+        )
+        for (re in peerSelfPatterns) {{
+            re.find(peerAll)?.let {{ m ->
+                val peerP = m.groupValues[1].lowercase()
+                val meP = if (myAll.contains(" con ") || notesCombined.lowercase().contains("xưng con")) "con" else "cháu"
+                return Pair(meP, peerP)
+            }}
+        }}
+        if (Regex("(?:cho|gửi|giúp|nhờ)\\\\s+em\\\\b|\\\\bem\\\\s+(?:xem|hỏi|nhờ|cần)\\\\b").containsMatchIn(peerAll)) {{
+            val meP = if (myAll.contains(" chị ") || notesCombined.lowercase().contains("xưng chị")) "chị" else "anh"
+            return Pair(meP, "em")
+        }}
+        if (Regex("(?:cho|gửi|giúp|nhờ)\\\\s+(anh|chị)\\\\b|\\\\b(anh|chị)\\\\s+(?:xem|hỏi|nhờ|cần)\\\\b").containsMatchIn(peerAll)) {{
+            val m = Regex("(?:cho|gửi|giúp|nhờ)\\\\s+(anh|chị)\\\\b|\\\\b(anh|chị)\\\\s+(?:xem|hỏi|nhờ|cần)\\\\b").find(peerAll)
+            val peerP = (m?.groupValues?.getOrNull(1) ?: "").ifEmpty {{ m?.groupValues?.getOrNull(2) ?: "anh" }}
+            return Pair("em", peerP)
+        }}
+
+        if (Regex("\\\\bcháu\\\\b").containsMatchIn(myAll) && Regex("\\\\b(cô|chú|bác|ông|bà)\\\\b").containsMatchIn(myAll)) {{
+            val pm = Regex("\\\\b(cô|chú|bác|ông|bà)\\\\b").find(myAll)
+            if (pm != null) return Pair("cháu", pm.groupValues[1])
+        }}
+        if (Regex("\\\\bem\\\\b").containsMatchIn(myAll) && Regex("\\\\b(anh|chị|thầy|cô)\\\\b").containsMatchIn(myAll)) {{
+            val pm = Regex("\\\\b(anh|chị|thầy|cô)\\\\b").find(myAll)
+            if (pm != null) return Pair("em", pm.groupValues[1])
+        }}
+        return null
+    }}
+
     private fun buildNativeSharedContext(
         target: NativeTarget,
-        batch: List<BufferedMsg>
+        batch: List<BufferedMsg>,
+        recentHist: List<String>? = null
     ): String {{
-        val rawQ = batch.joinToString(" ") {{ it.text }}.trim()
+        val batchQ = batch.joinToString(" ") {{ it.text }}.trim()
+        val histTailQ = (recentHist ?: emptyList()).takeLast(4).joinToString(" ").trim()
+        val rawQ = if (histTailQ.isNotEmpty()) "$batchQ $histTailQ".trim() else batchQ
         val foldedQ = foldVietnamese(rawQ)
-        if (foldedQ.length <= 8) return ""
+        val foldedBatch = foldVietnamese(batchQ)
+        if (foldedQ.length <= 6) return ""
 
-        val isDocQ = Regex("(cong van|van ban|tai lieu|quyet dinh|ke hoach|huong dan|to trinh|bieu mau|file|pdf|word|excel|bao cao|thong bao)").containsMatchIn(foldedQ)
+        val isDocQ = Regex("(cong van|van ban|tai lieu|quyet dinh|ke hoach|huong dan|to trinh|bieu mau|file|pdf|word|excel|bao cao|thong bao|nghi dinh|quy che|cuoc thi|khoi nghiep|noi dung|cu the|chi tiet|nhu nao|ra sao)").containsMatchIn(foldedQ)
         val asksLeaderHt = Regex("\\\\bhieu truong\\\\b").containsMatchIn(foldedQ) && !Regex("\\\\bpho hieu truong\\\\b").containsMatchIn(foldedQ)
         val asksLeaderPht = Regex("\\\\bpho hieu truong\\\\b").containsMatchIn(foldedQ)
         val isSchoolWorkQ = isDocQ || asksLeaderHt || asksLeaderPht || Regex(
-            "(truong|thcs|thpt|lich|hop|thi dua|nghi|day|lop|hoc sinh|chuyen mon|giao vien|\\\\bgv\\\\b|bgh|cong doan|chi bo|nop|han|phu huynh|diem|kiem tra|co quan|hom nay|ngay mai|tuan nay|tuan truoc|tuan roi|ca tuan|thang truoc|thang roi|gan day|dao nay|tong ket|hoat dong|su kien|co tin gi|viec gi|co gi moi|nhan gi|gui gi|vu gi|chuyen gi|tinh hinh|lien hoan|khen thuong)"
-        ).containsMatchIn(foldedQ)
+            "(truong|thcs|thpt|lich|hop|thi dua|nghi|day|lop|hoc sinh|chuyen mon|giao vien|\\\\bgv\\\\b|bgh|cong doan|chi bo|nop|han|phu huynh|diem|kiem tra|co quan|hom nay|ngay mai|tuan nay|tuan truoc|tuan roi|ca tuan|thang truoc|thang roi|gan day|dao nay|tong ket|hoat dong|su kien|co tin gi|viec gi|co gi moi|nhan gi|gui gi|vu gi|chuyen gi|tinh hinh|lien hoan|khen thuong|xem nao|the nao|bao gio|o dau|yeu cau|thay |co |chu |anh |chi )"
+        ).containsMatchIn(foldedQ) || Regex("(cu the|chi tiet|nhu nao|ra sao|xem nao|noi dung)").containsMatchIn(foldedBatch)
         if (!isSchoolWorkQ) return ""
 
         val prefs = applicationContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val targetNorm = normalizeTitle(target.name)
 
-        // 1. Xác định các nhóm nguồn được theo dõi/chia sẻ (ưu tiên nhóm trường/cơ quan)
+        // 1. Xác định các nhóm nguồn được theo dõi/chia sẻ + gom knowledgeFiles của các nhóm nguồn
         val groupPriority = mutableMapOf<String, Int>()
+        val sharedGroupKbFiles = mutableListOf<Triple<String, String, String>>()
         val targetsRaw = prefs.getString("flutter.zalo_ai_targets_v1", null)
         try {{
             if (!targetsRaw.isNullOrEmpty()) {{
@@ -3030,13 +3226,24 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     }}
                     if (isGrp || isShr || prio >= 10) {{
                         groupPriority[nNorm] = prio
+                        val kbArr = o.optJSONArray("knowledgeFiles")
+                        if (kbArr != null) {{
+                            for (ki in 0 until kbArr.length()) {{
+                                val ko = kbArr.optJSONObject(ki) ?: continue
+                                val kn = ko.optString("name", "").trim()
+                                val kt = ko.optString("contentText", "").trim()
+                                if (kn.isNotEmpty() && kt.isNotEmpty()) {{
+                                    sharedGroupKbFiles.add(Triple(kn, n, kt))
+                                }}
+                            }}
+                        }}
                     }}
                 }}
             }}
         }} catch (_: Exception) {{}}
 
         val sb = StringBuilder()
-        val maxChars = 6500
+        val maxChars = 14500
 
         // 2. Công việc & Lịch hẹn đang có thực tế
         val taskLines = mutableListOf<String>()
@@ -3088,8 +3295,32 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             sb.append("\\n")
         }}
 
-        // 3. Công văn / Tài liệu đã phân tích gần đây
-        val fileItems = mutableListOf<Pair<String, String>>()
+        // 3. Công văn / Tài liệu đã phân tích + ĐỌC SÂU NỘI DUNG CHI TIẾT (extractedText & knowledgeFiles)
+        val qTokens = foldedQ.split(Regex("[^a-z0-9]+"))
+            .filter {{ it.length >= 2 && it !in setOf("cua", "cho", "voi", "nhu", "nao", "xem", "the", "mot", "cac", "nay", "kia", "vay", "thi", "khong", "duoc", "hon", "cu", "la", "co", "gi", "anh", "chi", "em", "chu", "chau", "thay") }}
+            .toSet()
+        fun scoreTextRelevance(title: String, body: String): Int {{
+            if (qTokens.isEmpty()) return 0
+            val fTitle = foldVietnamese(title)
+            val fBody = foldVietnamese(body.take(8000))
+            var sc = 0
+            for (tk in qTokens) {{
+                if (fTitle.contains(tk)) sc += 5
+                else if (fBody.contains(tk)) sc += 2
+            }}
+            return sc
+        }}
+
+        data class NativeFileDoc(
+            val iso: String,
+            val fileName: String,
+            val sourceTarget: String,
+            val summaryLine: String,
+            val fullText: String,
+            val score: Int
+        )
+        val allFileDocs = mutableListOf<NativeFileDoc>()
+        val seenDocNames = mutableSetOf<String>()
         try {{
             val filesRaw = prefs.getString("flutter.zalo_ai_files_v1", null)
             if (!filesRaw.isNullOrEmpty()) {{
@@ -3098,7 +3329,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     val o = arr.optJSONObject(i) ?: continue
                     val fName = o.optString("fileName", "").trim()
                     val sum = o.optString("summary", "").trim()
-                    if (fName.isEmpty() && sum.isEmpty()) continue
+                    val extText = o.optString("extractedText", "").trim()
+                    if (fName.isEmpty() && sum.isEmpty() && extText.isEmpty()) continue
                     val src = o.optString("sourceTarget", "").trim()
                     val srcNorm = normalizeTitle(src)
                     val isOff = o.optBoolean("isOfficialDocument", false)
@@ -3108,7 +3340,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     val kpArr = o.optJSONArray("keyPoints")
                     val kps = mutableListOf<String>()
                     if (kpArr != null) {{
-                        for (k in 0 until minOf(3, kpArr.length())) {{
+                        for (k in 0 until minOf(4, kpArr.length())) {{
                             val kv = kpArr.optString(k, "").trim()
                             if (kv.isNotEmpty()) kps.add(kv)
                         }}
@@ -3120,18 +3352,52 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     if (src.isNotEmpty()) line.append(" [từ ").append(src).append("]")
                     if (sum.isNotEmpty()) line.append(": ").append(sum.take(260))
                     if (kps.isNotEmpty()) line.append(" | Ý chính: ").append(kps.joinToString(" ; ").take(240))
-                    fileItems.add(Pair(iso, line.toString()))
+                    val fullBody = if (extText.isNotEmpty()) extText else (sum + "\\n" + kps.joinToString("\\n"))
+                    val sc = scoreTextRelevance(fName, fullBody)
+                    seenDocNames.add(fName.lowercase())
+                    allFileDocs.add(NativeFileDoc(iso, fName, src, line.toString(), fullBody, sc))
                 }}
             }}
         }} catch (_: Exception) {{}}
 
-        if (fileItems.isNotEmpty()) {{
-            fileItems.sortByDescending {{ it.first }}
+        for (kb in sharedGroupKbFiles) {{
+            if (seenDocNames.contains(kb.first.lowercase())) continue
+            val sc = scoreTextRelevance(kb.first, kb.third)
+            if (sc > 0) {{
+                seenDocNames.add(kb.first.lowercase())
+                allFileDocs.add(
+                    NativeFileDoc(
+                        iso = "",
+                        fileName = kb.first,
+                        sourceTarget = kb.second,
+                        summaryLine = "- [BỘ NÃO NHÓM] \\"" + kb.first + "\\" [từ " + kb.second + "]",
+                        fullText = kb.third,
+                        score = sc
+                    )
+                )
+            }}
+        }}
+
+        val deepMatches = allFileDocs.filter {{ it.score >= 4 && it.fullText.length >= 60 }}
+            .sortedByDescending {{ it.score }}
+            .take(2)
+        if (deepMatches.isNotEmpty()) {{
+            sb.append("[NỘI DUNG CHI TIẾT ĐỌC TRỰC TIẾP TỪ FILE KHỚP CÂU HỎI]:\\n")
+            for (dm in deepMatches) {{
+                if (sb.length >= maxChars - 3500) break
+                val excerpt = selectRelevantKnowledge(dm.fullText, rawQ, 3800)
+                sb.append("=== FILE: ").append(dm.fileName).append(" (từ ").append(dm.sourceTarget).append(") ===\\n")
+                sb.append(excerpt).append("\\n\\n")
+            }}
+        }}
+
+        if (allFileDocs.isNotEmpty()) {{
+            val recentDocs = allFileDocs.sortedByDescending {{ it.iso }}
             sb.append("[CÔNG VĂN / TÀI LIỆU MỚI NHẤT ĐÃ NHẬN]:\\n")
             val capFiles = if (isDocQ) 8 else 5
-            for (fi in fileItems.take(capFiles)) {{
-                if (sb.length >= maxChars - 1800) break
-                sb.append(fi.second).append("\\n")
+            for (fi in recentDocs.take(capFiles)) {{
+                if (sb.length >= maxChars - 2200) break
+                sb.append(fi.summaryLine).append("\\n")
             }}
             sb.append("\\n")
         }}
@@ -3272,15 +3538,15 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             }}
         }}
 
-        val sharedCtx = buildNativeSharedContext(target, batch)
-        if (sharedCtx.isNotEmpty()) {{
-            sb.append("\\n=== DỮ LIỆU THỰC TẾ TỪ NHÓM TRƯỜNG, CÔNG VĂN & LỊCH VIỆC ===\\n")
-            sb.append("(QUY TẮC BẮT BUỘC: Khi đối phương hỏi tình hình trường, công văn/văn bản, lịch họp, thông báo mới hay tin từ Hiệu trưởng/lãnh đạo, BẮT BUỘC trả lời CỤ THỂ dựa trên dữ liệu có thật dưới đây — nêu rõ nội dung, tên công văn, mốc ngày giờ. Lưu ý: người có chữ HT hoặc (Trưởng nhóm) là Hiệu trưởng; PHT là Phó Hiệu trưởng. TUYỆT ĐỐI KHÔNG bịa rằng 'chưa thấy thông báo gì mới', 'tuần rồi trôi qua êm ru', 'chắc sắp họp bù đầu' khi dưới đây đang có dữ liệu thật! KHÔNG BAO GIỜ dùng đại từ thiếu tôn trọng như 'ổng', 'bả', 'lão'. Nếu đối phương xin file/công văn, KHÔNG nói 'file đây nhé' hay bịa 'mạng lag' vì hệ thống sẽ tự gửi file đính kèm ngay sau tin nhắn của bạn — chỉ cần tóm tắt nhanh nội dung chính và báo đang gửi kèm văn bản ngay.)\\n")
-            sb.append(sharedCtx).append("\\n")
-        }}
-
         val tKey = normalizeTitle(target.name)
         val hist = nativeHistory[tKey]
+        val lockedPronouns = resolveDirectionalPronouns(target, hist, batch)
+        val sharedCtx = buildNativeSharedContext(target, batch, hist)
+        if (sharedCtx.isNotEmpty()) {{
+            sb.append("\\n=== DỮ LIỆU THỰC TẾ TỪ NHÓM TRƯỜNG, CÔNG VĂN & LỊCH VIỆC ===\\n")
+            sb.append("(QUY TẮC BẮT BUỘC: Khi đối phương hỏi tình hình trường, công văn/văn bản, lịch họp, cuộc thi, quy chế, nghị định hay hỏi 'cụ thể hơn / như nào / chi tiết', BẮT BUỘC đọc kỹ mục [NỘI DUNG CHI TIẾT ĐỌC TRỰC TIẾP TỪ FILE KHỚP CÂU HỎI] và trả lời CỤ THỂ các con số, điều khoản, mốc ngày giờ, đối tượng, yêu cầu có thật trong file (được phép viết 3-5 câu gọn rõ khi giải thích chi tiết). Nếu trong dữ liệu chỉ có tên văn bản mà CHƯA có nội dung chi tiết bên trong, hãy nói thẳng là chưa mở xem kỹ chi tiết văn bản đó để xem lại rồi báo sau — TUYỆT ĐỐI KHÔNG chém gió chung chung hay bịa nội dung! Lưu ý: HT/(Trưởng nhóm) là Hiệu trưởng; PHT là Phó Hiệu trưởng. KHÔNG dùng đại từ thiếu tôn trọng như 'ổng', 'bả', 'lão'.)\\n")
+            sb.append(sharedCtx).append("\\n")
+        }}
         if (hist != null && hist.isNotEmpty()) {{
             sb.append("\\nNgữ cảnh gần đây trong hội thoại:\\n")
             val startIdx = maxOf(0, hist.size - 8)
@@ -3306,7 +3572,12 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         if (target.autoReplyPrompt.isNotEmpty()) {{
             sb.append("5. Kịch bản hướng dẫn: ").append(target.autoReplyPrompt).append("\\n")
         }}
-        sb.append("6. Viết ngắn gọn tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu rõ ý), đúng nhịp xưng hô. TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG mở đầu máy móc như 'Xin chào, tôi đã nhận được...'.\\n")
+        sb.append("6. Viết tự nhiên như người Việt gõ Zalo hằng ngày (1-2 câu với câu hỏi ngắn; 3-5 câu rõ số liệu/mốc ngày/điều khoản khi đối phương hỏi chi tiết văn bản). TUYỆT ĐỐI KHÔNG tự xưng là AI/trợ lý, KHÔNG lặp đi lặp lại từ mở đầu 'Thì...' ở các câu trả lời liên tiếp.\\n")
+        if (lockedPronouns != null) {{
+            val myP = lockedPronouns.first
+            val peerP = lockedPronouns.second
+            sb.append("7. KHÓA XƯNG HÔ TUYỆT ĐỐI (CẤM ĐẢO NGƯỢC VAI VẾ): TÔI (người đang nhắn tin trả lời này) BẮT BUỘC tự xưng là '").append(myP).append("', và BẮT BUỘC gọi đối phương ('").append(target.name).append("') là '").append(peerP).append("' (VD: '").append(peerP).append(" ạ', '").append(myP).append(" gửi ").append(peerP).append("'). TUYỆT ĐỐI CẤM gọi đối phương là '").append(myP).append("'!\\n")
+        }}
         sb.append("CHỈ trả về đúng nội dung tin nhắn sẽ gửi bằng tiếng Việt (không giải thích, không bọc dấu ngoặc kép, không markdown). Nếu không cần trả lời thì trả về đúng: NO_REPLY")
 
         val prompt = sb.toString()
