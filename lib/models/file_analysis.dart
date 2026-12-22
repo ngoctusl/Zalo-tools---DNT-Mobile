@@ -30,6 +30,8 @@ class FileAnalysis {
   });
 
   FileAnalysis copyWith({
+    String? sourceTarget,
+    String? sender,
     String? localPath,
     String? extractedText,
     bool? isRelevantToUser,
@@ -39,8 +41,8 @@ class FileAnalysis {
       id: id,
       fileName: fileName,
       mimeType: mimeType,
-      sourceTarget: sourceTarget,
-      sender: sender,
+      sourceTarget: sourceTarget ?? this.sourceTarget,
+      sender: sender ?? this.sender,
       summary: summary,
       keyPoints: keyPoints,
       extractedTasks: extractedTasks,

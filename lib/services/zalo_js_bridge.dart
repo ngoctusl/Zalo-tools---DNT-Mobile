@@ -1085,6 +1085,7 @@ class ZaloJsBridge {
 
   window.__zaloWatchBackfillMonitoredHistory = async function(monitoredList, maxPerGroup) {
     var scanned = 0;
+    window.__zaloWatchIsBackfilling = true;
     try {
       if (!Array.isArray(monitoredList) || monitoredList.length === 0) {
         postToFlutter({ type: 'history_backfill_done', scanned: 0 });
@@ -1215,7 +1216,11 @@ class ZaloJsBridge {
           });
         }
       }
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      window.__zaloWatchIsBackfilling = false;
+      window.__zaloWatchSwitchingUntil = Date.now() + 1800;
+    }
     postToFlutter({ type: 'history_backfill_done', scanned: scanned });
     return scanned;
   };
@@ -1482,6 +1487,9 @@ class ZaloJsBridge {
 
   window.__zaloWatchScanActiveChat = function() {
     try {
+      if (window.__zaloWatchIsBackfilling || Date.now() < (window.__zaloWatchSwitchingUntil || 0)) {
+        return 0;
+      }
       var targetName = getActiveChatFullName();
       if (!targetName) {
         postToFlutter({ type: 'active_chat', targetName: '', messages: [] });
@@ -2454,6 +2462,7 @@ class ZaloJsBridge {
       // Bước 1: Ưu tiên khớp theo zaloId (data-ava-uid) rồi mới khớp theo tên
       var chosen = findNodeByZaloId(wantedId, listSelector) || findExactNodeInList(wanted, listSelector, false);
       if (chosen) {
+        window.__zaloWatchSwitchingUntil = Date.now() + 1800;
         clickZaloItem(chosen);
         postToFlutter({ type: 'open_result', ok: true, targetName: wanted, via: 'list' });
         return true;
@@ -2492,6 +2501,7 @@ class ZaloJsBridge {
           await new Promise(function(r) { setTimeout(r, 450); });
           chosen = findExactNodeInList(wanted, searchResultSelector, sTry >= 3);
           if (chosen) {
+            window.__zaloWatchSwitchingUntil = Date.now() + 1800;
             clickZaloItem(chosen);
             setTimeout(function() {
               clearZaloSearchBox(searchInput);
@@ -2511,6 +2521,81 @@ class ZaloJsBridge {
       window.__zaloWatchAllowFocus = false;
       postToFlutter({ type: 'error', message: 'openConversation: ' + e.message });
       return false;
+    }
+  };
+
+  window.__zaloWatchVerifyFileLocations = async function(fileNames, monitoredList) {
+    var out = {};
+    try {
+      var names = Array.isArray(fileNames) ? fileNames : [];
+      var wantedMap = {};
+      for (var n = 0; n < names.length; n++) {
+        var clean = String(names[n] || '').trim().toLowerCase();
+        if (clean) {
+          wantedMap[clean] = true;
+          out[clean] = [];
+        }
+      }
+      if (Object.keys(wantedMap).length === 0 || !Array.isArray(monitoredList) || monitoredList.length === 0) {
+        postToFlutter({ type: 'file_locations_verified', ok: true, results: out });
+        return out;
+      }
+      var mgrs = getZaloWebpackManagers();
+      var convMgr = mgrs ? mgrs.convMgr : null;
+      var friendMgr = mgrs ? mgrs.friendMgr : null;
+      var myUid = mgrs ? resolveMyZaloUid(mgrs) : '';
+      if (!convMgr || typeof convMgr.getAllMessagesOfConversation !== 'function') {
+        postToFlutter({ type: 'file_locations_verified', ok: false, error: 'no_conv_mgr', results: out });
+        return out;
+      }
+      var maxTargets = Math.min(monitoredList.length, 40);
+      for (var i = 0; i < maxTargets; i++) {
+        var item = monitoredList[i];
+        if (!item || !item.zaloId || !item.name) continue;
+        var zid = String(item.zaloId).trim();
+        var tName = normalizeTitle(item.name);
+        var isGrp = !!item.isGroup;
+        var rawMsgs = null;
+        try {
+          rawMsgs = await convMgr.getAllMessagesOfConversation(zid);
+        } catch (e) {
+          continue;
+        }
+        var mArrRaw = Array.isArray(rawMsgs) ? rawMsgs : Object.keys(rawMsgs || {}).map(function(k) { return rawMsgs[k]; });
+        var mArr = mArrRaw.filter(function(m) { return messageBelongsToConversation(m, zid, isGrp, myUid); });
+        for (var j = 0; j < mArr.length; j++) {
+          var m = mArr[j];
+          if (!m || typeof m !== 'object') continue;
+          var parsed = parseZaloRamMessageTextAndAtts(m);
+          if (!parsed.attachments || parsed.attachments.length === 0) continue;
+          for (var a = 0; a < parsed.attachments.length; a++) {
+            var attName = String((parsed.attachments[a] && parsed.attachments[a].name) || '').trim().toLowerCase();
+            if (!attName || !wantedMap[attName]) continue;
+            var fromUid = String(m.fromUid || m.uidFrom || '').trim();
+            var senderName = normalizeTitle(m.dName || '');
+            if (!senderName && fromUid && friendMgr && typeof friendMgr.getDName === 'function') {
+              try { senderName = normalizeTitle(friendMgr.getDName(fromUid) || ''); } catch (e) {}
+            }
+            var sentAtMs = Number(m.localDttm || m.sendDttm || m.serverTime || 0);
+            var existing = out[attName];
+            var dup = existing.some(function(x) { return String(x.targetName || '').toLowerCase() === tName.toLowerCase(); });
+            if (!dup) {
+              existing.push({
+                targetName: tName,
+                zaloId: zid,
+                sender: senderName || '',
+                sentAtMs: sentAtMs,
+                msgId: String(m.msgId || m.cliMsgId || '')
+              });
+            }
+          }
+        }
+      }
+      postToFlutter({ type: 'file_locations_verified', ok: true, results: out });
+      return out;
+    } catch (e) {
+      postToFlutter({ type: 'file_locations_verified', ok: false, error: (e && e.message) ? e.message : 'failed', results: out });
+      return out;
     }
   };
 
@@ -2627,5 +2712,12 @@ class ZaloJsBridge {
 
   static String buildCollectHistoryForLearnCall(String targetName) {
     return 'window.__zaloWatchCollectChatHistoryForLearn(${jsonEncode(targetName)});';
+  }
+
+  static String buildVerifyFileLocationsCall(
+    List<String> fileNames,
+    List<Map<String, dynamic>> monitoredTargets,
+  ) {
+    return 'window.__zaloWatchVerifyFileLocations(${jsonEncode(fileNames)}, ${jsonEncode(monitoredTargets)});';
   }
 }

@@ -107,6 +107,8 @@ class AppController extends ChangeNotifier {
   bool isSyncingTargets = false;
   bool isDownloadingFile = false;
   bool isBackfillingHistory = false;
+  bool isVerifyingFileLocations = false;
+  Completer<Map<String, List<Map<String, dynamic>>>>? _verifyFileLocCompleter;
   bool _cancelBackfillRequested = false;
   String backfillStatusText = '';
   int backfillFilesDone = 0;
@@ -1386,6 +1388,24 @@ class AppController extends ChangeNotifier {
       } else if (type == 'history_backfill_done') {
         if (_backfillJsCompleter != null && !_backfillJsCompleter!.isCompleted) {
           _backfillJsCompleter!.complete();
+        }
+      } else if (type == 'file_locations_verified') {
+        final rawRes = data['results'];
+        final parsed = <String, List<Map<String, dynamic>>>{};
+        if (rawRes is Map) {
+          rawRes.forEach((k, v) {
+            final key = k.toString().trim().toLowerCase();
+            if (v is List) {
+              parsed[key] = v
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList();
+            }
+          });
+        }
+        final c = _verifyFileLocCompleter;
+        if (c != null && !c.isCompleted) {
+          c.complete(parsed);
         }
       } else if (type == 'file_data') {
         await _processCapturedFile(data);
@@ -8074,6 +8094,213 @@ class AppController extends ChangeNotifier {
     settings = settings.copyWith(themeMode: mode);
     await _storage.saveSettings(settings);
     notifyListeners();
+  }
+
+  Future<String> recheckFileLocations({FileAnalysis? onlyFile}) async {
+    if (isVerifyingFileLocations) {
+      return 'Đang kiểm tra vị trí tài liệu, vui lòng chờ...';
+    }
+    final pool = onlyFile != null ? [onlyFile] : List<FileAnalysis>.from(fileAnalyses);
+    final checkList = pool
+        .where((f) =>
+            f.fileName.trim().isNotEmpty &&
+            f.sourceTarget.trim() != 'Phân tích thủ công')
+        .toList();
+    if (checkList.isEmpty) {
+      return 'Không có tài liệu Zalo nào cần kiểm tra vị trí.';
+    }
+
+    isVerifyingFileLocations = true;
+    statusLog = onlyFile != null
+        ? 'Đang kiểm tra lại vị trí "${onlyFile.fileName}"...'
+        : 'Đang kiểm tra lại vị trí ${checkList.length} tài liệu...';
+    notifyListeners();
+
+    try {
+      final wantedNames = checkList
+          .map((f) => f.fileName.trim().toLowerCase())
+          .toSet()
+          .toList();
+
+      Map<String, List<Map<String, dynamic>>> verifiedMap = {};
+      var verifiedFromWeb = false;
+
+      if (!settings.pauseZaloWebForPhoneNotif && _webController != null) {
+        final monitoredPayload = targets
+            .where((t) => t.isMonitored && t.zaloId.trim().isNotEmpty)
+            .map((t) => {
+                  'name': t.name,
+                  'zaloId': t.zaloId,
+                  'isGroup': t.isGroup,
+                })
+            .toList();
+        if (monitoredPayload.isNotEmpty) {
+          _verifyFileLocCompleter =
+              Completer<Map<String, List<Map<String, dynamic>>>>();
+          try {
+            await _webController!.evaluateJavascript(
+              source: ZaloJsBridge.buildVerifyFileLocationsCall(
+                wantedNames,
+                monitoredPayload,
+              ),
+            );
+            verifiedMap = await _verifyFileLocCompleter!.future
+                .timeout(const Duration(seconds: 12));
+            verifiedFromWeb = true;
+          } catch (_) {
+            verifiedMap = {};
+          } finally {
+            _verifyFileLocCompleter = null;
+          }
+        }
+      }
+
+      // Bổ sung / fallback từ lịch sử tin nhắn đã lưu nếu Web chưa có dữ liệu RAM
+      for (final fKey in wantedNames) {
+        if ((verifiedMap[fKey] ?? const []).isNotEmpty) continue;
+        final hits = <Map<String, dynamic>>[];
+        final seenTarget = <String>{};
+        for (final m in messages) {
+          final matchAtt = m.attachments.any(
+            (a) => a.name.trim().toLowerCase() == fKey,
+          );
+          if (!matchAtt) continue;
+          final tName = m.targetName.trim();
+          if (tName.isEmpty) continue;
+          if (seenTarget.add(tName.toLowerCase())) {
+            hits.add({
+              'targetName': tName,
+              'sender': m.sender,
+              'sentAtMs': m.capturedAt.millisecondsSinceEpoch,
+            });
+          }
+        }
+        if (hits.isNotEmpty) {
+          verifiedMap[fKey] = hits;
+        }
+      }
+
+      final wantedSet = wantedNames.toSet();
+      final byFileName = <String, List<FileAnalysis>>{};
+      final untouched = <FileAnalysis>[];
+      for (final f in fileAnalyses) {
+        final fKey = f.fileName.trim().toLowerCase();
+        if (wantedSet.contains(fKey) &&
+            f.sourceTarget.trim() != 'Phân tích thủ công') {
+          byFileName.putIfAbsent(fKey, () => []).add(f);
+        } else {
+          untouched.add(f);
+        }
+      }
+
+      var movedCount = 0;
+      var removedDupCount = 0;
+      var targetsChanged = false;
+      final rebuilt = <FileAnalysis>[];
+
+      void removeAutoSavedFromGroup(String targetName, String fileName) {
+        final tIdx = targets.indexWhere(
+          (t) => t.name.toLowerCase() == targetName.toLowerCase(),
+        );
+        if (tIdx < 0) return;
+        final oldKb = targets[tIdx].knowledgeFiles;
+        final newKb = oldKb
+            .where((k) =>
+                !(k.isAutoDownloaded &&
+                    k.name.trim().toLowerCase() ==
+                        fileName.trim().toLowerCase()))
+            .toList();
+        if (newKb.length != oldKb.length) {
+          targets[tIdx] = targets[tIdx].copyWith(knowledgeFiles: newKb);
+          targetsChanged = true;
+        }
+      }
+
+      for (final entry in byFileName.entries) {
+        final fKey = entry.key;
+        final existingList = entry.value;
+        final realHits = verifiedMap[fKey] ?? const [];
+
+        if (realHits.isEmpty) {
+          // Không đủ dữ liệu RAM/lịch sử để khẳng định -> giữ nguyên, không xóa oan
+          rebuilt.addAll(existingList);
+          continue;
+        }
+
+        // Chọn bản phân tích đầy đủ nhất làm gốc
+        existingList.sort((a, b) {
+          final aScore = (a.localPath.isNotEmpty ? 100 : 0) +
+              (a.extractedText.isNotEmpty ? 50 : 0) +
+              a.summary.length;
+          final bScore = (b.localPath.isNotEmpty ? 100 : 0) +
+              (b.extractedText.isNotEmpty ? 50 : 0) +
+              b.summary.length;
+          return bScore.compareTo(aScore);
+        });
+        final template = existingList.first;
+        final realTargetLow = realHits
+            .map((h) => (h['targetName'] ?? '').toString().trim().toLowerCase())
+            .where((s) => s.isNotEmpty)
+            .toSet();
+
+        // Xóa bản sao tự động trong Bộ não nhóm của các nhóm sai vị trí
+        for (final old in existingList) {
+          final oldLow = old.sourceTarget.trim().toLowerCase();
+          if (!realTargetLow.contains(oldLow)) {
+            removedDupCount++;
+            removeAutoSavedFromGroup(old.sourceTarget, old.fileName);
+          }
+        }
+
+        for (final hit in realHits) {
+          final tName = (hit['targetName'] ?? '').toString().trim();
+          if (tName.isEmpty) continue;
+          final senderName = (hit['sender'] ?? '').toString().trim();
+          final matchedExisting = existingList.firstWhere(
+            (e) => e.sourceTarget.trim().toLowerCase() == tName.toLowerCase(),
+            orElse: () => template,
+          );
+          final wasMoved = matchedExisting.sourceTarget.trim().toLowerCase() !=
+              tName.toLowerCase();
+          if (wasMoved) movedCount++;
+          final updated = matchedExisting.copyWith(
+            sourceTarget: tName,
+            sender: senderName.isNotEmpty ? senderName : matchedExisting.sender,
+          );
+          rebuilt.add(updated);
+          if (wasMoved && settings.autoSaveZaloFileMode != AutoSaveZaloFileMode.off) {
+            await saveFileAnalysisToKnowledgeBase(
+              updated,
+              silent: true,
+              isAutoDownloaded: true,
+            );
+          }
+        }
+      }
+
+      if (movedCount > 0 || removedDupCount > 0) {
+        fileAnalyses = [...rebuilt, ...untouched]
+          ..sort((a, b) => b.analyzedAt.compareTo(a.analyzedAt));
+        await _storage.saveFileAnalyses(fileAnalyses);
+      }
+      if (targetsChanged) {
+        await _storage.saveTargets(targets);
+      }
+
+      final srcLabel = verifiedFromWeb ? 'Zalo Web' : 'lịch sử đã lưu';
+      final resultMsg = (movedCount == 0 && removedDupCount == 0)
+          ? (onlyFile != null
+              ? ((verifiedMap[onlyFile.fileName.trim().toLowerCase()] ?? const []).isEmpty
+                  ? 'Chưa tìm thấy "${onlyFile.fileName}" trong $srcLabel của các nhóm đang theo dõi.'
+                  : 'Vị trí "${onlyFile.fileName}" đang khớp với $srcLabel.')
+              : 'Đã kiểm tra ${checkList.length} tài liệu qua $srcLabel: chưa phát hiện bản sai nhóm.')
+          : 'Đã kiểm tra qua $srcLabel: sửa vị trí $movedCount file, gỡ $removedDupCount bản trùng sai nhóm.';
+      statusLog = resultMsg;
+      return resultMsg;
+    } finally {
+      isVerifyingFileLocations = false;
+      notifyListeners();
+    }
   }
 
   Future<void> markTargetNotificationsRead(String targetName) async {

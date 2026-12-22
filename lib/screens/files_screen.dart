@@ -601,6 +601,54 @@ class _FilesScreenState extends State<FilesScreen> {
     return Column(
       children: [
         _buildBackfillBanner(c),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${c.fileAnalyses.length} tài liệu • ${groupKeys.length} nhóm',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: c.isVerifyingFileLocations
+                    ? null
+                    : () async {
+                        final msg = await c.recheckFileLocations();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(msg)),
+                          );
+                        }
+                      },
+                style: OutlinedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: c.isVerifyingFileLocations
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.fact_check_outlined, size: 15),
+                label: Text(
+                  c.isVerifyingFileLocations
+                      ? 'Đang kiểm tra...'
+                      : 'Kiểm tra lại vị trí',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
+        ),
         Expanded(
           child: ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
@@ -854,6 +902,33 @@ class _FilesScreenState extends State<FilesScreen> {
                               icon: const Icon(Icons.public_rounded, size: 14),
                               label: const Text(
                                 'Dữ liệu dùng chung',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: c.isVerifyingFileLocations
+                                  ? null
+                                  : () async {
+                                      final msg = await c.recheckFileLocations(
+                                        onlyFile: f,
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(content: Text(msg)),
+                                        );
+                                      }
+                                    },
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 6),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.travel_explore_rounded,
+                                  size: 14),
+                              label: const Text(
+                                'Kiểm tra lại',
                                 style: TextStyle(fontSize: 11.5),
                               ),
                             ),
