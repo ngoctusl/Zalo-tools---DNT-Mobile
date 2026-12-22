@@ -1,3 +1,6 @@
+## v2.5.51
+- Sửa lỗi biên dịch tại bộ chấm điểm đối chiếu vị trí tài liệu (thay thuộc tính không tồn tại bằng ghi chú vai trò và hồ sơ giao tiếp của nhóm theo dõi), giữ nguyên toàn bộ nâng cấp dọn trùng tài liệu và mặc định thu gọn 3 tab của v2.5.50.
+
 ## v2.5.50
 - Sửa triệt để lỗi báo sai "đúng nhóm" khi kiểm tra lại vị trí tài liệu: loại bỏ việc tự đối chiếu vòng tròn với lịch sử máy khi Zalo Web đang tạm ngắt; luôn phát hiện và dọn sạch bản trùng chéo nhiều nhóm (trong vòng 7 ngày hoặc cùng người gửi) bằng chấm điểm lịch sử nhắn tin, từ khóa nhóm và mốc thời gian gốc, đồng thời dọn sạch tệp đính kèm bị gán nhầm trong lịch sử tin nhắn và thêm nút Mở Zalo Web ngay trong hộp thoại kết quả để đối chiếu trực tiếp.
 - Toàn bộ 3 tab Phân tích (Tài liệu & Tin), Theo dõi, và Việc & Hẹn (Công việc & Lịch hẹn) luôn mặc định ở trạng thái thu gọn và tự thu gọn lại mỗi khi chuyển tab, giúp giao diện gọn gàng để người dùng tự mở đúng nhóm cần xem, kèm nút Mở rộng/Thu gọn tất cả trên thanh tiêu đề.

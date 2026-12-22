@@ -8348,7 +8348,7 @@ class AppController extends ChangeNotifier {
         // 2. Độ khớp từ khóa giữa nội dung/tên file với tên nhóm & quy tắc nhóm
         final tMatch = targets.where((t) => t.name.trim().toLowerCase() == gLow);
         final groupContext = tMatch.isNotEmpty
-            ? '${tMatch.first.name} ${tMatch.first.aliasName} ${tMatch.first.customRules}'
+            ? '${tMatch.first.name} ${tMatch.first.aliasName} ${tMatch.first.myRoleNote} ${tMatch.first.aiPersonaNotes}'
                 .toLowerCase()
             : gLow;
         final tokens = groupContext
