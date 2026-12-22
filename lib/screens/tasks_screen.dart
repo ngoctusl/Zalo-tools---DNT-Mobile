@@ -22,8 +22,28 @@ class _TasksScreenState extends State<TasksScreen> {
   String _filter = 'pending'; // pending | high | in_progress | done | cancelled | all
   String _reminderFilter = 'active'; // active | completed | cancelled | all
   TaskCategory? _categoryFilter; // null = tất cả danh mục
-  final Set<String> _collapsedTaskGroups = {};
-  final Set<String> _collapsedReminderGroups = {};
+  final Set<String> _expandedTaskGroups = {};
+  final Set<String> _expandedReminderGroups = {};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (widget.controller.currentTabIndex != 2 &&
+        (_expandedTaskGroups.isNotEmpty || _expandedReminderGroups.isNotEmpty)) {
+      _expandedTaskGroups.clear();
+      _expandedReminderGroups.clear();
+    }
+  }
 
   Color _priorityColor(TaskPriority p) {
     switch (p) {
@@ -1623,7 +1643,7 @@ class _TasksScreenState extends State<TasksScreen> {
                       final groupName = groupKeys[gIdx];
                       final groupTasks = grouped[groupName]!;
                       final isExpanded =
-                          !_collapsedTaskGroups.contains(groupName);
+                          _expandedTaskGroups.contains(groupName);
                       final gUrgent = groupTasks
                           .where((t) =>
                               t.priority == TaskPriority.high && !t.isClosed)
@@ -1637,9 +1657,9 @@ class _TasksScreenState extends State<TasksScreen> {
                               borderRadius: BorderRadius.circular(16),
                               onTap: () => setState(() {
                                 if (isExpanded) {
-                                  _collapsedTaskGroups.add(groupName);
+                                  _expandedTaskGroups.remove(groupName);
                                 } else {
-                                  _collapsedTaskGroups.remove(groupName);
+                                  _expandedTaskGroups.add(groupName);
                                 }
                               }),
                               child: Padding(
@@ -2079,7 +2099,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 final groupName = groupKeys[gIdx];
                 final groupRems = grouped[groupName]!;
                 final isExpanded =
-                    !_collapsedReminderGroups.contains(groupName);
+                    _expandedReminderGroups.contains(groupName);
                 final activeInGroup = groupRems.where((r) => r.enabled).length;
 
                 return Card(
@@ -2090,9 +2110,9 @@ class _TasksScreenState extends State<TasksScreen> {
                         borderRadius: BorderRadius.circular(16),
                         onTap: () => setState(() {
                           if (isExpanded) {
-                            _collapsedReminderGroups.add(groupName);
+                            _expandedReminderGroups.remove(groupName);
                           } else {
-                            _collapsedReminderGroups.remove(groupName);
+                            _expandedReminderGroups.add(groupName);
                           }
                         }),
                         child: Padding(
@@ -2209,6 +2229,34 @@ class _TasksScreenState extends State<TasksScreen> {
         appBar: AppBar(
           title: const Text('Công việc & Báo thức'),
           actions: [
+            IconButton(
+              tooltip: (_expandedTaskGroups.isEmpty &&
+                      _expandedReminderGroups.isEmpty)
+                  ? 'Mở tất cả các nhóm'
+                  : 'Thu gọn tất cả các nhóm',
+              icon: Icon(
+                (_expandedTaskGroups.isEmpty &&
+                        _expandedReminderGroups.isEmpty)
+                    ? Icons.unfold_more_rounded
+                    : Icons.unfold_less_rounded,
+              ),
+              onPressed: () => setState(() {
+                if (_expandedTaskGroups.isNotEmpty ||
+                    _expandedReminderGroups.isNotEmpty) {
+                  _expandedTaskGroups.clear();
+                  _expandedReminderGroups.clear();
+                } else {
+                  _expandedTaskGroups.addAll(
+                    c.tasks.map((t) =>
+                        t.sourceTarget.trim().isEmpty ? 'Thủ công' : t.sourceTarget.trim()),
+                  );
+                  _expandedReminderGroups.addAll(
+                    c.reminders.map((r) =>
+                        r.sourceTarget.trim().isEmpty ? 'Thủ công' : r.sourceTarget.trim()),
+                  );
+                }
+              }),
+            ),
             TextButton.icon(
               onPressed: () => Navigator.push(
                 context,

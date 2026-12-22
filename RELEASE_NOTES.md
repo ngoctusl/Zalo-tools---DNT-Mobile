@@ -1,3 +1,8 @@
+## v2.5.50
+- Sửa triệt để lỗi báo sai "đúng nhóm" khi kiểm tra lại vị trí tài liệu: loại bỏ việc tự đối chiếu vòng tròn với lịch sử máy khi Zalo Web đang tạm ngắt; luôn phát hiện và dọn sạch bản trùng chéo nhiều nhóm (trong vòng 7 ngày hoặc cùng người gửi) bằng chấm điểm lịch sử nhắn tin, từ khóa nhóm và mốc thời gian gốc, đồng thời dọn sạch tệp đính kèm bị gán nhầm trong lịch sử tin nhắn và thêm nút Mở Zalo Web ngay trong hộp thoại kết quả để đối chiếu trực tiếp.
+- Toàn bộ 3 tab Phân tích (Tài liệu & Tin), Theo dõi, và Việc & Hẹn (Công việc & Lịch hẹn) luôn mặc định ở trạng thái thu gọn và tự thu gọn lại mỗi khi chuyển tab, giúp giao diện gọn gàng để người dùng tự mở đúng nhóm cần xem, kèm nút Mở rộng/Thu gọn tất cả trên thanh tiêu đề.
+- Rà soát và nâng cấp thêm: khi bấm Đổi nhóm hoặc Xóa tài liệu thủ công cũng tự dọn sạch đính kèm cũ ở nhóm sai trong lịch sử tin nhắn, và sửa lỗi cắt ký tự đầu với tên nhóm có biểu tượng cảm xúc (emoji).
+
 ## v2.5.49
 - Sửa lỗi bấm nút Kiểm tra lại vị trí (và Kiểm tra lại trên từng tài liệu) bị treo ngầm hoặc không hiện kết quả: thêm giới hạn thời gian cho lệnh kiểm tra Zalo Web, tự xóa thông báo cũ bị kẹt và bật hộp thoại kết quả kiểm tra rõ ràng ngay sau khi chạy xong.
 - Nâng cấp toàn bộ thông báo nổi (đặc biệt là thông báo Hoàn tác khi hủy/hoàn thành công việc, lịch hẹn) cho phép vuốt sang trái, sang phải, xuống hoặc lên đều tắt được ngay thay vì bắt buộc vuốt xuống, kèm tự đóng an toàn sau 6 giây tránh kẹt màn hình.

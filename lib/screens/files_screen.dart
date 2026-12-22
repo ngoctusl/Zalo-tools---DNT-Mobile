@@ -20,8 +20,25 @@ class FilesScreen extends StatefulWidget {
 class _FilesScreenState extends State<FilesScreen> {
   static const _fileChannel = MethodChannel('zalo_tools_dnt/file_picker');
   int get _segment => widget.controller.filesSubTabIndex;
-  final Set<String> _collapsedGroups = {};
-  bool _allCollapsed = false;
+  final Set<String> _expandedGroups = {};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (widget.controller.currentTabIndex != 3 && _expandedGroups.isNotEmpty) {
+      _expandedGroups.clear();
+    }
+  }
 
   Color _fileBadgeColor(String fileName) {
     final lower = fileName.toLowerCase();
@@ -289,12 +306,10 @@ class _FilesScreenState extends State<FilesScreen> {
 
   void _toggleCollapseAll(Iterable<String> groupNames) {
     setState(() {
-      if (_allCollapsed) {
-        _collapsedGroups.clear();
-        _allCollapsed = false;
+      if (_expandedGroups.isNotEmpty) {
+        _expandedGroups.clear();
       } else {
-        _collapsedGroups.addAll(groupNames);
-        _allCollapsed = true;
+        _expandedGroups.addAll(groupNames);
       }
     });
   }
@@ -314,9 +329,11 @@ class _FilesScreenState extends State<FilesScreen> {
         actions: [
           if (activeGroupNames.isNotEmpty)
             IconButton(
-              tooltip: _allCollapsed ? 'Mở tất cả các nhóm' : 'Thu gọn các nhóm',
+              tooltip: _expandedGroups.isEmpty
+                  ? 'Mở tất cả các nhóm'
+                  : 'Thu gọn tất cả các nhóm',
               icon: Icon(
-                _allCollapsed
+                _expandedGroups.isEmpty
                     ? Icons.unfold_more_rounded
                     : Icons.unfold_less_rounded,
               ),
@@ -548,6 +565,16 @@ class _FilesScreenState extends State<FilesScreen> {
           style: const TextStyle(fontSize: 13.5, height: 1.45),
         ),
         actions: [
+          if (c.settings.pauseZaloWebForPhoneNotif)
+            OutlinedButton.icon(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await c.setPauseZaloWebForPhoneNotif(false);
+                c.setTabIndex(0);
+              },
+              icon: const Icon(Icons.public_rounded, size: 16),
+              label: const Text('Mở Zalo Web'),
+            ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('Đóng'),
@@ -709,7 +736,7 @@ class _FilesScreenState extends State<FilesScreen> {
       itemBuilder: (context, gIdx) {
         final groupName = groupKeys[gIdx];
         final items = grouped[groupName]!;
-        final isExpanded = !_collapsedGroups.contains(groupName);
+        final isExpanded = _expandedGroups.contains(groupName);
 
         return Card(
           margin: const EdgeInsets.symmetric(vertical: 6),
@@ -719,9 +746,9 @@ class _FilesScreenState extends State<FilesScreen> {
                 borderRadius: BorderRadius.circular(16),
                 onTap: () => setState(() {
                   if (isExpanded) {
-                    _collapsedGroups.add(groupName);
+                    _expandedGroups.remove(groupName);
                   } else {
-                    _collapsedGroups.remove(groupName);
+                    _expandedGroups.add(groupName);
                   }
                 }),
                 child: Padding(
@@ -1160,7 +1187,7 @@ class _FilesScreenState extends State<FilesScreen> {
             itemBuilder: (context, gIdx) {
               final groupName = groupKeys[gIdx];
               final groupMsgs = grouped[groupName]!;
-              final isExpanded = !_collapsedGroups.contains(groupName);
+              final isExpanded = _expandedGroups.contains(groupName);
               final fileCount = groupMsgs.fold<int>(
                   0, (sum, m) => sum + m.attachments.length);
 
@@ -1173,9 +1200,9 @@ class _FilesScreenState extends State<FilesScreen> {
                       borderRadius: BorderRadius.circular(16),
                       onTap: () => setState(() {
                         if (isExpanded) {
-                          _collapsedGroups.add(groupName);
+                          _expandedGroups.remove(groupName);
                         } else {
-                          _collapsedGroups.remove(groupName);
+                          _expandedGroups.add(groupName);
                         }
                       }),
                       child: Padding(
@@ -1191,7 +1218,7 @@ class _FilesScreenState extends State<FilesScreen> {
                               ),
                               child: Center(
                                 child: Text(
-                                  groupName.substring(0, 1).toUpperCase(),
+                                  (groupName.trim().isEmpty ? '?' : groupName.trim().characters.first.toUpperCase()),
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w800,

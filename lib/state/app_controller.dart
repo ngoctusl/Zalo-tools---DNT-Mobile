@@ -8221,11 +8221,38 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _scrubAttachmentFromMessages(String targetName, String fileName) {
+    final tLow = targetName.trim().toLowerCase();
+    final fLow = fileName.trim().toLowerCase();
+    if (tLow.isEmpty || fLow.isEmpty) return false;
+    var changed = false;
+    final updated = <ZaloMessage>[];
+    for (final m in messages) {
+      if (m.targetName.trim().toLowerCase() == tLow &&
+          m.attachments.any((a) => a.name.trim().toLowerCase() == fLow)) {
+        final keptAtts = m.attachments
+            .where((a) => a.name.trim().toLowerCase() != fLow)
+            .toList();
+        changed = true;
+        if (m.text.trim().isNotEmpty || keptAtts.isNotEmpty) {
+          updated.add(m.copyWith(attachments: keptAtts));
+        }
+      } else {
+        updated.add(m);
+      }
+    }
+    if (changed) {
+      messages = updated;
+    }
+    return changed;
+  }
+
   Future<String> recheckFileLocations({FileAnalysis? onlyFile}) async {
     if (isVerifyingFileLocations) {
       return 'Đang kiểm tra vị trí tài liệu, vui lòng chờ...';
     }
-    final pool = onlyFile != null ? [onlyFile] : List<FileAnalysis>.from(fileAnalyses);
+    final pool =
+        onlyFile != null ? [onlyFile] : List<FileAnalysis>.from(fileAnalyses);
     final checkList = pool
         .where((f) =>
             f.fileName.trim().isNotEmpty &&
@@ -8293,82 +8320,155 @@ class AppController extends ChangeNotifier {
         }
       }
 
-      // Bổ sung / fallback từ lịch sử tin nhắn đã lưu nếu Web chưa có dữ liệu RAM
-      // Nếu 1 file bị nhân bản sang nhiều nhóm cùng người gửi trong vòng 10 phút -> lọc giữ đúng 1 nhóm có lịch sử nhắn tin thật của người gửi đó!
-      for (final fKey in wantedNames) {
-        if ((verifiedMap[fKey] ?? const []).isNotEmpty) continue;
-        final hits = <Map<String, dynamic>>[];
-        final seenTarget = <String>{};
-        for (final m in messages) {
-          final matchAtt = m.attachments.any(
-            (a) => a.name.trim().toLowerCase() == fKey,
-          );
-          if (!matchAtt) continue;
-          final tName = m.targetName.trim();
-          if (tName.isEmpty) continue;
-          if (seenTarget.add(tName.toLowerCase())) {
-            hits.add({
-              'targetName': tName,
-              'sender': m.sender,
-              'sentAtMs': m.capturedAt.millisecondsSinceEpoch,
-            });
+      int scoreCandidateGroup(
+        String groupName,
+        String senderLow,
+        String fileTextLow,
+        int sentAtMs,
+        int earliestMs,
+      ) {
+        final gLow = groupName.trim().toLowerCase();
+        var sc = 0;
+        // 1. Hoạt động nhắn tin thật (không đính kèm) của người gửi trong nhóm đó
+        if (senderLow.isNotEmpty &&
+            senderLow != 'người gửi' &&
+            senderLow != 'bạn') {
+          var msgHits = 0;
+          for (final m in messages) {
+            if (m.targetName.trim().toLowerCase() == gLow &&
+                m.sender.trim().toLowerCase() == senderLow &&
+                m.attachments.isEmpty &&
+                m.text.trim().isNotEmpty) {
+              msgHits++;
+              if (msgHits >= 12) break;
+            }
+          }
+          sc += msgHits * 5;
+        }
+        // 2. Độ khớp từ khóa giữa nội dung/tên file với tên nhóm & quy tắc nhóm
+        final tMatch = targets.where((t) => t.name.trim().toLowerCase() == gLow);
+        final groupContext = tMatch.isNotEmpty
+            ? '${tMatch.first.name} ${tMatch.first.aliasName} ${tMatch.first.customRules}'
+                .toLowerCase()
+            : gLow;
+        final tokens = groupContext
+            .split(RegExp(r'[^a-z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+'))
+            .where((w) => w.length >= 2)
+            .toSet();
+        var kwHits = 0;
+        for (final tk in tokens) {
+          if (fileTextLow.contains(tk)) {
+            kwHits++;
+            if (kwHits >= 4) break;
           }
         }
-        // Nếu cả messages cũng bị dính nhiều nhóm trùng cùng 1 file (hoặc fileAnalyses có nhiều bản trùng), chấm điểm nhóm thật của người gửi
+        sc += kwHits * 25;
+        // 3. Ưu tiên nhóm xuất hiện sớm nhất (nhóm gốc trước khi bị nhân bản sang nhóm khác)
+        if (sentAtMs > 0 && earliestMs > 0 && sentAtMs == earliestMs) {
+          sc += 15;
+        }
+        return sc;
+      }
+
+      final webConfirmedKeys = <String>{};
+      final dedupOnlyKeys = <String>{};
+      var unverifiedSingleCount = 0;
+
+      for (final fKey in wantedNames) {
+        final webHits = verifiedMap[fKey] ?? const [];
+        if (webHits.isNotEmpty) {
+          webConfirmedKeys.add(fKey);
+          continue;
+        }
+
+        // Không có dữ liệu Zalo Web RAM cho file này -> CHỈ xử lý dọn bản trùng nhiều nhóm,
+        // TUYỆT ĐỐI không tự khẳng định "đúng nhóm" cho file đơn lẻ chỉ dựa vào lịch sử máy (vốn có thể bị lưu sai từ trước).
         final faDupes = fileAnalyses
-            .where((f) => f.fileName.trim().toLowerCase() == fKey)
+            .where((f) =>
+                f.fileName.trim().toLowerCase() == fKey &&
+                f.sourceTarget.trim() != 'Phân tích thủ công')
             .toList();
-        if (hits.length > 1 || (hits.isEmpty && faDupes.length > 1)) {
-          final candidates = hits.isNotEmpty
-              ? hits
-              : faDupes
-                  .map((f) => {
-                        'targetName': f.sourceTarget,
-                        'sender': f.sender,
-                        'sentAtMs': f.analyzedAt.millisecondsSinceEpoch,
-                      })
-                  .toList();
-          final senders = candidates
+
+        // Thu thập tất cả nhóm ứng viên từ cả fileAnalyses và messages
+        final candByGroup = <String, Map<String, dynamic>>{};
+        for (final f in faDupes) {
+          final g = f.sourceTarget.trim();
+          if (g.isEmpty) continue;
+          final gLow = g.toLowerCase();
+          final ts = f.analyzedAt.millisecondsSinceEpoch;
+          if (!candByGroup.containsKey(gLow) ||
+              ts < ((candByGroup[gLow]!['sentAtMs'] as int?) ?? ts)) {
+            candByGroup[gLow] = {
+              'targetName': g,
+              'sender': f.sender.trim(),
+              'sentAtMs': ts,
+            };
+          }
+        }
+        for (final m in messages) {
+          if (!m.attachments.any((a) => a.name.trim().toLowerCase() == fKey)) {
+            continue;
+          }
+          final g = m.targetName.trim();
+          if (g.isEmpty) continue;
+          final gLow = g.toLowerCase();
+          final ts = m.capturedAt.millisecondsSinceEpoch;
+          if (!candByGroup.containsKey(gLow)) {
+            candByGroup[gLow] = {
+              'targetName': g,
+              'sender': m.sender.trim(),
+              'sentAtMs': ts,
+            };
+          }
+        }
+
+        final candidates = candByGroup.values.toList();
+        if (candidates.length >= 2) {
+          // Cùng 1 tên file nằm ở >= 2 nhóm khác nhau -> kiểm tra nhân bản sai nhóm (cùng người gửi hoặc gửi trong vòng 7 ngày)
+          final realSenders = candidates
               .map((h) => (h['sender'] ?? '').toString().trim().toLowerCase())
-              .where((s) => s.isNotEmpty)
+              .where((s) =>
+                  s.isNotEmpty && s != 'người gửi' && s != 'bạn')
               .toSet();
           final times = candidates
               .map((h) => (h['sentAtMs'] as int?) ?? 0)
               .where((t) => t > 0)
               .toList()
             ..sort();
-          final isBurstClone = senders.length <= 1 &&
-              times.length >= 2 &&
-              (times.last - times.first).abs() <= 15 * 60 * 1000;
-          if (isBurstClone) {
-            final senderLow = senders.isNotEmpty ? senders.first : '';
-            int scoreGroup(Map<String, dynamic> h) {
-              final gLow = (h['targetName'] ?? '').toString().trim().toLowerCase();
-              var sc = 0;
-              if (senderLow.isNotEmpty) {
-                for (final m in messages) {
-                  if (m.targetName.trim().toLowerCase() == gLow &&
-                      m.sender.trim().toLowerCase() == senderLow &&
-                      m.attachments.isEmpty &&
-                      m.text.trim().isNotEmpty) {
-                    sc += 5;
-                  }
-                }
-              }
-              return sc;
-            }
+          final within7Days = times.length >= 2 &&
+              (times.last - times.first).abs() <= 7 * 24 * 60 * 60 * 1000;
+          if (realSenders.length <= 1 || within7Days) {
+            final senderLow = realSenders.isNotEmpty ? realSenders.first : '';
+            final earliestMs = times.isNotEmpty ? times.first : 0;
+            final fileTextLow = faDupes
+                .map((f) => '${f.fileName} ${f.summary}')
+                .join(' ')
+                .toLowerCase();
             candidates.sort((a, b) {
-              final sb = scoreGroup(b).compareTo(scoreGroup(a));
+              final sb = scoreCandidateGroup(
+                (b['targetName'] ?? '').toString(),
+                senderLow,
+                fileTextLow,
+                (b['sentAtMs'] as int?) ?? 0,
+                earliestMs,
+              ).compareTo(scoreCandidateGroup(
+                (a['targetName'] ?? '').toString(),
+                senderLow,
+                fileTextLow,
+                (a['sentAtMs'] as int?) ?? 0,
+                earliestMs,
+              ));
               if (sb != 0) return sb;
               return ((a['sentAtMs'] as int?) ?? 0)
                   .compareTo((b['sentAtMs'] as int?) ?? 0);
             });
             verifiedMap[fKey] = [candidates.first];
-          } else if (hits.isNotEmpty) {
-            verifiedMap[fKey] = hits;
+            dedupOnlyKeys.add(fKey);
+          } else {
+            unverifiedSingleCount++;
           }
-        } else if (hits.isNotEmpty) {
-          verifiedMap[fKey] = hits;
+        } else {
+          unverifiedSingleCount++;
         }
       }
 
@@ -8388,23 +8488,28 @@ class AppController extends ChangeNotifier {
       var movedCount = 0;
       var removedDupCount = 0;
       var targetsChanged = false;
+      var messagesChanged = false;
       final rebuilt = <FileAnalysis>[];
 
       void removeAutoSavedFromGroup(String targetName, String fileName) {
         final tIdx = targets.indexWhere(
           (t) => t.name.toLowerCase() == targetName.toLowerCase(),
         );
-        if (tIdx < 0) return;
-        final oldKb = targets[tIdx].knowledgeFiles;
-        final newKb = oldKb
-            .where((k) =>
-                !(k.isAutoDownloaded &&
-                    k.name.trim().toLowerCase() ==
-                        fileName.trim().toLowerCase()))
-            .toList();
-        if (newKb.length != oldKb.length) {
-          targets[tIdx] = targets[tIdx].copyWith(knowledgeFiles: newKb);
-          targetsChanged = true;
+        if (tIdx >= 0) {
+          final oldKb = targets[tIdx].knowledgeFiles;
+          final newKb = oldKb
+              .where((k) =>
+                  !(k.isAutoDownloaded &&
+                      k.name.trim().toLowerCase() ==
+                          fileName.trim().toLowerCase()))
+              .toList();
+          if (newKb.length != oldKb.length) {
+            targets[tIdx] = targets[tIdx].copyWith(knowledgeFiles: newKb);
+            targetsChanged = true;
+          }
+        }
+        if (_scrubAttachmentFromMessages(targetName, fileName)) {
+          messagesChanged = true;
         }
       }
 
@@ -8414,12 +8519,10 @@ class AppController extends ChangeNotifier {
         final realHits = verifiedMap[fKey] ?? const [];
 
         if (realHits.isEmpty) {
-          // Không đủ dữ liệu RAM/lịch sử để khẳng định -> giữ nguyên, không xóa oan
           rebuilt.addAll(existingList);
           continue;
         }
 
-        // Chọn bản phân tích đầy đủ nhất làm gốc
         existingList.sort((a, b) {
           final aScore = (a.localPath.isNotEmpty ? 100 : 0) +
               (a.extractedText.isNotEmpty ? 50 : 0) +
@@ -8435,7 +8538,6 @@ class AppController extends ChangeNotifier {
             .where((s) => s.isNotEmpty)
             .toSet();
 
-        // Xóa bản sao tự động trong Bộ não nhóm của các nhóm sai vị trí
         for (final old in existingList) {
           final oldLow = old.sourceTarget.trim().toLowerCase();
           if (!realTargetLow.contains(oldLow)) {
@@ -8454,13 +8556,17 @@ class AppController extends ChangeNotifier {
           );
           final wasMoved = matchedExisting.sourceTarget.trim().toLowerCase() !=
               tName.toLowerCase();
-          if (wasMoved) movedCount++;
+          if (wasMoved) {
+            movedCount++;
+            removeAutoSavedFromGroup(matchedExisting.sourceTarget, matchedExisting.fileName);
+          }
           final updated = matchedExisting.copyWith(
             sourceTarget: tName,
             sender: senderName.isNotEmpty ? senderName : matchedExisting.sender,
           );
           rebuilt.add(updated);
-          if (wasMoved && settings.autoSaveZaloFileMode != AutoSaveZaloFileMode.off) {
+          if (wasMoved &&
+              settings.autoSaveZaloFileMode != AutoSaveZaloFileMode.off) {
             await saveFileAnalysisToKnowledgeBase(
               updated,
               silent: true,
@@ -8478,18 +8584,49 @@ class AppController extends ChangeNotifier {
       if (targetsChanged) {
         await _storage.saveTargets(targets);
       }
+      if (messagesChanged) {
+        await _storage.saveMessages(messages);
+      }
 
-      final srcLabel = verifiedFromWeb ? 'Zalo Web' : 'lịch sử đã lưu trên máy';
-      final webPauseHint = !verifiedFromWeb
-          ? '\n(Zalo Web đang tạm ngắt hoặc chưa tải xong nên app đối chiếu qua lịch sử máy. Bạn có thể bấm "Đổi nhóm" hoặc "Xóa" ngay trên từng thẻ tài liệu nếu cần chỉnh tay.)'
-          : '';
-      final resultMsg = (movedCount == 0 && removedDupCount == 0)
-          ? (onlyFile != null
-              ? ((verifiedMap[onlyFile.fileName.trim().toLowerCase()] ?? const []).isEmpty
-                  ? 'Chưa tìm thấy "${onlyFile.fileName}" trong $srcLabel của các nhóm đang theo dõi.$webPauseHint'
-                  : 'Vị trí "${onlyFile.fileName}" đang khớp với $srcLabel.$webPauseHint')
-              : 'Đã kiểm tra ${checkList.length} tài liệu qua $srcLabel: chưa phát hiện bản trùng hoặc sai nhóm.$webPauseHint')
-          : 'Đã kiểm tra qua $srcLabel: sửa vị trí $movedCount tài liệu, gỡ $removedDupCount bản trùng sai nhóm.';
+      final parts = <String>[];
+      if (movedCount > 0 || removedDupCount > 0) {
+        parts.add(
+          'Đã xử lý xong: sửa vị trí $movedCount tài liệu, gỡ $removedDupCount bản trùng sai nhóm${verifiedFromWeb ? ' (đối chiếu từ Zalo Web)' : ' (lọc trùng nhiều nhóm trên máy)'}.',
+        );
+      }
+      if (verifiedFromWeb) {
+        if (movedCount == 0 && removedDupCount == 0) {
+          if (webConfirmedKeys.isNotEmpty) {
+            parts.add(
+              onlyFile != null
+                  ? 'Đã đối chiếu trực tiếp trên Zalo Web: "${onlyFile.fileName}" khớp với nhóm hiện tại.'
+                  : 'Đã đối chiếu ${webConfirmedKeys.length}/${wantedNames.length} tài liệu trực tiếp trên Zalo Web: đều khớp nhóm gốc.',
+            );
+          }
+          if (unverifiedSingleCount > 0) {
+            parts.add(
+              'Có $unverifiedSingleCount tài liệu cũ không còn trong bộ nhớ gần đây của Zalo Web nên chưa thể tự xác minh — bạn hãy bấm "Đổi nhóm" trên thẻ tài liệu nếu thấy sai nhóm.',
+            );
+          }
+        }
+      } else {
+        if (movedCount == 0 && removedDupCount == 0) {
+          parts.add(
+            onlyFile != null
+                ? 'Chưa thể tự xác minh nhóm gốc của "${onlyFile.fileName}" vì Zalo Web đang tạm ngắt (không đối chiếu trực tiếp được với Zalo).'
+                : 'Không phát hiện bản trùng chéo nhiều nhóm, nhưng chưa thể tự xác minh nhóm gốc của $unverifiedSingleCount tài liệu đơn lẻ vì Zalo Web đang tạm ngắt.',
+          );
+        } else if (unverifiedSingleCount > 0) {
+          parts.add(
+            'Còn $unverifiedSingleCount tài liệu đơn lẻ chưa thể đối chiếu trực tiếp vì Zalo Web đang tạm ngắt.',
+          );
+        }
+        parts.add(
+          'Mẹo: Bấm "Mở Zalo Web" bên dưới để đối chiếu trực tiếp với tin nhắn gốc trên Zalo, hoặc bấm "Đổi nhóm" ngay trên thẻ tài liệu để chuyển thủ công.',
+        );
+      }
+
+      final resultMsg = parts.join('\n\n');
       statusLog = resultMsg;
       return resultMsg;
     } finally {
@@ -8523,6 +8660,7 @@ class AppController extends ChangeNotifier {
         targetsChanged = true;
       }
     }
+    final scrubbedMsg = _scrubAttachmentFromMessages(oldTarget, f.fileName);
     final updated = f.copyWith(sourceTarget: dest);
     fileAnalyses = [
       updated,
@@ -8534,6 +8672,9 @@ class AppController extends ChangeNotifier {
     await _storage.saveFileAnalyses(fileAnalyses);
     if (targetsChanged) {
       await _storage.saveTargets(targets);
+    }
+    if (scrubbedMsg) {
+      await _storage.saveMessages(messages);
     }
     if (settings.autoSaveZaloFileMode != AutoSaveZaloFileMode.off) {
       await saveFileAnalysisToKnowledgeBase(
@@ -8565,6 +8706,9 @@ class AppController extends ChangeNotifier {
         targets[tIdx] = targets[tIdx].copyWith(knowledgeFiles: newKb);
         await _storage.saveTargets(targets);
       }
+    }
+    if (_scrubAttachmentFromMessages(f.sourceTarget, f.fileName)) {
+      await _storage.saveMessages(messages);
     }
     statusLog = 'Đã xóa "${f.fileName}" khỏi "${f.sourceTarget}".';
     notifyListeners();

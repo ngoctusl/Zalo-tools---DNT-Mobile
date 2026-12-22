@@ -21,6 +21,18 @@ class _TargetsScreenState extends State<TargetsScreen> {
   String _filterMode = 'all'; // all | monitored | group | personal
   final Set<String> _expandedTargetIds = {};
 
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    if (widget.controller.currentTabIndex != 1 && _expandedTargetIds.isNotEmpty) {
+      _expandedTargetIds.clear();
+    }
+  }
+
   void _toggleTargetExpanded(String id) {
     setState(() {
       if (_expandedTargetIds.contains(id)) {
@@ -317,6 +329,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -1110,6 +1123,24 @@ class _TargetsScreenState extends State<TargetsScreen> {
           ],
         ),
         actions: [
+          if (filtered.isNotEmpty)
+            IconButton(
+              tooltip: _expandedTargetIds.isEmpty
+                  ? 'Mở tất cả thẻ hội thoại'
+                  : 'Thu gọn tất cả',
+              icon: Icon(
+                _expandedTargetIds.isEmpty
+                    ? Icons.unfold_more_rounded
+                    : Icons.unfold_less_rounded,
+              ),
+              onPressed: () => setState(() {
+                if (_expandedTargetIds.isNotEmpty) {
+                  _expandedTargetIds.clear();
+                } else {
+                  _expandedTargetIds.addAll(filtered.map((t) => t.id));
+                }
+              }),
+            ),
           IconButton(
             tooltip: c.settings.globalAutoReplyPaused
                 ? 'Tự trả lời đang TẠM DỪNG — Bấm để bật lại'
