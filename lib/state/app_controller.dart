@@ -285,6 +285,7 @@ class AppController extends ChangeNotifier {
     final cleanText = text.trim();
     if (cleanTarget.isEmpty || cleanText.isEmpty) return false;
     final sent = await PhoneZaloListenerService.instance.sendQuickReply(
+      key: '',
       title: cleanTarget,
       text: cleanText,
     );

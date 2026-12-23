@@ -1,7 +1,7 @@
 name: zalo_ai_assistant
 description: Ứng dụng đọc, phân tích tin nhắn/file Zalo Web, hỗ trợ nhiều AI API (Gemini, Groq, ChatGPT) và tự động đặt báo thức nhắc việc tiếng Việt.
 publish_to: 'none'
-version: 2.5.58+184
+version: 2.5.59+185
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

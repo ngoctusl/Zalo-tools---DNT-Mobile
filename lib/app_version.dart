@@ -1,1 +1,1 @@
-const String kAppVersion = '2.5.58';
+const String kAppVersion = '2.5.59';
