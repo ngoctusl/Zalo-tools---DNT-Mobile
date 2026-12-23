@@ -104,6 +104,7 @@ class PhoneZaloListenerService {
   void Function(Map<String, bool> state)? _onQuickControlsChanged;
   void Function(String target)? _onOpenQuickTarget;
   void Function(Map<String, String> action)? _onNativeAlertAction;
+  void Function(List<Map<String, dynamic>> items)? _onAccessibilityMessages;
   bool _initialized = false;
 
   Future<void> initialize({
@@ -111,6 +112,7 @@ class PhoneZaloListenerService {
     void Function(Map<String, bool> state)? onQuickControlsChanged,
     void Function(String target)? onOpenQuickTarget,
     void Function(Map<String, String> action)? onNativeAlertAction,
+    void Function(List<Map<String, dynamic>> items)? onAccessibilityMessages,
   }) async {
     _onNotification = onNotification;
     if (onQuickControlsChanged != null) {
@@ -121,6 +123,9 @@ class PhoneZaloListenerService {
     }
     if (onNativeAlertAction != null) {
       _onNativeAlertAction = onNativeAlertAction;
+    }
+    if (onAccessibilityMessages != null) {
+      _onAccessibilityMessages = onAccessibilityMessages;
     }
     if (!_initialized) {
       _initialized = true;
@@ -156,6 +161,18 @@ class PhoneZaloListenerService {
             'title': (raw['title'] ?? '').toString(),
             'snippet': (raw['snippet'] ?? '').toString(),
           });
+        } else if (call.method == 'onAccessibilityMessages' &&
+            call.arguments is List) {
+          final rawList = call.arguments as List<dynamic>;
+          final parsed = <Map<String, dynamic>>[];
+          for (final item in rawList) {
+            if (item is Map) {
+              parsed.add(Map<String, dynamic>.from(item));
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _onAccessibilityMessages?.call(parsed);
+          }
         }
         return null;
       });
@@ -387,6 +404,81 @@ class PhoneZaloListenerService {
             'snippet': (item['snippet'] ?? '').toString(),
           });
         }
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<Map<String, dynamic>> getAccessibilityStatus() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getAccessibilityStatus');
+      if (raw == null) return const {};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<bool> openAccessibilitySettings() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openAccessibilitySettings');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openZaloApp() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openZaloApp');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setAccessibilityCaptureEnabled(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'setAccessibilityCaptureEnabled',
+        {'enabled': enabled},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> drainAccessibilityMessages() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('drainAccessibilityMessages');
+      if (raw == null) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is Map) out.add(Map<String, dynamic>.from(item));
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> scanLocalZaloFiles({
+    int maxFiles = 120,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>(
+        'scanLocalZaloFiles',
+        {'maxFiles': maxFiles},
+      );
+      if (raw == null) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is Map) out.add(Map<String, dynamic>.from(item));
       }
       return out;
     } catch (_) {

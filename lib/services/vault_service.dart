@@ -241,8 +241,8 @@ class VaultService {
   }
 
   Future<List<ZaloMessage>> loadRecentHotMessages({
-    int perTargetLimit = 50,
-    int totalMax = 1500,
+    int perTargetLimit = 300,
+    int totalMax = 6000,
   }) async {
     final dir = await _getVaultDir();
     if (dir == null) return [];

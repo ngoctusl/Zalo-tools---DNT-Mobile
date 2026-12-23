@@ -620,7 +620,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
                 ),
                 const SizedBox(width: 6),
                 FilledButton.tonal(
-                  onPressed: () => c.setTabIndex(1),
+                  onPressed: () => c.setTabIndex(2),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.primarySoft,
                     foregroundColor: AppTheme.primaryAdaptive,

@@ -106,6 +106,7 @@ class AppController extends ChangeNotifier {
   bool isInitialized = false;
   bool isAppInBackground = false;
   bool _isHeadlessFileSending = false;
+  final Map<String, DateTime> _recentSentFilesByKey = {};
   final List<_PendingWakeFileJob> _headlessFileQueue = [];
   bool isAnalyzing = false;
   bool isSyncingTargets = false;
@@ -158,8 +159,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool isAccessibilityEnabled = false;
+  bool isAccessibilityRunning = false;
+  bool accessibilityCaptureEnabled = true;
+  String accessibilityLastConversation = '';
+  int accessibilityCapturedCount = 0;
+  List<Map<String, dynamic>> localZaloFiles = [];
+  bool isScanningLocalZaloFiles = false;
+
   void openAiChatTab() {
-    currentTabIndex = 3;
+    currentTabIndex = 4;
     filesSubTabIndex = 2;
     notifyListeners();
   }
@@ -168,7 +177,165 @@ class AppController extends ChangeNotifier {
     if (target == 'ai_chat') {
       openAiChatTab();
     } else if (target == 'tasks') {
-      setTabIndex(2);
+      setTabIndex(3);
+    }
+  }
+
+  Future<void> refreshAccessibilityStatus() async {
+    final st = await PhoneZaloListenerService.instance.getAccessibilityStatus();
+    if (st.isNotEmpty) {
+      isAccessibilityEnabled = st['enabled'] == true;
+      isAccessibilityRunning = st['running'] == true;
+      accessibilityCaptureEnabled = st['captureEnabled'] != false;
+      accessibilityLastConversation = (st['lastConversation'] ?? '').toString();
+      accessibilityCapturedCount = (st['totalCaptured'] as int?) ?? 0;
+    }
+    final pending =
+        await PhoneZaloListenerService.instance.drainAccessibilityMessages();
+    if (pending.isNotEmpty) {
+      await _handleAccessibilityMessages(pending);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    await PhoneZaloListenerService.instance.openAccessibilitySettings();
+  }
+
+  Future<bool> openZaloAppNative() async {
+    return PhoneZaloListenerService.instance.openZaloApp();
+  }
+
+  Future<void> setAccessibilityCaptureEnabled(bool enabled) async {
+    accessibilityCaptureEnabled = enabled;
+    await PhoneZaloListenerService.instance
+        .setAccessibilityCaptureEnabled(enabled);
+    notifyListeners();
+  }
+
+  Future<void> scanLocalZaloFiles() async {
+    if (isScanningLocalZaloFiles) return;
+    isScanningLocalZaloFiles = true;
+    notifyListeners();
+    try {
+      localZaloFiles = await PhoneZaloListenerService.instance
+          .scanLocalZaloFiles(maxFiles: 150);
+    } finally {
+      isScanningLocalZaloFiles = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleAccessibilityMessages(
+      List<Map<String, dynamic>> items) async {
+    if (items.isEmpty) return;
+    final added = <ZaloMessage>[];
+    for (final raw in items) {
+      final targetName = (raw['targetName'] ?? '').toString().trim();
+      final text = (raw['text'] ?? '').toString().trim();
+      if (targetName.isEmpty || text.isEmpty) continue;
+      final sender = (raw['sender'] ?? targetName).toString().trim();
+      final timeLabel = (raw['timeLabel'] ?? '').toString().trim();
+      final isSelf = raw['isSelf'] == true;
+      final tsMs = (raw['capturedAtMs'] as int?) ??
+          DateTime.now().millisecondsSinceEpoch;
+      final attName = (raw['attachmentName'] ?? '').toString().trim();
+      final attPath = (raw['attachmentPath'] ?? '').toString().trim();
+
+      final atts = <ZaloAttachment>[];
+      if (attName.isNotEmpty) {
+        atts.add(ZaloAttachment(
+          name: attName,
+          url: '',
+          localPath: attPath,
+        ));
+      }
+
+      final msg = ZaloMessage(
+        id: 'a11y_${tsMs}_${text.hashCode.abs()}',
+        targetName: targetName,
+        sender: sender.isNotEmpty ? sender : targetName,
+        text: text,
+        timeLabel: timeLabel,
+        isSelf: isSelf,
+        attachments: atts,
+        capturedAt: DateTime.fromMillisecondsSinceEpoch(tsMs),
+      );
+      final sig = MessageFilterService.contentSignature(msg);
+      if (_messageSignatures.contains(sig)) continue;
+      _messageSignatures.add(sig);
+      _processedMessageIds.add('${msg.targetName}::${msg.id}');
+      added.add(msg);
+      accessibilityLastConversation = targetName;
+    }
+
+    if (added.isNotEmpty) {
+      accessibilityCapturedCount += added.length;
+      messages.addAll(added);
+      _trimMessagesBalanced();
+      await _vault.appendMessages(added);
+      await _storage.saveMessages(messages);
+      notifyListeners();
+    }
+  }
+
+  Future<bool> sendNativeQuickReply(String targetName, String text) async {
+    final cleanTarget = targetName.trim();
+    final cleanText = text.trim();
+    if (cleanTarget.isEmpty || cleanText.isEmpty) return false;
+    final sent = await PhoneZaloListenerService.instance.sendQuickReply(
+      title: cleanTarget,
+      text: cleanText,
+    );
+    if (sent) {
+      final now = DateTime.now();
+      final msg = ZaloMessage(
+        id: 'native_out_${now.millisecondsSinceEpoch}',
+        targetName: cleanTarget,
+        sender: 'Tôi',
+        text: cleanText,
+        timeLabel:
+            '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
+        isSelf: true,
+        capturedAt: now,
+      );
+      messages.add(msg);
+      _trimMessagesBalanced();
+      await _vault.appendMessages([msg]);
+      await _storage.saveMessages(messages);
+      notifyListeners();
+    }
+    return sent;
+  }
+
+  Future<void> analyzeLocalZaloFile(
+    Map<String, dynamic> fileInfo, {
+    String targetName = 'Tệp Zalo máy',
+  }) async {
+    final path = (fileInfo['path'] ?? '').toString().trim();
+    final name = (fileInfo['name'] ?? '').toString().trim();
+    if (path.isEmpty || name.isEmpty) return;
+    try {
+      final f = File(path);
+      if (!await f.exists()) return;
+      final size = await f.length();
+      if (size <= 0 || size > 25 * 1024 * 1024) {
+        statusLog = 'Tệp "$name" vượt giới hạn 25MB hoặc rỗng.';
+        notifyListeners();
+        return;
+      }
+      final bytes = await f.readAsBytes();
+      await analyzeFileBytes(
+        fileName: name,
+        bytes: bytes,
+        targetName: targetName,
+        sender: 'Tệp trên máy',
+        allowAutoReply: false,
+      );
+    } catch (e) {
+      statusLog = 'Không thể đọc tệp "$name": $e';
+      notifyListeners();
     }
   }
 
@@ -530,8 +697,8 @@ class AppController extends ChangeNotifier {
       await _vault.appendMessages(cleanLegacy);
     }
     final vaultHot = await _vault.loadRecentHotMessages(
-      perTargetLimit: 60,
-      totalMax: 1500,
+      perTargetLimit: 300,
+      totalMax: 6000,
     );
     messages = vaultHot.isNotEmpty ? vaultHot : cleanLegacy;
     vaultStats = await _vault.getStats();
@@ -630,7 +797,10 @@ class AppController extends ChangeNotifier {
       onQuickControlsChanged: (st) => unawaited(_applyQuickControlsFromNative(st)),
       onOpenQuickTarget: _handleOpenQuickTarget,
       onNativeAlertAction: _handleNativeAlertAction,
+      onAccessibilityMessages: (items) =>
+          unawaited(_handleAccessibilityMessages(items)),
     );
+    unawaited(refreshAccessibilityStatus());
     await PhoneZaloListenerService.instance.syncQuickControls(
       autoReplyPaused: settings.globalAutoReplyPaused,
     );
@@ -700,7 +870,7 @@ class AppController extends ChangeNotifier {
       }
     }
     currentTabIndex = index;
-    if (index == 4 && unreadNotificationCount > 0) {
+    if (index == 5 && unreadNotificationCount > 0) {
       unawaited(markAllNotificationsRead());
     }
     notifyListeners();
@@ -718,7 +888,7 @@ class AppController extends ChangeNotifier {
       targetName: targetName,
       content: detail,
       createdAt: DateTime.now(),
-      isRead: currentTabIndex == 4,
+      isRead: currentTabIndex == 5,
     );
     notificationLogs = [entry, ...notificationLogs];
     if (notificationLogs.length > 200) {
@@ -744,7 +914,7 @@ class AppController extends ChangeNotifier {
       triggerSummary: triggerSummary,
       usedApiName: usedApiName,
       createdAt: DateTime.now(),
-      isRead: currentTabIndex == 4,
+      isRead: currentTabIndex == 5,
     );
     notificationLogs = [entry, ...notificationLogs];
     if (notificationLogs.length > 200) {
@@ -2667,9 +2837,7 @@ class AppController extends ChangeNotifier {
       unawaited(_localSearch.indexMessages(usefulPhoneMsgs));
       unawaited(_maybeAutoLearnPersonaFromLocal(target));
       messages = [...messages, ...usefulPhoneMsgs];
-      if (messages.length > 1500) {
-        messages = messages.sublist(messages.length - 1500);
-      }
+      _trimMessagesBalanced();
       await _storage.saveMessages(messages);
     }
     if (target.isSharedSource && settings.pauseZaloWebForPhoneNotif) {
@@ -2816,9 +2984,7 @@ class AppController extends ChangeNotifier {
             unawaited(_vault.appendMessages([selfMsg]));
             unawaited(_localSearch.indexMessages([selfMsg]));
             messages = [...messages, selfMsg];
-            if (messages.length > 1500) {
-              messages = messages.sublist(messages.length - 1500);
-            }
+            _trimMessagesBalanced();
             await _storage.saveMessages(messages);
           }
         }
@@ -2988,9 +3154,7 @@ class AppController extends ChangeNotifier {
           unawaited(_vault.appendMessages([selfMsg]));
           unawaited(_localSearch.indexMessages([selfMsg]));
           messages = [...messages, selfMsg];
-          if (messages.length > 1500) {
-            messages = messages.sublist(messages.length - 1500);
-          }
+          _trimMessagesBalanced();
           await _storage.saveMessages(messages);
           final triggerSummary = batch
               .map((m) => '${m.sender}: ${m.text}')
@@ -3043,6 +3207,14 @@ class AppController extends ChangeNotifier {
           );
           statusLog =
               'Thông báo Zalo hết hạn, đã chuyển sang gửi qua Zalo Web cho "${target.name}".';
+          if (sharedBundle.shareableFiles.isNotEmpty) {
+            unawaited(_sendAttachedFilesForReplies(
+              target,
+              phoneReplies,
+              sharedBundle.shareableFiles,
+              incomingMessages: batch,
+            ));
+          }
         } else {
           await logError(
             'Chưa gửi được trả lời nhanh qua Zalo máy',
@@ -3290,9 +3462,7 @@ class AppController extends ChangeNotifier {
       unawaited(_localSearch.indexMessages(newMessages));
       unawaited(_maybeAutoLearnPersonaFromLocal(target));
       messages = [...messages, ...newMessages];
-      if (messages.length > 1500) {
-        messages = messages.sublist(messages.length - 1500);
-      }
+      _trimMessagesBalanced();
       await _storage.saveMessages(messages);
     }
 
@@ -3637,7 +3807,12 @@ class AppController extends ChangeNotifier {
             repliesToSend.first.quoteMessageId.isEmpty;
 
         var sentViaPhoneNotif = false;
-        if (isSinglePlainReply && settings.phoneNotifListenerEnabled) {
+        final webActiveOnScreen = _webController != null &&
+            !isAppInBackground &&
+            !settings.pauseZaloWebForPhoneNotif;
+        if (!webActiveOnScreen &&
+            isSinglePlainReply &&
+            settings.phoneNotifListenerEnabled) {
           sentViaPhoneNotif =
               await PhoneZaloListenerService.instance.sendQuickReply(
             key: '',
@@ -5428,11 +5603,20 @@ class AppController extends ChangeNotifier {
   }) async {
     final docs = <_ShareableDoc>[];
     final seenIds = <String>{};
+    final seenFileKeys = <String>{};
+    bool tryAddDoc(String id, _ShareableDoc doc) {
+      final nameKey = doc.fileName.trim().toLowerCase();
+      final pathKey = doc.localPath.trim().toLowerCase();
+      if (!seenIds.add(id)) return false;
+      if (nameKey.isNotEmpty && !seenFileKeys.add('n:$nameKey')) return false;
+      if (pathKey.isNotEmpty && !seenFileKeys.add('p:$pathKey')) return false;
+      docs.add(doc);
+      return true;
+    }
     for (final r in replies) {
       for (final id in r.attachFileIds) {
         final doc = shareableFiles[id];
-        if (doc != null && seenIds.add(id)) {
-          docs.add(doc);
+        if (doc != null && tryAddDoc(id, doc)) {
           if (docs.length >= 2) break;
         }
       }
@@ -5469,8 +5653,7 @@ class AppController extends ChangeNotifier {
           ..sort((a, b) => b.totalScore.compareTo(a.totalScore));
         // BẮT BUỘC có độ khớp nội dung thực sự (rawScore >= 1.5) — KHÔNG bao giờ gửi bừa file không liên quan!
         for (final item in scored) {
-          if (item.rawScore >= 1.5 && seenIds.add(item.id)) {
-            docs.add(item.doc);
+          if (item.rawScore >= 1.5 && tryAddDoc(item.id, item.doc)) {
             if (docs.length >= 2) break;
           }
         }
@@ -5478,17 +5661,32 @@ class AppController extends ChangeNotifier {
     }
     if (docs.isEmpty) return;
 
+    // Chống gửi trùng cùng 1 tệp cho cùng 1 nhóm trong vòng 60 giây
+    final now = DateTime.now();
+    _recentSentFilesByKey.removeWhere((_, ts) => now.difference(ts).inSeconds > 120);
+    final freshDocs = <_ShareableDoc>[];
+    for (final d in docs) {
+      final k = '${target.name.trim().toLowerCase()}||${d.fileName.trim().toLowerCase()}';
+      final lastTs = _recentSentFilesByKey[k];
+      if (lastTs != null && now.difference(lastTs).inSeconds < 60) {
+        continue;
+      }
+      _recentSentFilesByKey[k] = now;
+      freshDocs.add(d);
+    }
+    if (freshDocs.isEmpty) return;
+
     // Khi app đang chạy ẩn hoặc Zalo Web đang tạm ngắt -> thử gửi ngầm bằng Headless WebView; nếu chưa đăng nhập Zalo Web -> báo thông báo 1 chạm gửi thẳng qua app Zalo Android
     if (isAppInBackground ||
         settings.pauseZaloWebForPhoneNotif ||
         _webController == null) {
-      unawaited(_enqueueHeadlessFileSend(target, docs));
+      unawaited(_enqueueHeadlessFileSend(target, freshDocs));
       return;
     }
 
-    // Đợi tin nhắn chữ gửi xong trước khi gửi file đính kèm
-    await Future.delayed(const Duration(milliseconds: 1600));
-    await _executeSendDocsNow(target, docs);
+    // Đợi tin nhắn chữ gửi xong hoàn toàn trước khi gửi file đính kèm
+    await Future.delayed(const Duration(milliseconds: 2400));
+    await _executeSendDocsNow(target, freshDocs);
   }
 
   Future<void> toggleGlobalAutoReplyPaused() async {
@@ -7102,6 +7300,29 @@ class AppController extends ChangeNotifier {
     return removed;
   }
 
+  /// Giữ tối đa [maxTotal] tin nhắn trong RAM và cân bằng tối đa [maxPerTarget] tin/nhóm
+  /// để nhóm nhiều tin không đẩy mất lịch sử cũ của nhóm ít tin hơn.
+  void _trimMessagesBalanced({int maxPerTarget = 400, int maxTotal = 6000}) {
+    if (messages.length <= maxTotal) return;
+    final byTarget = <String, List<ZaloMessage>>{};
+    for (final m in messages) {
+      final key = m.targetName.trim().toLowerCase();
+      byTarget.putIfAbsent(key, () => <ZaloMessage>[]).add(m);
+    }
+    final kept = <ZaloMessage>[];
+    for (final list in byTarget.values) {
+      if (list.length > maxPerTarget) {
+        kept.addAll(list.sublist(list.length - maxPerTarget));
+      } else {
+        kept.addAll(list);
+      }
+    }
+    kept.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+    messages = kept.length > maxTotal
+        ? kept.sublist(kept.length - maxTotal)
+        : kept;
+  }
+
   void stopHistoryBackfill() {
     if (!isBackfillingHistory) return;
     _cancelBackfillRequested = true;
@@ -7200,7 +7421,7 @@ class AppController extends ChangeNotifier {
 
   Future<({int newFiles, int skipped})> syncOldMessagesAndFilesFromHistory({
     int maxFilesPerRun = 40,
-    int maxMsgsPerGroup = 150,
+    int maxMsgsPerGroup = 350,
   }) async {
     if (isBackfillingHistory) {
       return (newFiles: 0, skipped: 0);
@@ -7249,7 +7470,7 @@ class AppController extends ChangeNotifier {
               ),
             );
             await _backfillJsCompleter!.future.timeout(
-              const Duration(seconds: 45),
+              const Duration(seconds: 120),
               onTimeout: () {},
             );
             await Future.delayed(const Duration(milliseconds: 500));
@@ -7817,9 +8038,7 @@ class AppController extends ChangeNotifier {
         unawaited(_vault.appendMessages([selfMsg]));
         unawaited(_localSearch.indexMessages([selfMsg]));
         messages = [...messages, selfMsg];
-        if (messages.length > 1500) {
-          messages = messages.sublist(messages.length - 1500);
-        }
+        _trimMessagesBalanced();
         await _storage.saveMessages(messages);
       }
       await logAutoReply(

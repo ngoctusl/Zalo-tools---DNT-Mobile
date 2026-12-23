@@ -147,12 +147,40 @@ def configure_android():
             content = content.replace("    </application>", provider_xml, 1)
         xml_dir = ROOT / "android/app/src/main/res/xml"
         xml_dir.mkdir(parents=True, exist_ok=True)
+        if "ZaloAccessibilityService" not in content:
+            a11y_xml = (
+                '        <service\n'
+                '            android:name=".ZaloAccessibilityService"\n'
+                '            android:label="Zalo Tools - Đọc lịch sử Zalo"\n'
+                '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"\n'
+                '            android:exported="false">\n'
+                '            <intent-filter>\n'
+                '                <action android:name="android.accessibilityservice.AccessibilityService" />\n'
+                '            </intent-filter>\n'
+                '            <meta-data\n'
+                '                android:name="android.accessibilityservice"\n'
+                '                android:resource="@xml/zalo_accessibility_config" />\n'
+                '        </service>\n'
+                '    </application>'
+            )
+            content = content.replace("    </application>", a11y_xml, 1)
         (xml_dir / "file_paths.xml").write_text(
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
             '    <cache-path name="shared_cache" path="." />\n'
             '    <files-path name="shared_files" path="." />\n'
             '</paths>\n',
+            encoding="utf-8",
+        )
+        (xml_dir / "zalo_accessibility_config.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"\n'
+            '    android:packageNames="com.zing.zalo,com.zing.zalo.beta"\n'
+            '    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeViewScrolled"\n'
+            '    android:accessibilityFeedbackType="feedbackGeneric"\n'
+            '    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"\n'
+            '    android:canRetrieveWindowContent="true"\n'
+            '    android:notificationTimeout="300" />\n',
             encoding="utf-8",
         )
         manifest_path.write_text(content, encoding="utf-8")
@@ -369,6 +397,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import java.lang.ref.WeakReference
 import java.util.Locale
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -382,8 +411,24 @@ class MainActivity : FlutterActivity() {{
         private val pendingNotifs = ArrayDeque<Map<String, Any?>>()
         @Volatile
         private var pendingOpenTarget: String? = null
+        @Volatile
+        private var activeMainActivityRef: WeakReference<MainActivity>? = null
 
         fun isFlutterAttached(): Boolean = zaloNotifChannel != null
+
+        fun enqueueTtsFromNative(
+            text: String,
+            volume: Float,
+            speechRate: Float,
+            streamName: String,
+            boostDb: Int,
+            maxStreamVolume: Boolean
+        ): Boolean {{
+            val act = activeMainActivityRef?.get() ?: return false
+            if (act.isFinishing || act.isDestroyed) return false
+            act.speakViaNativeTts(text, volume, speechRate, streamName, boostDb, maxStreamVolume)
+            return true
+        }}
 
         fun dispatchQuickControlsChanged(context: Context) {{
             val payload = mapOf(
@@ -430,6 +475,15 @@ class MainActivity : FlutterActivity() {{
                         pendingOpenTarget = null
                     }} catch (_: Exception) {{}}
                 }}
+            }}
+        }}
+
+        fun dispatchAccessibilityMessages(items: List<Map<String, Any?>>) {{
+            if (items.isEmpty()) return
+            mainHandler.post {{
+                try {{
+                    zaloNotifChannel?.invokeMethod("onAccessibilityMessages", items)
+                }} catch (_: Exception) {{}}
             }}
         }}
 
@@ -549,6 +603,10 @@ class MainActivity : FlutterActivity() {{
 
     private fun playNextTtsInQueue() {{
         if (isTtsSpeaking) return
+        if (ZaloNotificationListenerService.isBgSpeaking) {{
+            mainHandler.postDelayed({{ playNextTtsInQueue() }}, 350L)
+            return
+        }}
         val item = ttsQueue.pollFirst() ?: return
         val ttsEngine = nativeTts
         if (ttsEngine == null || !nativeTtsReady) {{
@@ -768,6 +826,7 @@ class MainActivity : FlutterActivity() {{
 
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
+        activeMainActivityRef = WeakReference(this)
         handleQuickLaunchIntent(intent)
     }}
 
@@ -800,6 +859,9 @@ class MainActivity : FlutterActivity() {{
     }}
 
     override fun onDestroy() {{
+        if (activeMainActivityRef?.get() === this) {{
+            activeMainActivityRef = null
+        }}
         cleanupTtsPlayback()
         try {{
             nativeTts?.stop()
@@ -1515,6 +1577,41 @@ class MainActivity : FlutterActivity() {{
                     ZaloKeepAliveService.refreshNotification(this)
                     result.success(true)
                 }}
+                "isAccessibilityEnabled" -> {{
+                    result.success(ZaloAccessibilityService.isServiceEnabled(this))
+                }}
+                "openAccessibilitySettings" -> {{
+                    result.success(ZaloAccessibilityService.openAccessibilitySettings(this))
+                }}
+                "openZaloApp" -> {{
+                    result.success(ZaloAccessibilityService.openZaloApp(this))
+                }}
+                "setAccessibilityCaptureEnabled" -> {{
+                    val en = call.argument<Boolean>("enabled") ?: true
+                    ZaloAccessibilityService.captureEnabled = en
+                    result.success(true)
+                }}
+                "getAccessibilityStatus" -> {{
+                    result.success(
+                        mapOf(
+                            "enabled" to ZaloAccessibilityService.isServiceEnabled(this),
+                            "running" to ZaloAccessibilityService.isRunning,
+                            "captureEnabled" to ZaloAccessibilityService.captureEnabled,
+                            "lastConversation" to ZaloAccessibilityService.lastActiveConversation,
+                            "totalCaptured" to ZaloAccessibilityService.totalCapturedCount
+                        )
+                    )
+                }}
+                "drainAccessibilityMessages" -> {{
+                    result.success(ZaloAccessibilityService.drainCapturedMessages())
+                }}
+                "scanLocalZaloFiles" -> {{
+                    val maxFiles = call.argument<Int>("maxFiles") ?: 120
+                    Thread {{
+                        val files = ZaloAccessibilityService.scanLocalZaloFiles(maxFiles)
+                        mainHandler.post {{ result.success(files) }}
+                    }}.start()
+                }}
                 "isVoiceTempMuted" -> {{
                     result.success(ZaloKeepAliveService.isVoiceTempMuted(this))
                 }}
@@ -2177,6 +2274,8 @@ import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -2235,6 +2334,8 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     companion object {{
         @Volatile
         private var activeInstance: ZaloNotificationListenerService? = null
+        @Volatile
+        var isBgSpeaking: Boolean = false
         private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
         private val replyByKey = ConcurrentHashMap<String, CachedReply>()
         private val replyByTitle = ConcurrentHashMap<String, CachedReply>()
@@ -2771,9 +2872,31 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         initTtsIfNeeded()
     }}
 
+    private data class BgTtsItem(
+        val text: String,
+        val volume: Float,
+        val streamName: String,
+        val speechRate: Float,
+        val boostDb: Int,
+        val maxStreamVolume: Boolean
+    )
+
+    private val bgTtsHandler = Handler(Looper.getMainLooper())
+    private val bgTtsQueue = java.util.ArrayDeque<BgTtsItem>()
+    private var bgCurrentText: String = ""
+    private var bgTtsWatchdog: Runnable? = null
+
     override fun onListenerDisconnected() {{
         super.onListenerDisconnected()
         if (activeInstance === this) activeInstance = null
+        bgTtsHandler.post {{
+            bgTtsQueue.clear()
+            bgTtsWatchdog?.let {{ bgTtsHandler.removeCallbacks(it) }}
+            bgTtsWatchdog = null
+            isBgSpeaking = false
+            bgCurrentText = ""
+            cleanupBgPlayback()
+        }}
         try {{
             tts?.stop()
             tts?.shutdown()
@@ -2790,6 +2913,7 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
                     try {{
                         tts?.language = Locale("vi", "VN")
                         ttsReady = true
+                        bgTtsHandler.post {{ playNextBgTts() }}
                     }} catch (_: Exception) {{}}
                 }}
             }}
@@ -2828,6 +2952,17 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
         }}
     }}
 
+    private fun finishBgTtsAndAdvance() {{
+        bgTtsWatchdog?.let {{ bgTtsHandler.removeCallbacks(it) }}
+        bgTtsWatchdog = null
+        cleanupBgPlayback()
+        isBgSpeaking = false
+        bgCurrentText = ""
+        if (bgTtsQueue.isNotEmpty()) {{
+            bgTtsHandler.postDelayed({{ playNextBgTts() }}, 400L)
+        }}
+    }}
+
     private fun speakNative(
         text: String,
         volume: Float,
@@ -2838,33 +2973,97 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
     ) {{
         val clean = normalizeVietnameseForTts(text)
         if (clean.isEmpty()) return
-        initTtsIfNeeded()
-        if (!ttsReady) return
+        // Prefer MainActivity's unified FIFO TTS queue when alive and bg queue is idle
+        // so incoming message TTS and "Đã trả lời..." TTS strictly play sequentially.
+        if (!isBgSpeaking && bgTtsQueue.isEmpty() && MainActivity.enqueueTtsFromNative(
+                clean, volume, speechRate, streamName, boostDb, maxStreamVolume
+            )
+        ) {{
+            return
+        }}
+        bgTtsHandler.post {{
+            if (clean == bgCurrentText || bgTtsQueue.peekLast()?.text == clean) {{
+                return@post
+            }}
+            while (bgTtsQueue.size >= 6) {{
+                bgTtsQueue.pollFirst()
+            }}
+            bgTtsQueue.addLast(
+                BgTtsItem(clean, volume, streamName, speechRate, boostDb, maxStreamVolume)
+            )
+            initTtsIfNeeded()
+            if (ttsReady && !isBgSpeaking) {{
+                playNextBgTts()
+            }}
+        }}
+    }}
+
+    private fun playNextBgTts() {{
+        if (isBgSpeaking) return
+        val item = bgTtsQueue.pollFirst() ?: return
+        val ttsEngine = tts
+        if (ttsEngine == null || !ttsReady) {{
+            bgTtsQueue.addFirst(item)
+            return
+        }}
+        isBgSpeaking = true
+        bgCurrentText = item.text
+        val wd = Runnable {{
+            if (isBgSpeaking) {{
+                finishBgTtsAndAdvance()
+            }}
+        }}
+        bgTtsWatchdog?.let {{ bgTtsHandler.removeCallbacks(it) }}
+        bgTtsWatchdog = wd
+        bgTtsHandler.postDelayed(wd, 45000L)
+
         try {{
             cleanupBgPlayback()
-            val (usage, streamType) = when (streamName.lowercase()) {{
+            val (usage, streamType) = when (item.streamName.lowercase()) {{
                 "media", "music" -> Pair(AudioAttributes.USAGE_MEDIA, AudioManager.STREAM_MUSIC)
                 "notification", "ring" -> Pair(AudioAttributes.USAGE_NOTIFICATION, AudioManager.STREAM_NOTIFICATION)
                 else -> Pair(AudioAttributes.USAGE_ALARM, AudioManager.STREAM_ALARM)
             }}
-            val safeVol = volume.coerceIn(0.1f, 1.0f)
-            val safeBoost = boostDb.coerceIn(0, 15)
+            val safeVol = item.volume.coerceIn(0.1f, 1.0f)
+            val safeBoost = item.boostDb.coerceIn(0, 15)
             val attrs = AudioAttributes.Builder()
                 .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
-            tts?.setAudioAttributes(attrs)
-            tts?.setSpeechRate((speechRate * 2.0f).coerceIn(0.5f, 1.8f))
+            ttsEngine.setAudioAttributes(attrs)
+            ttsEngine.setSpeechRate((item.speechRate * 2.0f).coerceIn(0.5f, 1.8f))
             val directGain = (safeVol * safeVol).coerceIn(0.02f, 1.0f)
             val params = Bundle()
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, directGain)
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
 
             val fallback = {{
-                try {{ tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "zalo_bg_${{System.currentTimeMillis()}}") }} catch (_: Exception) {{}}
+                val fbId = "zalo_bg_fb_${{System.currentTimeMillis()}}"
+                try {{
+                    ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
+                        override fun onStart(utteranceId: String?) {{}}
+                        override fun onDone(utteranceId: String?) {{
+                            if (utteranceId == fbId) {{
+                                bgTtsHandler.post {{ finishBgTtsAndAdvance() }}
+                            }}
+                        }}
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {{
+                            if (utteranceId == fbId) {{
+                                bgTtsHandler.post {{ finishBgTtsAndAdvance() }}
+                            }}
+                        }}
+                    }})
+                    val r = ttsEngine.speak(item.text, TextToSpeech.QUEUE_ADD, params, fbId)
+                    if (r != TextToSpeech.SUCCESS) {{
+                        bgTtsHandler.post {{ finishBgTtsAndAdvance() }}
+                    }}
+                }} catch (_: Exception) {{
+                    bgTtsHandler.post {{ finishBgTtsAndAdvance() }}
+                }}
             }}
 
-            if (safeBoost <= 0 && !maxStreamVolume) {{
+            if (safeBoost <= 0 && !item.maxStreamVolume) {{
                 fallback()
                 return
             }}
@@ -2872,75 +3071,81 @@ class ZaloNotificationListenerService : NotificationListenerService() {{
             val uttId = "zalo_bg_wav_${{System.currentTimeMillis()}}"
             val wavFile = File(cacheDir, "$uttId.wav")
             bgWavFile = wavFile
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
+            ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {{
                 override fun onStart(utteranceId: String?) {{}}
                 override fun onDone(utteranceId: String?) {{
                     if (utteranceId != uttId) return
                     if (!wavFile.exists() || wavFile.length() < 64L) {{
-                        fallback()
+                        bgTtsHandler.post {{ fallback() }}
                         return
                     }}
-                    try {{
-                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                        if (am != null) {{
-                            if (maxStreamVolume) {{
+                    bgTtsHandler.post {{
+                        try {{
+                            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            if (am != null) {{
+                                if (item.maxStreamVolume) {{
+                                    try {{
+                                        bgSavedStreamType = streamType
+                                        bgSavedStreamVol = am.getStreamVolume(streamType)
+                                        val maxV = am.getStreamMaxVolume(streamType)
+                                        val targetStreamVol = Math.round(maxV * safeVol).coerceIn(1, maxV)
+                                        am.setStreamVolume(streamType, targetStreamVol, 0)
+                                    }} catch (_: Exception) {{}}
+                                }}
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                        .setAudioAttributes(attrs)
+                                        .build()
+                                    bgFocusReq = req
+                                    try {{ am.requestAudioFocus(req) }} catch (_: Exception) {{}}
+                                }}
+                            }}
+                            val mp = MediaPlayer()
+                            bgMediaPlayer = mp
+                            mp.setAudioAttributes(attrs)
+                            mp.setDataSource(wavFile.absolutePath)
+                            val mpGain = if (item.maxStreamVolume) 1.0f else (safeVol * safeVol).coerceIn(0.02f, 1.0f)
+                            mp.setVolume(mpGain, mpGain)
+                            mp.setOnCompletionListener {{ bgTtsHandler.post {{ finishBgTtsAndAdvance() }} }}
+                            mp.setOnErrorListener {{ _, _, _ ->
+                                bgTtsHandler.post {{ finishBgTtsAndAdvance() }}
+                                true
+                            }}
+                            mp.prepare()
+                            val effectiveBoost = if (safeBoost > 0 && safeVol >= 0.75f) Math.round(safeBoost * ((safeVol - 0.75f) / 0.25f)) else 0
+                            if (effectiveBoost > 0) {{
                                 try {{
-                                    bgSavedStreamType = streamType
-                                    bgSavedStreamVol = am.getStreamVolume(streamType)
-                                    val maxV = am.getStreamMaxVolume(streamType)
-                                    val targetStreamVol = Math.round(maxV * safeVol).coerceIn(1, maxV)
-                                    am.setStreamVolume(streamType, targetStreamVol, 0)
+                                    val le = LoudnessEnhancer(mp.audioSessionId)
+                                    le.setTargetGain(effectiveBoost * 100)
+                                    le.enabled = true
+                                    bgLoudness = le
                                 }} catch (_: Exception) {{}}
                             }}
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                                    .setAudioAttributes(attrs)
-                                    .build()
-                                bgFocusReq = req
-                                try {{ am.requestAudioFocus(req) }} catch (_: Exception) {{}}
-                            }}
-                        }}
-                        val mp = MediaPlayer()
-                        bgMediaPlayer = mp
-                        mp.setAudioAttributes(attrs)
-                        mp.setDataSource(wavFile.absolutePath)
-                        val mpGain = if (maxStreamVolume) 1.0f else (safeVol * safeVol).coerceIn(0.02f, 1.0f)
-                        mp.setVolume(mpGain, mpGain)
-                        mp.setOnCompletionListener {{ cleanupBgPlayback() }}
-                        mp.setOnErrorListener {{ _, _, _ ->
+                            mp.start()
+                        }} catch (_: Exception) {{
                             cleanupBgPlayback()
-                            true
+                            fallback()
                         }}
-                        mp.prepare()
-                        val effectiveBoost = if (safeBoost > 0 && safeVol >= 0.75f) Math.round(safeBoost * ((safeVol - 0.75f) / 0.25f)) else 0
-                        if (effectiveBoost > 0) {{
-                            try {{
-                                val le = LoudnessEnhancer(mp.audioSessionId)
-                                le.setTargetGain(effectiveBoost * 100)
-                                le.enabled = true
-                                bgLoudness = le
-                            }} catch (_: Exception) {{}}
-                        }}
-                        mp.start()
-                    }} catch (_: Exception) {{
-                        cleanupBgPlayback()
-                        fallback()
                     }}
                 }}
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {{
                     if (utteranceId == uttId) {{
-                        cleanupBgPlayback()
-                        fallback()
+                        bgTtsHandler.post {{
+                            cleanupBgPlayback()
+                            fallback()
+                        }}
                     }}
                 }}
             }})
-            val res = tts?.synthesizeToFile(clean, params, wavFile, uttId)
+            val res = ttsEngine.synthesizeToFile(item.text, params, wavFile, uttId)
             if (res != TextToSpeech.SUCCESS) {{
                 cleanupBgPlayback()
                 fallback()
             }}
-        }} catch (_: Exception) {{}}
+        }} catch (_: Exception) {{
+            finishBgTtsAndAdvance()
+        }}
     }}
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {{
@@ -5228,7 +5433,352 @@ class ZaloBubbleActivity : Activity() {{
 }}
 """
     (target.parent / "ZaloBubbleActivity.kt").write_text(bubble_kt, encoding="utf-8")
-    print("[OK] Generated ZaloNotificationListenerService.kt, ZaloKeepAliveService.kt and ZaloBubbleActivity.kt")
+
+    a11y_kt = f"""package {pkg_name}
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Environment
+import android.provider.Settings
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+class ZaloAccessibilityService : AccessibilityService() {{
+    companion object {{
+        @Volatile
+        var isRunning: Boolean = false
+        @Volatile
+        var captureEnabled: Boolean = true
+        @Volatile
+        var lastActiveConversation: String = ""
+        @Volatile
+        var totalCapturedCount: Int = 0
+
+        private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
+        private val pendingCaptured = ArrayDeque<Map<String, Any?>>()
+        private val recentDedup = ConcurrentHashMap<String, Long>()
+        private val dedupTtlMs = 20L * 60L * 1000L
+
+        private val ignoredHeaders = setOf(
+            "tin nhắn", "danh bạ", "khám phá", "nhật ký", "cá nhân", "tìm kiếm",
+            "zalo", "đang hoạt động", "truy cập", "vừa mới truy cập", "thành viên",
+            "tất cả", "chưa đọc", "phân loại", "cloud của tôi", "my cloud"
+        )
+
+        private val ignoredBubbleTexts = setOf(
+            "nhập tin nhắn", "tin nhắn", "đã gửi", "đã nhận", "đã xem", "trả lời",
+            "chuyển tiếp", "thu hồi", "sao chép", "xóa", "ghim", "thích", "gửi",
+            "hình ảnh", "nhãn dán", "ghi âm", "cuộc gọi thoại", "cuộc gọi video",
+            "nhấn để tải", "đang tải", "mở", "xem thêm", "hôm nay", "hôm qua"
+        )
+
+        private val timeOnlyRegex = Regex("^\\\\d{{1,2}}:\\\\d{{2}}(\\\\s*(AM|PM|SA|CH))?$", RegexOption.IGNORE_CASE)
+        private val dateOnlyRegex = Regex("^(\\\\d{{1,2}}/\\\\d{{1,2}}(/\\\\d{{2,4}})?|T[2-7]|CN|Thứ\\\\s+[2-7]|Chủ\\\\s+nhật).*$", RegexOption.IGNORE_CASE)
+        private val fileExtRegex = Regex("([^\\\\n/\\\\\\\\:*?\\"<>|]{{2,140}}\\\\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv))", RegexOption.IGNORE_CASE)
+
+        fun isServiceEnabled(context: Context): Boolean {{
+            return try {{
+                val expected = ComponentName(context, ZaloAccessibilityService::class.java).flattenToString()
+                val expectedShort = "${{context.packageName}}/.ZaloAccessibilityService"
+                val enabled = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: return false
+                enabled.split(':').any {{
+                    val item = it.trim()
+                    item.equals(expected, ignoreCase = true) || item.equals(expectedShort, ignoreCase = true)
+                }}
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun openAccessibilitySettings(context: Context): Boolean {{
+            return try {{
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun openZaloApp(context: Context): Boolean {{
+            return try {{
+                val pm = context.packageManager
+                val launch = pm.getLaunchIntentForPackage("com.zing.zalo")
+                    ?: pm.getLaunchIntentForPackage("com.zing.zalo.beta")
+                    ?: return false
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+                true
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
+        fun drainCapturedMessages(): List<Map<String, Any?>> {{
+            return synchronized(pendingCaptured) {{
+                val copy = pendingCaptured.toList()
+                pendingCaptured.clear()
+                copy
+            }}
+        }}
+
+        private fun findMatchingLocalZaloFile(fileName: String): String {{
+            val clean = fileName.trim().lowercase()
+            if (clean.isEmpty()) return ""
+            val root = Environment.getExternalStorageDirectory() ?: return ""
+            val dirs = listOf(
+                File(root, "Download/Zalo"),
+                File(root, "zalo/file"),
+                File(root, "zalo/download"),
+                File(root, "Documents/Zalo")
+            )
+            for (d in dirs) {{
+                if (!d.exists() || !d.isDirectory) continue
+                val exact = File(d, fileName.trim())
+                if (exact.exists() && exact.isFile && exact.length() > 0L) {{
+                    return exact.absolutePath
+                }}
+                val list = d.listFiles() ?: continue
+                for (f in list) {{
+                    if (!f.isFile || f.length() <= 0L) continue
+                    if (f.name.lowercase() == clean) return f.absolutePath
+                }}
+            }}
+            return ""
+        }}
+
+        fun scanLocalZaloFiles(maxFiles: Int = 120): List<Map<String, Any?>> {{
+            val out = mutableListOf<Map<String, Any?>>()
+            val seenPaths = HashSet<String>()
+            val root = Environment.getExternalStorageDirectory() ?: return out
+            val scanDirs = listOf(
+                Pair(File(root, "Download/Zalo"), "Tài liệu"),
+                Pair(File(root, "zalo/file"), "Tài liệu"),
+                Pair(File(root, "zalo/download"), "Tài liệu"),
+                Pair(File(root, "Pictures/Zalo"), "Ảnh"),
+                Pair(File(root, "DCIM/Zalo"), "Ảnh"),
+                Pair(File(root, "Movies/Zalo"), "Video")
+            )
+            val allFiles = mutableListOf<Triple<File, String, String>>()
+            for ((dir, folderLabel) in scanDirs) {{
+                if (!dir.exists() || !dir.isDirectory) continue
+                val children = dir.listFiles() ?: continue
+                for (f in children) {{
+                    if (!f.isFile || f.length() <= 0L || f.name.startsWith(".")) continue
+                    val p = f.absolutePath
+                    if (seenPaths.add(p)) {{
+                        allFiles.add(Triple(f, folderLabel, dir.name))
+                    }}
+                }}
+            }}
+            allFiles.sortByDescending {{ it.first.lastModified() }}
+            val limit = maxFiles.coerceIn(10, 300)
+            for (i in 0 until minOf(allFiles.size, limit)) {{
+                val (f, folderLabel, folderName) = allFiles[i]
+                val ext = f.extension.lowercase()
+                val category = when (ext) {{
+                    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "zip", "rar", "7z" -> "document"
+                    "jpg", "jpeg", "png", "webp", "heic", "gif" -> "image"
+                    "mp4", "mov", "mkv", "avi", "3gp" -> "video"
+                    else -> if (folderLabel == "Ảnh") "image" else if (folderLabel == "Video") "video" else "document"
+                }}
+                out.add(
+                    mapOf(
+                        "name" to f.name,
+                        "path" to f.absolutePath,
+                        "size" to f.length(),
+                        "modifiedMs" to f.lastModified(),
+                        "category" to category,
+                        "folder" to folderName
+                    )
+                )
+            }}
+            return out
+        }}
+    }}
+
+    private var lastParseAtMs: Long = 0L
+
+    override fun onServiceConnected() {{
+        super.onServiceConnected()
+        isRunning = true
+    }}
+
+    override fun onUnbind(intent: Intent?): Boolean {{
+        isRunning = false
+        return super.onUnbind(intent)
+    }}
+
+    override fun onDestroy() {{
+        isRunning = false
+        super.onDestroy()
+    }}
+
+    override fun onInterrupt() {{}}
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {{
+        if (!captureEnabled) return
+        val pkgName = event?.packageName?.toString() ?: return
+        if (!zaloPackages.contains(pkgName)) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastParseAtMs < 450L) return
+        lastParseAtMs = now
+
+        val root = rootInActiveWindow ?: return
+        try {{
+            val dm = resources.displayMetrics
+            val screenW = dm.widthPixels.coerceAtLeast(360)
+            val screenH = dm.heightPixels.coerceAtLeast(640)
+
+            val headerTopMax = (screenH * 0.14f).toInt()
+            val bodyTopMin = (screenH * 0.11f).toInt()
+            val bodyBottomMax = (screenH * 0.89f).toInt()
+
+            var detectedTitle = ""
+            var bestHeaderScore = -1
+            val rawTexts = mutableListOf<Triple<String, Rect, String>>()
+
+            fun walk(node: AccessibilityNodeInfo?, depth: Int) {{
+                if (node == null || depth > 22) return
+                val text = node.text?.toString()?.trim() ?: ""
+                val viewId = node.viewIdResourceName ?: ""
+                if (text.isNotEmpty() && node.isVisibleToUser) {{
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {{
+                        val low = text.lowercase()
+                        if (r.top in 0..headerTopMax && r.bottom <= (screenH * 0.17f).toInt()) {{
+                            val isIgnored = ignoredHeaders.any {{ low == it || low.startsWith("truy cập") || low.startsWith("hoạt động") }} ||
+                                low.endsWith("thành viên") ||
+                                timeOnlyRegex.matches(text) ||
+                                text.length > 60
+                            if (!isIgnored && text.length >= 2) {{
+                                var score = 10
+                                if (viewId.contains("title", ignoreCase = true) || viewId.contains("name", ignoreCase = true)) score += 30
+                                if (r.left < screenW * 0.45f) score += 10
+                                if (score > bestHeaderScore) {{
+                                    bestHeaderScore = score
+                                    detectedTitle = text
+                                }}
+                            }}
+                        }} else if (r.top >= bodyTopMin && r.bottom <= bodyBottomMax) {{
+                            rawTexts.add(Triple(text, r, viewId))
+                        }}
+                    }}
+                }}
+                val count = node.childCount
+                for (i in 0 until count) {{
+                    val child = try {{ node.getChild(i) }} catch (_: Exception) {{ null }}
+                    if (child != null) {{
+                        walk(child, depth + 1)
+                        try {{ child.recycle() }} catch (_: Exception) {{}}
+                    }}
+                }}
+            }}
+
+            walk(root, 0)
+            if (detectedTitle.isBlank() || rawTexts.isEmpty()) return
+            lastActiveConversation = detectedTitle
+
+            // Prune stale dedup entries
+            if (recentDedup.size > 800) {{
+                val cutoff = now - dedupTtlMs
+                val it = recentDedup.entries.iterator()
+                while (it.hasNext()) {{
+                    if (it.next().value < cutoff) it.remove()
+                }}
+            }}
+
+            // Sort body text nodes top-to-bottom, left-to-right
+            rawTexts.sortWith(compareBy<Triple<String, Rect, String>> {{ it.second.top }}.thenBy {{ it.second.left }})
+
+            val batch = mutableListOf<Map<String, Any?>>()
+            var lastSenderCandidate = ""
+            var lastTimeCandidate = ""
+
+            for ((txt, rect, viewId) in rawTexts) {{
+                val clean = txt.replace(Regex("\\\\s+"), " ").trim()
+                if (clean.length < 2) continue
+                val low = clean.lowercase()
+                if (timeOnlyRegex.matches(clean)) {{
+                    lastTimeCandidate = clean
+                    continue
+                }}
+                if (dateOnlyRegex.matches(clean) && clean.length <= 24) continue
+                if (ignoredBubbleTexts.contains(low)) continue
+                if (clean.equals(detectedTitle, ignoreCase = true)) continue
+
+                // Detect small sender label above incoming group bubble
+                val isSenderId = viewId.contains("sender", ignoreCase = true) || viewId.contains("author", ignoreCase = true)
+                if (isSenderId && clean.length <= 42) {{
+                    lastSenderCandidate = clean
+                    continue
+                }}
+
+                val isSelf = rect.left > (screenW * 0.36f)
+                val sender = if (isSelf) "Tôi" else (if (lastSenderCandidate.isNotEmpty()) lastSenderCandidate else detectedTitle)
+                if (!isSelf) lastSenderCandidate = ""
+
+                val dedupKey = "${{detectedTitle.lowercase()}}|${{clean.lowercase()}}"
+                val prevTs = recentDedup[dedupKey]
+                if (prevTs != null && (now - prevTs) < dedupTtlMs) continue
+                recentDedup[dedupKey] = now
+
+                var attName = ""
+                var attPath = ""
+                val fm = fileExtRegex.find(clean)
+                if (fm != null) {{
+                    attName = fm.groupValues[1].trim()
+                    attPath = findMatchingLocalZaloFile(attName)
+                }}
+
+                val item = mapOf(
+                    "targetName" to detectedTitle,
+                    "sender" to sender,
+                    "text" to clean,
+                    "timeLabel" to lastTimeCandidate,
+                    "capturedAtMs" to now,
+                    "isSelf" to isSelf,
+                    "attachmentName" to attName,
+                    "attachmentPath" to attPath
+                )
+                batch.add(item)
+            }}
+
+            if (batch.isNotEmpty()) {{
+                totalCapturedCount += batch.size
+                synchronized(pendingCaptured) {{
+                    for (it in batch) {{
+                        if (pendingCaptured.size >= 400) pendingCaptured.removeFirst()
+                        pendingCaptured.addLast(it)
+                    }}
+                }}
+                if (MainActivity.isFlutterAttached()) {{
+                    val toDispatch = drainCapturedMessages()
+                    if (toDispatch.isNotEmpty()) {{
+                        MainActivity.dispatchAccessibilityMessages(toDispatch)
+                    }}
+                }}
+            }}
+        }} catch (_: Exception) {{
+        }} finally {{
+            try {{ root.recycle() }} catch (_: Exception) {{}}
+        }}
+    }}
+}}
+"""
+    (target.parent / "ZaloAccessibilityService.kt").write_text(a11y_kt, encoding="utf-8")
+    print("[OK] Generated ZaloNotificationListenerService.kt, ZaloKeepAliveService.kt, ZaloBubbleActivity.kt and ZaloAccessibilityService.kt")
 
 
 

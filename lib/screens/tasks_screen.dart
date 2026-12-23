@@ -38,7 +38,7 @@ class _TasksScreenState extends State<TasksScreen> {
   }
 
   void _onControllerChanged() {
-    if (widget.controller.currentTabIndex != 2 &&
+    if (widget.controller.currentTabIndex != 3 &&
         (_expandedTaskGroups.isNotEmpty || _expandedReminderGroups.isNotEmpty)) {
       _expandedTaskGroups.clear();
       _expandedReminderGroups.clear();

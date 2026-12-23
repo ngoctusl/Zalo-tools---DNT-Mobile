@@ -1012,7 +1012,7 @@ class ZaloJsBridge {
           var tb = Number((b && (b.localDttm || b.sendDttm || b.serverTime)) || 0);
           return ta - tb;
         });
-        var recent = mArr.slice(Math.max(0, mArr.length - 30));
+        var recent = mArr.slice(Math.max(0, mArr.length - 60));
         var outMsgs = [];
         for (var j = 0; j < recent.length; j++) {
           var m = recent[j];
@@ -1091,7 +1091,7 @@ class ZaloJsBridge {
         postToFlutter({ type: 'history_backfill_done', scanned: 0 });
         return 0;
       }
-      var limitPer = Math.max(30, Math.min(300, Number(maxPerGroup) || 150));
+      var limitPer = Math.max(50, Math.min(600, Number(maxPerGroup) || 350));
       var mgrs = getZaloWebpackManagers();
       var convMgr = mgrs ? mgrs.convMgr : null;
       var friendMgr = mgrs ? mgrs.friendMgr : null;
@@ -1118,28 +1118,35 @@ class ZaloJsBridge {
         };
 
         var mArr = await readFromRam();
-        var hasFileInRam = mArr.some(function(m) {
-          var p = parseZaloRamMessageTextAndAtts(m);
-          return p.attachments && p.attachments.length > 0;
-        });
-
-        // Nếu RAM chưa có đủ tin hoặc chưa thấy file của nhóm này, tự mở nhóm & cuộn nhẹ để Zalo Web tải từ server về
-        if (mArr.length < 25 || !hasFileInRam) {
+        // Nếu RAM chưa có đủ tin so với mục tiêu, tự mở nhóm & kéo chạm đỉnh (scrollTop=0) nhiều vòng để ép Zalo Web tải sâu lịch sử từ server
+        if (mArr.length < limitPer) {
           try {
             if (window.__zaloWatchOpenConversation) {
               var opened = await window.__zaloWatchOpenConversation(tName, zid);
               if (opened) {
                 await new Promise(function(r) { setTimeout(r, 1100); });
-                var scrollBox = document.querySelector('#messageViewScroll, #messageViewContainer [class*="scroll"], .message-view__scroll');
+                mArr = await readFromRam();
+                var scrollBox = document.querySelector('#messageViewScroll, #messageViewContainer [class*="scroll"], .message-view__scroll, #messageViewContainer');
                 if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight) {
-                  for (var step = 0; step < 2; step++) {
-                    scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop - 1600);
-                    await new Promise(function(r) { setTimeout(r, 650); });
+                  var prevCount = mArr.length;
+                  var staleRounds = 0;
+                  for (var step = 0; step < 10; step++) {
+                    if (mArr.length >= limitPer) break;
+                    scrollBox.scrollTop = 0;
+                    try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+                    await new Promise(function(r) { setTimeout(r, 900); });
+                    mArr = await readFromRam();
+                    if (mArr.length > prevCount) {
+                      prevCount = mArr.length;
+                      staleRounds = 0;
+                    } else {
+                      staleRounds++;
+                      if (staleRounds >= 2) break;
+                    }
                   }
                   scrollBox.scrollTop = scrollBox.scrollHeight;
-                  await new Promise(function(r) { setTimeout(r, 350); });
+                  await new Promise(function(r) { setTimeout(r, 300); });
                 }
-                mArr = await readFromRam();
               }
             }
           } catch (e) {}
@@ -1530,14 +1537,109 @@ class ZaloJsBridge {
       try {
         var scrollBox = document.querySelector('#messageViewScroll, #messageViewContainer [class*="scroll"], .message-view__scroll, #messageViewContainer');
         if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight) {
-          scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop - 1200);
-          await new Promise(function(r) { setTimeout(r, 900); });
+          var prevHeight = scrollBox.scrollHeight;
+          var staleH = 0;
+          for (var lStep = 0; lStep < 8; lStep++) {
+            scrollBox.scrollTop = 0;
+            try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+            await new Promise(function(r) { setTimeout(r, 850); });
+            var curH = scrollBox.scrollHeight;
+            if (curH > prevHeight + 40) {
+              prevHeight = curH;
+              staleH = 0;
+            } else {
+              staleH++;
+              if (staleH >= 2) break;
+            }
+          }
           scrollBox.scrollTop = scrollBox.scrollHeight;
-          await new Promise(function(r) { setTimeout(r, 400); });
+          await new Promise(function(r) { setTimeout(r, 350); });
         }
       } catch (e) {}
       var finalTitle = getActiveChatFullName() || wanted;
-      var msgs = collectActiveChatMessages(finalTitle);
+      var msgs = [];
+      try {
+        var mgrs = getZaloWebpackManagers();
+        var convMgr = mgrs ? mgrs.convMgr : null;
+        var friendMgr = mgrs ? mgrs.friendMgr : null;
+        var groupMgr = mgrs ? mgrs.groupMgr : null;
+        var myUid = mgrs ? resolveMyZaloUid(mgrs) : '';
+        var matchedZid = '';
+        var matchedIsGrp = false;
+        var titleLow = finalTitle.toLowerCase();
+        var wantedLow = wanted.toLowerCase();
+        if (groupMgr && typeof groupMgr.getAllGroups === 'function') {
+          var gs = groupMgr.getAllGroups() || {};
+          var gList = Array.isArray(gs) ? gs : Object.keys(gs).map(function(k) { return gs[k]; });
+          for (var gi = 0; gi < gList.length; gi++) {
+            var g = gList[gi];
+            if (!g) continue;
+            var gn = normalizeTitle(g.name || g.groupName || '').toLowerCase();
+            if (gn && (gn === titleLow || gn === wantedLow)) {
+              matchedZid = String(g.groupId || g.id || g.gid || '').trim();
+              matchedIsGrp = true;
+              break;
+            }
+          }
+        }
+        if (!matchedZid && friendMgr && typeof friendMgr.getAllFriends === 'function') {
+          var fs = friendMgr.getAllFriends() || {};
+          var fList = Array.isArray(fs) ? fs : Object.keys(fs).map(function(k) { return fs[k]; });
+          for (var fi = 0; fi < fList.length; fi++) {
+            var fr = fList[fi];
+            if (!fr) continue;
+            var fn = normalizeTitle(fr.displayName || fr.dName || fr.zaloName || fr.name || '').toLowerCase();
+            if (fn && (fn === titleLow || fn === wantedLow)) {
+              matchedZid = String(fr.userId || fr.uid || fr.id || '').trim();
+              matchedIsGrp = false;
+              break;
+            }
+          }
+        }
+        if (matchedZid && convMgr && typeof convMgr.getAllMessagesOfConversation === 'function') {
+          var rawM = await convMgr.getAllMessagesOfConversation(matchedZid);
+          var arrRaw = Array.isArray(rawM) ? rawM : Object.keys(rawM || {}).map(function(k) { return rawM[k]; });
+          var arr = arrRaw.filter(function(m) { return messageBelongsToConversation(m, matchedZid, matchedIsGrp, myUid); });
+          arr.sort(function(a, b) {
+            return Number((a && (a.localDttm || a.sendDttm || a.serverTime)) || 0) -
+                   Number((b && (b.localDttm || b.sendDttm || b.serverTime)) || 0);
+          });
+          var sliceM = arr.slice(Math.max(0, arr.length - 400));
+          for (var mi = 0; mi < sliceM.length; mi++) {
+            var m = sliceM[mi];
+            if (!m || typeof m !== 'object') continue;
+            var parsed = parseZaloRamMessageTextAndAtts(m);
+            if (!parsed.text && parsed.attachments.length === 0) continue;
+            var fromUid = String(m.fromUid || m.uidFrom || '').trim();
+            var toUid = String(m.toUid || m.idTo || '').trim();
+            var isSelf = Boolean(
+              m.isSelf === true || m.isOut === true || m.isMyMsg === true || m.isMe === true ||
+              (myUid && fromUid && fromUid === myUid) || fromUid === '0' || fromUid === '-1' ||
+              (!matchedIsGrp && matchedZid && toUid === matchedZid && fromUid !== matchedZid)
+            );
+            var sName = isSelf ? 'Tôi' : normalizeTitle(m.dName || '');
+            if (!sName && fromUid && friendMgr && typeof friendMgr.getDName === 'function') {
+              try { sName = normalizeTitle(friendMgr.getDName(fromUid) || ''); } catch (e) {}
+            }
+            if (!sName) sName = finalTitle;
+            var sentAtMs = Number(m.localDttm || m.sendDttm || m.serverTime || 0);
+            msgs.push({
+              id: String(m.msgId || m.cliMsgId || ('ram_' + simpleHash(matchedZid + '|' + fromUid + '|' + parsed.text.slice(0, 50)))),
+              targetName: finalTitle,
+              sender: sName,
+              text: parsed.text,
+              timeLabel: formatHHMMFromMs(sentAtMs),
+              sentAtMs: sentAtMs,
+              isSelf: isSelf,
+              attachments: parsed.attachments
+            });
+          }
+        }
+      } catch (e) {}
+      if (msgs.length < 15) {
+        var domMsgs = collectActiveChatMessages(finalTitle);
+        if (domMsgs.length > msgs.length) msgs = domMsgs;
+      }
       postToFlutter({
         type: 'learn_chat_history',
         ok: true,
@@ -2036,6 +2138,7 @@ class ZaloJsBridge {
     return sendSingleReplyNow(replyText, quoteId || '', quoteText || '', null);
   };
 
+  window.__zaloWatchRecentSentFiles = window.__zaloWatchRecentSentFiles || {};
   window.__zaloWatchSendFileBase64 = async function(zaloId, targetName, fileName, mimeType, base64Data) {
     try {
       var cleanName = (fileName || 'tailieu').toString().trim();
@@ -2044,6 +2147,22 @@ class ZaloJsBridge {
         postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'empty_data' });
         return false;
       }
+      var dedupKey = ((targetName || '') + '||' + cleanName).toLowerCase();
+      var nowTs = Date.now();
+      if (window.__zaloWatchRecentSentFiles[dedupKey] && (nowTs - window.__zaloWatchRecentSentFiles[dedupKey]) < 30000) {
+        postToFlutter({ type: 'file_sent', ok: true, fileName: cleanName, targetName: targetName || '', via: 'dedup_skip' });
+        return true;
+      }
+      // Chờ tin nhắn chữ gửi xong hoàn toàn trước khi đính kèm file (tránh làm mất nội dung trong #richInput)
+      var waitTries = 0;
+      while (window.__zaloWatchIsSendingReply && waitTries < 32) {
+        await new Promise(function(r) { setTimeout(r, 250); });
+        waitTries++;
+      }
+      if (waitTries > 0) {
+        await new Promise(function(r) { setTimeout(r, 600); });
+      }
+      window.__zaloWatchRecentSentFiles[dedupKey] = Date.now();
       var matchedFileTarget = await ensureActiveConversationMatches(targetName || '', zaloId || '');
       if (!matchedFileTarget) {
         postToFlutter({ type: 'file_sent', ok: false, fileName: cleanName, targetName: targetName || '', error: 'target_mismatch' });
@@ -2084,7 +2203,6 @@ class ZaloJsBridge {
       if (chosenInput) {
         try {
           chosenInput.files = dt.files;
-          chosenInput.dispatchEvent(new Event('input', { bubbles: true }));
           chosenInput.dispatchEvent(new Event('change', { bubbles: true }));
           triggered = true;
           via = 'file_input';
@@ -2170,9 +2288,16 @@ class ZaloJsBridge {
 
   window.__zaloWatchSendReplyQueue = function(items) {
     if (!Array.isArray(items) || items.length === 0) return false;
+    window.__zaloWatchIsSendingReply = true;
     var idx = 0;
+    function finishQueue() {
+      setTimeout(function() { window.__zaloWatchIsSendingReply = false; }, 500);
+    }
     async function next() {
-      if (idx >= items.length) return;
+      if (idx >= items.length) {
+        finishQueue();
+        return;
+      }
       var cur = items[idx++];
       var zid = (cur.zaloId || '').toString().trim();
       var tName = (cur.targetName || '').toString().trim();
@@ -2181,6 +2306,8 @@ class ZaloJsBridge {
         if (!matched) {
           if (idx < items.length) {
             setTimeout(next, 600);
+          } else {
+            finishQueue();
           }
           return;
         }
@@ -2191,6 +2318,8 @@ class ZaloJsBridge {
         if (sentRam) {
           if (idx < items.length) {
             setTimeout(next, 1600);
+          } else {
+            finishQueue();
           }
           return;
         }
@@ -2202,6 +2331,8 @@ class ZaloJsBridge {
         function(ok) {
           if (idx < items.length) {
             setTimeout(next, ok ? 1400 : 1600);
+          } else {
+            finishQueue();
           }
         }
       );

@@ -9,6 +9,7 @@ import 'screens/settings_screen.dart';
 import 'screens/targets_screen.dart';
 import 'screens/tasks_screen.dart';
 import 'screens/zalo_web_screen.dart';
+import 'screens/zalo_native_screen.dart';
 import 'services/app_update_service.dart';
 import 'state/app_controller.dart';
 import 'theme/app_theme.dart';
@@ -241,6 +242,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                         index: _controller.currentTabIndex,
                         children: [
                           ZaloWebScreen(controller: _controller),
+                          ZaloNativeScreen(controller: _controller),
                           TargetsScreen(controller: _controller),
                           TasksScreen(controller: _controller),
                           FilesScreen(controller: _controller),
@@ -433,7 +435,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                           final selected =
                               states.contains(WidgetState.selected);
                           return TextStyle(
-                            fontSize: 10,
+                            fontSize: 9.2,
                             fontWeight:
                                 selected ? FontWeight.w700 : FontWeight.w500,
                             color: selected
@@ -449,7 +451,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                             color: selected
                                 ? AppTheme.primaryAdaptive
                                 : AppTheme.textSecondary,
-                            size: 21,
+                            size: 20,
                           );
                         }),
                       ),
@@ -461,6 +463,11 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
                             icon: Icon(Icons.chat_bubble_outline_rounded),
                             selectedIcon: Icon(Icons.chat_bubble_rounded),
                             label: 'Zalo Web',
+                          ),
+                          const NavigationDestination(
+                            icon: Icon(Icons.phone_android_outlined),
+                            selectedIcon: Icon(Icons.phone_android_rounded),
+                            label: 'Zalo App',
                           ),
                           NavigationDestination(
                             icon: Badge(

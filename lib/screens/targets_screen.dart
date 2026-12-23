@@ -28,7 +28,7 @@ class _TargetsScreenState extends State<TargetsScreen> {
   }
 
   void _onControllerChanged() {
-    if (widget.controller.currentTabIndex != 1 && _expandedTargetIds.isNotEmpty) {
+    if (widget.controller.currentTabIndex != 2 && _expandedTargetIds.isNotEmpty) {
       _expandedTargetIds.clear();
     }
   }

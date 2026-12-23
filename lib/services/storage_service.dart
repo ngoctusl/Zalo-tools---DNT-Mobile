@@ -76,8 +76,8 @@ class StorageService {
 
   Future<void> saveMessages(List<ZaloMessage> messages) async {
     final prefs = await SharedPreferences.getInstance();
-    final capped = messages.length > 1000
-        ? messages.sublist(messages.length - 1000)
+    final capped = messages.length > 3500
+        ? messages.sublist(messages.length - 3500)
         : messages;
     await prefs.setString(
       _kMessages,

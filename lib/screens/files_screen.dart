@@ -35,7 +35,7 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   void _onControllerChanged() {
-    if (widget.controller.currentTabIndex != 3 && _expandedGroups.isNotEmpty) {
+    if (widget.controller.currentTabIndex != 4 && _expandedGroups.isNotEmpty) {
       _expandedGroups.clear();
     }
   }
