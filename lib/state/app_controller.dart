@@ -164,6 +164,7 @@ class AppController extends ChangeNotifier {
   bool accessibilityCaptureEnabled = true;
   String accessibilityLastConversation = '';
   int accessibilityCapturedCount = 0;
+  String accessibilityDebugInfo = '';
   List<Map<String, dynamic>> localZaloFiles = [];
   bool isScanningLocalZaloFiles = false;
 
@@ -189,6 +190,7 @@ class AppController extends ChangeNotifier {
       accessibilityCaptureEnabled = st['captureEnabled'] != false;
       accessibilityLastConversation = (st['lastConversation'] ?? '').toString();
       accessibilityCapturedCount = (st['totalCaptured'] as int?) ?? 0;
+      accessibilityDebugInfo = (st['debugInfo'] ?? '').toString();
     }
     final pending =
         await PhoneZaloListenerService.instance.drainAccessibilityMessages();

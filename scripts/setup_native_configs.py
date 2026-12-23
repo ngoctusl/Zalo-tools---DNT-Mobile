@@ -178,9 +178,9 @@ def configure_android():
             '    android:packageNames="com.zing.zalo,com.zing.zalo.beta"\n'
             '    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeViewScrolled"\n'
             '    android:accessibilityFeedbackType="feedbackGeneric"\n'
-            '    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"\n'
+            '    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"\n'
             '    android:canRetrieveWindowContent="true"\n'
-            '    android:notificationTimeout="300" />\n',
+            '    android:notificationTimeout="250" />\n',
             encoding="utf-8",
         )
         manifest_path.write_text(content, encoding="utf-8")
@@ -1598,7 +1598,9 @@ class MainActivity : FlutterActivity() {{
                             "running" to ZaloAccessibilityService.isRunning,
                             "captureEnabled" to ZaloAccessibilityService.captureEnabled,
                             "lastConversation" to ZaloAccessibilityService.lastActiveConversation,
-                            "totalCaptured" to ZaloAccessibilityService.totalCapturedCount
+                            "totalCaptured" to ZaloAccessibilityService.totalCapturedCount,
+                            "eventCount" to ZaloAccessibilityService.totalEventCount,
+                            "debugInfo" to ZaloAccessibilityService.lastDebugInfo
                         )
                     )
                 }}
@@ -5457,7 +5459,13 @@ class ZaloAccessibilityService : AccessibilityService() {{
         @Volatile
         var lastActiveConversation: String = ""
         @Volatile
+        var lastActiveConvAtMs: Long = 0L
+        @Volatile
         var totalCapturedCount: Int = 0
+        @Volatile
+        var totalEventCount: Int = 0
+        @Volatile
+        var lastDebugInfo: String = "" 
 
         private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
         private val pendingCaptured = ArrayDeque<Map<String, Any?>>()
@@ -5627,52 +5635,79 @@ class ZaloAccessibilityService : AccessibilityService() {{
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {{
         if (!captureEnabled) return
-        val pkgName = event?.packageName?.toString() ?: return
-        if (!zaloPackages.contains(pkgName)) return
+        val pkgName = event?.packageName?.toString() ?: ""
+        if (pkgName.isNotEmpty() && !zaloPackages.contains(pkgName)) return
 
         val now = System.currentTimeMillis()
-        if (now - lastParseAtMs < 450L) return
+        if (now - lastParseAtMs < 380L) return
         lastParseAtMs = now
+        totalEventCount++
 
-        val root = rootInActiveWindow ?: return
+        var root: AccessibilityNodeInfo? = rootInActiveWindow
+        if (root == null || !zaloPackages.contains(root.packageName?.toString() ?: "")) {{
+            try {{
+                val wins = windows
+                if (wins != null) {{
+                    for (w in wins) {{
+                        val wr = w.root
+                        if (wr != null && zaloPackages.contains(wr.packageName?.toString() ?: "")) {{
+                            root = wr
+                            break
+                        }}
+                    }}
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+        if (root == null) {{
+            lastDebugInfo = "Sự kiện #$totalEventCount: chưa lấy được cửa sổ Zalo"
+            return
+        }}
+        val activeRoot = root!!
         try {{
             val dm = resources.displayMetrics
             val screenW = dm.widthPixels.coerceAtLeast(360)
             val screenH = dm.heightPixels.coerceAtLeast(640)
 
-            val headerTopMax = (screenH * 0.14f).toInt()
-            val bodyTopMin = (screenH * 0.11f).toInt()
-            val bodyBottomMax = (screenH * 0.89f).toInt()
+            val headerTopMax = (screenH * 0.16f).toInt()
+            val bodyTopMin = (screenH * 0.09f).toInt()
+            val bodyBottomMax = (screenH * 0.92f).toInt()
 
             var detectedTitle = ""
             var bestHeaderScore = -1
             val rawTexts = mutableListOf<Triple<String, Rect, String>>()
+            val seenNodeRects = HashSet<String>()
 
             fun walk(node: AccessibilityNodeInfo?, depth: Int) {{
-                if (node == null || depth > 22) return
-                val text = node.text?.toString()?.trim() ?: ""
+                if (node == null || depth > 40) return
+                val t1 = node.text?.toString()?.trim() ?: ""
+                val t2 = node.contentDescription?.toString()?.trim() ?: ""
+                val text = if (t1.isNotEmpty()) t1 else t2
                 val viewId = node.viewIdResourceName ?: ""
-                if (text.isNotEmpty() && node.isVisibleToUser) {{
+                if (text.isNotEmpty()) {{
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) {{
-                        val low = text.lowercase()
-                        if (r.top in 0..headerTopMax && r.bottom <= (screenH * 0.17f).toInt()) {{
-                            val isIgnored = ignoredHeaders.any {{ low == it || low.startsWith("truy cập") || low.startsWith("hoạt động") }} ||
-                                low.endsWith("thành viên") ||
-                                timeOnlyRegex.matches(text) ||
-                                text.length > 60
-                            if (!isIgnored && text.length >= 2) {{
-                                var score = 10
-                                if (viewId.contains("title", ignoreCase = true) || viewId.contains("name", ignoreCase = true)) score += 30
-                                if (r.left < screenW * 0.45f) score += 10
-                                if (score > bestHeaderScore) {{
-                                    bestHeaderScore = score
-                                    detectedTitle = text
+                    if (r.width() > 0 && r.height() > 0 && r.bottom > 0 && r.top < screenH) {{
+                        val rectKey = "${{r.left}},${{r.top}},${{text.take(40)}}"
+                        if (seenNodeRects.add(rectKey)) {{
+                            val low = text.lowercase()
+                            if (r.top in 0..headerTopMax && r.bottom <= (screenH * 0.20f).toInt()) {{
+                                val isIgnored = ignoredHeaders.any {{ low == it || low.startsWith("truy cập") || low.startsWith("hoạt động") || low.startsWith("quay lại") || low.startsWith("gọi") || low.startsWith("tìm kiếm") || low.startsWith("menu") || low.startsWith("tùy chọn") }} ||
+                                    low.endsWith("thành viên") ||
+                                    timeOnlyRegex.matches(text) ||
+                                    text.length > 65
+                                if (!isIgnored && text.length >= 2) {{
+                                    var score = 10
+                                    if (viewId.contains("title", ignoreCase = true) || viewId.contains("name", ignoreCase = true) || viewId.contains("header", ignoreCase = true)) score += 30
+                                    if (t1.isNotEmpty()) score += 10
+                                    if (r.left < screenW * 0.50f) score += 10
+                                    if (score > bestHeaderScore) {{
+                                        bestHeaderScore = score
+                                        detectedTitle = text
+                                    }}
                                 }}
+                            }} else if (r.top >= bodyTopMin && r.bottom <= bodyBottomMax) {{
+                                rawTexts.add(Triple(text, r, viewId))
                             }}
-                        }} else if (r.top >= bodyTopMin && r.bottom <= bodyBottomMax) {{
-                            rawTexts.add(Triple(text, r, viewId))
                         }}
                     }}
                 }}
@@ -5686,9 +5721,14 @@ class ZaloAccessibilityService : AccessibilityService() {{
                 }}
             }}
 
-            walk(root, 0)
+            walk(activeRoot, 0)
+            if (detectedTitle.isBlank() && lastActiveConversation.isNotBlank() && (now - lastActiveConvAtMs) < 10L * 60L * 1000L) {{
+                detectedTitle = lastActiveConversation
+            }}
+            lastDebugInfo = "SK #$totalEventCount • ${{rawTexts.size}} khung chữ • Nhóm: ${{if (detectedTitle.isNotEmpty()) detectedTitle else "(chưa thấy tiêu đề)"}}"
             if (detectedTitle.isBlank() || rawTexts.isEmpty()) return
             lastActiveConversation = detectedTitle
+            lastActiveConvAtMs = now
 
             // Prune stale dedup entries
             if (recentDedup.size > 800) {{
@@ -5772,7 +5812,7 @@ class ZaloAccessibilityService : AccessibilityService() {{
             }}
         }} catch (_: Exception) {{
         }} finally {{
-            try {{ root.recycle() }} catch (_: Exception) {{}}
+            try {{ activeRoot.recycle() }} catch (_: Exception) {{}}
         }}
     }}
 }}

@@ -354,7 +354,31 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
                 ),
             ],
           ),
-          if (c.accessibilityLastConversation.isNotEmpty)
+          if (a11yOk && !c.isAccessibilityRunning)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Dịch vụ Trợ năng đang bị hệ thống tạm dừng sau khi cập nhật — vào Cài đặt Trợ năng tắt rồi bật lại.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.orange.shade700,
+                ),
+              ),
+            )
+          else if (c.accessibilityDebugInfo.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                c.accessibilityDebugInfo,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textSecondary,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
+          else if (c.accessibilityLastConversation.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(

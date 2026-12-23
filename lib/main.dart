@@ -63,6 +63,7 @@ class _ZaloWatchAppState extends State<ZaloWatchApp>
       _controller.syncQuickControlsFromNative();
       _controller.drainNativeReplyLogs();
       _controller.syncTargetsFromPhoneNotifications();
+      _controller.refreshAccessibilityStatus();
       _checkUpdateOnStartup();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
