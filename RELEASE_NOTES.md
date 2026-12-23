@@ -1,3 +1,7 @@
+## v2.5.54
+- Đẩy thông báo nổi trực tiếp lên thanh thông báo điện thoại ngay khi phát hiện Công việc hoặc Lịch hẹn mới (kênh ưu tiên cao) kèm sẵn 3 nút thao tác nhanh Hoàn thành, Hủy và Tắt thông báo ngay ngoài màn hình.
+- Làm lại giao diện thông báo đẩy (cả thông báo việc/hẹn lẫn thông báo cập nhật) theo phong cách chuẩn HyperOS/Android: bỏ khung tùy chỉnh thô, không lặp đôi logo ứng dụng, tiêu đề sạch không rác emoji, hiển thị gọn gàng nội dung điểm mới và hàng nút bấm dạng viên thuốc sắc nét.
+
 ## v2.5.53
 - Thiết kế lại hoàn toàn giao diện thông báo đẩy khi tải xong bản cập nhật: dùng biểu tượng tải xong sắc nét chuẩn Android kèm màu nhấn xanh đặc trưng, hiển thị biểu tượng ứng dụng cỡ lớn bên phải, tiêu đề gọn sạch không rác emoji, kèm dung lượng gói cài đặt, tóm tắt điểm mới trực tiếp trong khung mở rộng và nút Cài đặt ngay.
 

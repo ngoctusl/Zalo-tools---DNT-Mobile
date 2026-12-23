@@ -1021,55 +1021,40 @@ class MainActivity : FlutterActivity() {{
                             android.app.PendingIntent.FLAG_UPDATE_CURRENT
                         }}
                         val pi = android.app.PendingIntent.getActivity(this, 99401, tapIntent, piFlags)
-                        val titleTxt = if (version.isNotEmpty()) "Sẵn sàng cài đặt v$version" else "Sẵn sàng cài đặt bản cập nhật mới"
-                        val sizeHint = if (sizeLabel.isNotEmpty()) " ($sizeLabel)" else ""
-                        val shortBody = "Đã tải xong gói cập nhật$sizeHint. Chạm để cài đặt ngay."
-                        val previewNotes = rawNotes
+                        val titleTxt = if (version.isNotEmpty()) "Zalo Tools v$version đã sẵn sàng" else "Bản cập nhật mới đã sẵn sàng"
+                        val previewLines = rawNotes
                             .split("\\n")
                             .map {{ it.trim() }}
                             .filter {{ it.isNotEmpty() }}
                             .take(3)
-                            .joinToString("\\n")
-                        val expandedBody = if (previewNotes.isNotEmpty()) {{
-                            "$shortBody\\n$previewNotes"
+                        val firstLine = previewLines.firstOrNull() ?: "Đã tải xong gói cài đặt. Chạm để cập nhật ngay."
+                        val expandedBody = if (previewLines.isNotEmpty()) {{
+                            previewLines.joinToString("\\n")
                         }} else {{
-                            shortBody
+                            "Đã tải xong gói cài đặt. Chạm để cập nhật ngay."
                         }}
-                        val largeIconBmp: android.graphics.Bitmap? = try {{
-                            val d = packageManager.getApplicationIcon(applicationInfo)
-                            val sizePx = (48 * resources.displayMetrics.density).toInt().coerceIn(72, 192)
-                            val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
-                            val canvas = android.graphics.Canvas(bmp)
-                            d.setBounds(0, 0, sizePx, sizePx)
-                            d.draw(canvas)
-                            bmp
-                        }} catch (_: Exception) {{
-                            null
-                        }}
-                        val builder = androidx.core.app.NotificationCompat.Builder(this, chId)
+                        val subTxt = if (sizeLabel.isNotEmpty()) "Cập nhật mới • $sizeLabel" else "Cập nhật mới"
+                        val notif = androidx.core.app.NotificationCompat.Builder(this, chId)
                             .setSmallIcon(android.R.drawable.stat_sys_download_done)
                             .setColor(0xFF0068FF.toInt())
-                            .setSubText("Cập nhật sẵn sàng")
+                            .setSubText(subTxt)
                             .setContentTitle(titleTxt)
-                            .setContentText(shortBody)
+                            .setContentText(firstLine)
                             .setStyle(
                                 androidx.core.app.NotificationCompat.BigTextStyle()
                                     .setBigContentTitle(titleTxt)
-                                    .setSummaryText(if (sizeLabel.isNotEmpty()) "Zalo Tools • $sizeLabel" else "Zalo Tools")
+                                    .setSummaryText(subTxt)
                                     .bigText(expandedBody)
                             )
                             .setContentIntent(pi)
-                            .addAction(android.R.drawable.stat_sys_download_done, "Cài đặt ngay", pi)
+                            .addAction(0, "Cài đặt ngay", pi)
                             .setCategory(androidx.core.app.NotificationCompat.CATEGORY_STATUS)
                             .setShowWhen(true)
                             .setAutoCancel(true)
                             .setDefaults(androidx.core.app.NotificationCompat.DEFAULT_ALL)
                             .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
                             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
-                        if (largeIconBmp != null) {{
-                            builder.setLargeIcon(largeIconBmp)
-                        }}
-                        val notif = builder.build()
+                            .build()
                         nm.notify(99401, notif)
                         result.success(true)
                     }} catch (_: Exception) {{
@@ -4673,10 +4658,10 @@ class ZaloKeepAliveService : Service() {{
                         val ch = NotificationChannel(
                             channelId,
                             channelName,
-                            if (urgent) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
+                            NotificationManager.IMPORTANCE_HIGH
                         ).apply {{
                             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                            enableVibration(urgent)
+                            enableVibration(true)
                         }}
                         nm.createNotificationChannel(ch)
                     }}
@@ -4721,50 +4706,41 @@ class ZaloKeepAliveService : Service() {{
                 }}
                 val cancelPi = PendingIntent.getBroadcast(context, (notifId and 0x3FFF) * 3 + 3, cancelIntent, piFlags)
 
-                val pkg = context.packageName
-
-                fun bindViews(rv: RemoteViews, isExpanded: Boolean) {{
-                    rv.setTextViewText(R.id.tv_alert_title, title)
-                    rv.setTextViewText(R.id.tv_alert_body, body)
-                    if (isExpanded) {{
-                        if (summary.isNotBlank()) {{
-                            rv.setViewVisibility(R.id.tv_alert_summary, android.view.View.VISIBLE)
-                            rv.setTextViewText(R.id.tv_alert_summary, summary)
-                        }} else {{
-                            rv.setViewVisibility(R.id.tv_alert_summary, android.view.View.GONE)
-                        }}
-                    }}
-                    rv.setOnClickPendingIntent(R.id.btn_alert_mute, mutePi)
-                    if (includeDone) {{
-                        rv.setViewVisibility(R.id.btn_alert_cancel, android.view.View.VISIBLE)
-                        rv.setOnClickPendingIntent(R.id.btn_alert_cancel, cancelPi)
-                        rv.setViewVisibility(R.id.btn_alert_done, android.view.View.VISIBLE)
-                        rv.setOnClickPendingIntent(R.id.btn_alert_done, donePi)
-                    }} else {{
-                        rv.setViewVisibility(R.id.btn_alert_cancel, android.view.View.GONE)
-                        rv.setViewVisibility(R.id.btn_alert_done, android.view.View.GONE)
-                    }}
-                }}
-
-                val compactRv = RemoteViews(pkg, R.layout.layout_notif_alert_compact)
-                val expandedRv = RemoteViews(pkg, R.layout.layout_notif_alert_expanded)
-                bindViews(compactRv, false)
-                bindViews(expandedRv, true)
-
+                val cleanTitle = title
+                    .replace("🚨 ", "")
+                    .replace("🔔 ", "")
+                    .replace("📌 ", "")
+                    .replace("📅 ", "")
+                    .trim()
+                val accentColor = if (urgent) 0xFFDC2626.toInt() else 0xFF0068FF.toInt()
+                val subTxt = summary.ifBlank {{ if (target.isNotBlank()) target else "Việc & Hẹn" }}
                 val builder = NotificationCompat.Builder(context, channelId)
-                    .setSmallIcon(context.applicationInfo.icon)
-                    .setContentTitle(title)
+                    .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                    .setColor(accentColor)
+                    .setSubText(subTxt)
+                    .setContentTitle(cleanTitle.ifBlank {{ title }})
                     .setContentText(body)
+                    .setStyle(
+                        NotificationCompat.BigTextStyle()
+                            .setBigContentTitle(cleanTitle.ifBlank {{ title }})
+                            .setSummaryText(subTxt)
+                            .bigText(body)
+                    )
                     .setContentIntent(openPi)
-                    .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-                    .setCustomContentView(compactRv)
-                    .setCustomBigContentView(expandedRv)
-                    .setCustomHeadsUpContentView(compactRv)
+                    .setShowWhen(true)
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(onlyAlertOnce)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setPriority(if (urgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
                     .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+                if (includeDone) {{
+                    builder.addAction(0, "Hoàn thành", donePi)
+                    builder.addAction(0, "Hủy", cancelPi)
+                    builder.addAction(0, "Tắt TB", mutePi)
+                }} else {{
+                    builder.addAction(0, "Đã xem", mutePi)
+                }}
 
                 nm.notify(notifId, builder.build())
                 true

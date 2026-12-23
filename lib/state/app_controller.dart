@@ -2055,12 +2055,38 @@ class AppController extends ChangeNotifier {
     if (toAdd.isNotEmpty) {
       tasks = [...toAdd, ...tasks];
       await _storage.saveTasks(tasks);
+      for (final item in toAdd.take(3)) {
+        final level = _alertLevelForTarget(item.sourceTarget);
+        if (level == MonitorAlertLevel.watchOnly) continue;
+        final parts = <String>[];
+        if (item.deadline.trim().isNotEmpty) {
+          parts.add('Hạn: ${item.deadline.trim()}');
+        }
+        if (item.location.trim().isNotEmpty) {
+          parts.add('Địa điểm: ${item.location.trim()}');
+        }
+        if (item.description.trim().isNotEmpty) {
+          parts.add(item.description.trim());
+        }
+        final body = parts.isNotEmpty
+            ? parts.join(' • ')
+            : 'Công việc mới từ ${item.sourceTarget}';
+        final nid = 61000 + (item.id.hashCode.abs() % 18000);
+        unawaited(_reminderService.showTaskOrReminderNotification(
+          notifId: nid,
+          title: item.title,
+          body: body,
+          sourceTarget: item.sourceTarget,
+          subLabel: '${item.sourceTarget} • Việc mới',
+          urgent: item.priority == TaskPriority.high,
+        ));
+      }
     }
   }
 
   Future<void> _mergeExtractedReminders(List<ReminderItem> incoming) async {
     if (incoming.isEmpty) return;
-    var added = 0;
+    final newlyAdded = <ReminderItem>[];
     for (final item in incoming) {
       if (item.title.trim().isEmpty) continue;
       if (_isReminderDismissed(
@@ -2083,12 +2109,31 @@ class AppController extends ChangeNotifier {
               30);
       if (duplicate) continue;
       reminders = [item, ...reminders];
-      added++;
+      newlyAdded.add(item);
     }
-    if (added > 0) {
+    if (newlyAdded.isNotEmpty) {
       reminders.sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
       await _storage.saveReminders(reminders);
       await _reminderService.rescheduleAll(reminders, settings);
+      for (final item in newlyAdded.take(3)) {
+        final level = _alertLevelForTarget(item.sourceTarget);
+        if (level == MonitorAlertLevel.watchOnly) continue;
+        final hh = item.scheduledAt.hour.toString().padLeft(2, '0');
+        final mm = item.scheduledAt.minute.toString().padLeft(2, '0');
+        final dd = item.scheduledAt.day.toString().padLeft(2, '0');
+        final mo = item.scheduledAt.month.toString().padLeft(2, '0');
+        final body = item.note.trim().isNotEmpty
+            ? 'Lúc $hh:$mm ngày $dd/$mo • ${item.note.trim()}'
+            : 'Lịch hẹn lúc $hh:$mm ngày $dd/$mo từ ${item.sourceTarget}';
+        unawaited(_reminderService.showTaskOrReminderNotification(
+          notifId: item.notificationId,
+          title: item.title,
+          body: body,
+          sourceTarget: item.sourceTarget,
+          subLabel: '${item.sourceTarget} • Lịch hẹn $hh:$mm $dd/$mo',
+          urgent: item.isUrgent,
+        ));
+      }
     }
   }
 

@@ -1241,6 +1241,70 @@ class ReminderService {
   }
 
   /// Hiển thị / cập nhật thông báo hợp nhất (Tin đến + AI đã trả lời) trên điện thoại
+  Future<void> showTaskOrReminderNotification({
+    required int notifId,
+    required String title,
+    required String body,
+    required String sourceTarget,
+    required String subLabel,
+    bool urgent = false,
+  }) async {
+    await initialize();
+    if (await isMessageMuted(
+      targetName: sourceTarget,
+      title: title,
+      snippet: body,
+    )) {
+      return;
+    }
+    final ok = await _showNativeAlertWithInlineButtons(
+      notifId: notifId,
+      channelId: 'zalo_dnt_task_reminder_v1',
+      channelName: 'Công việc & Lịch hẹn Zalo',
+      title: title,
+      body: body,
+      summary: subLabel,
+      target: sourceTarget,
+      rawTitle: title,
+      snippet: body,
+      includeDone: true,
+      urgent: urgent,
+      onlyAlertOnce: false,
+    );
+    if (!ok) {
+      final androidDetails = AndroidNotificationDetails(
+        'zalo_dnt_task_reminder_v1',
+        'Công việc & Lịch hẹn Zalo',
+        channelDescription: 'Thông báo nổi cho công việc và lịch hẹn mới có nút thao tác nhanh',
+        importance: Importance.high,
+        priority: Priority.high,
+        subText: subLabel,
+        styleInformation: BigTextStyleInformation(
+          body,
+          contentTitle: title,
+          summaryText: subLabel,
+        ),
+        actions: const <AndroidNotificationAction>[
+          AndroidNotificationAction('mark_done', 'Hoàn thành', showsUserInterface: false, cancelNotification: true),
+          AndroidNotificationAction('cancel_item', 'Hủy', showsUserInterface: false, cancelNotification: true),
+          AndroidNotificationAction('ack_read', 'Tắt TB', showsUserInterface: false, cancelNotification: true),
+        ],
+      );
+      await _plugin.show(
+        notifId,
+        title,
+        body,
+        NotificationDetails(android: androidDetails),
+        payload: jsonEncode({
+          'target': sourceTarget,
+          'title': title,
+          'snippet': body,
+          'notificationId': notifId,
+        }),
+      );
+    }
+  }
+
   Future<void> showAutoReplyNotification({
     required String targetName,
     required String replyText,
