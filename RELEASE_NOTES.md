@@ -1,3 +1,6 @@
+## v2.5.55
+- Sửa lỗi biên dịch tại phần đẩy thông báo Công việc & Lịch hẹn (dùng đúng trường mô tả của lịch hẹn và truyền đúng tham số kiểm tra trạng thái tắt thông báo), giữ nguyên toàn bộ nâng cấp thông báo nổi có 3 nút thao tác nhanh và giao diện chuẩn HyperOS của v2.5.54.
+
 ## v2.5.54
 - Đẩy thông báo nổi trực tiếp lên thanh thông báo điện thoại ngay khi phát hiện Công việc hoặc Lịch hẹn mới (kênh ưu tiên cao) kèm sẵn 3 nút thao tác nhanh Hoàn thành, Hủy và Tắt thông báo ngay ngoài màn hình.
 - Làm lại giao diện thông báo đẩy (cả thông báo việc/hẹn lẫn thông báo cập nhật) theo phong cách chuẩn HyperOS/Android: bỏ khung tùy chỉnh thô, không lặp đôi logo ứng dụng, tiêu đề sạch không rác emoji, hiển thị gọn gàng nội dung điểm mới và hàng nút bấm dạng viên thuốc sắc nét.

@@ -2122,8 +2122,8 @@ class AppController extends ChangeNotifier {
         final mm = item.scheduledAt.minute.toString().padLeft(2, '0');
         final dd = item.scheduledAt.day.toString().padLeft(2, '0');
         final mo = item.scheduledAt.month.toString().padLeft(2, '0');
-        final body = item.note.trim().isNotEmpty
-            ? 'Lúc $hh:$mm ngày $dd/$mo • ${item.note.trim()}'
+        final body = item.description.trim().isNotEmpty
+            ? 'Lúc $hh:$mm ngày $dd/$mo • ${item.description.trim()}'
             : 'Lịch hẹn lúc $hh:$mm ngày $dd/$mo từ ${item.sourceTarget}';
         unawaited(_reminderService.showTaskOrReminderNotification(
           notifId: item.notificationId,

@@ -1250,11 +1250,7 @@ class ReminderService {
     bool urgent = false,
   }) async {
     await initialize();
-    if (await isMessageMuted(
-      targetName: sourceTarget,
-      title: title,
-      snippet: body,
-    )) {
+    if (await isMessageMuted(sourceTarget, title, body)) {
       return;
     }
     final ok = await _showNativeAlertWithInlineButtons(
