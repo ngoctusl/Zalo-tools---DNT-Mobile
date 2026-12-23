@@ -266,6 +266,18 @@ class AppController extends ChangeNotifier {
       );
       final sig = MessageFilterService.contentSignature(msg);
       if (_messageSignatures.contains(sig)) continue;
+      // Cross-source dedup: avoid duplicating a message already captured by Zalo Web / Notification
+      final normTarget = targetName.toLowerCase();
+      final normText = text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+      final alreadyExists = messages.any((existing) {
+        if (existing.targetName.trim().toLowerCase() != normTarget) return false;
+        final exText = existing.text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+        return exText == normText;
+      });
+      if (alreadyExists) {
+        _messageSignatures.add(sig);
+        continue;
+      }
       _messageSignatures.add(sig);
       _processedMessageIds.add('${msg.targetName}::${msg.id}');
       added.add(msg);
@@ -275,6 +287,7 @@ class AppController extends ChangeNotifier {
     if (added.isNotEmpty) {
       accessibilityCapturedCount += added.length;
       messages.addAll(added);
+      messages.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
       _trimMessagesBalanced();
       await _vault.appendMessages(added);
       await _storage.saveMessages(messages);
@@ -310,6 +323,15 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }
     return sent;
+  }
+
+  /// Xóa tin nhắn cục bộ của 1 cuộc trò chuyện để gom lại sạch sẽ từ đầu (tránh rác cũ)
+  Future<void> clearLocalThreadMessages(String targetName) async {
+    final norm = targetName.trim().toLowerCase();
+    if (norm.isEmpty) return;
+    messages.removeWhere((m) => m.targetName.trim().toLowerCase() == norm);
+    await _storage.saveMessages(messages);
+    notifyListeners();
   }
 
   Future<void> analyzeLocalZaloFile(

@@ -1,4 +1,4 @@
-Phiên bản 2.5.60:
-- Sửa lỗi Trợ năng chưa gom được tin nhắn từ ứng dụng Zalo: bổ sung cờ đọc khung giao diện tùy biến, đọc cả nội dung chữ lẫn mô tả khung nhìn, hỗ trợ tìm cửa sổ Zalo trực tiếp và tự giữ tên nhóm khi cuộn nhanh.
-- Tự động nạp toàn bộ tin nhắn vừa thu thập từ Trợ năng ngay khi quay lại Zalo Tools mà không cần bấm làm mới thủ công.
-- Hiển thị dòng trạng thái trực tiếp trong tab Zalo App (số sự kiện, số khung chữ đọc được và cảnh báo nếu hệ thống tạm ngắt dịch vụ Trợ năng sau khi cài bản cập nhật).
+Phiên bản 2.5.61:
+- Bóc tách chính xác ngày giờ thực tế từ nội dung và mốc ngày trong app Zalo (ví dụ 20:30 15/12/2025) thay vì gán giờ lúc cuộn màn hình, đồng thời dọn sạch ký tự hệ thống thừa như [i], [s], GỌI LẠI.
+- Phân biệt chính xác tin nhắn của mình và đối phương bằng cả ngữ nghĩa (cuộc gọi đi/đến, trạng thái đã gửi/nhận/xem) lẫn vị trí khung bong bóng bên trong thay vì toàn chiều rộng màn hình.
+- Sửa lỗi đảo ngược thứ tự tin nhắn khi trộn giữa Zalo Web và Zalo App: sắp xếp theo thời gian thực của từng tin, chống trùng chéo nguồn, tách sạch tên tệp đính kèm sau [File] để khớp đúng tệp gốc trên máy, và thêm nút dọn cache từng hội thoại để gom lại sạch sẽ.

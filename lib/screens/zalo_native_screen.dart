@@ -732,14 +732,55 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
     AppController c,
     String targetName,
   ) {
-    final threadMsgs = c.messages
+    DateTime effectiveTime(ZaloMessage m) {
+      final tl = m.timeLabel.trim();
+      final fullMatch =
+          RegExp(r'^(\d{1,2}):(\d{2})\s+(\d{1,2})/(\d{1,2})/(\d{4})')
+              .firstMatch(tl);
+      if (fullMatch != null) {
+        final hh = int.tryParse(fullMatch.group(1)!) ?? 0;
+        final mm = int.tryParse(fullMatch.group(2)!) ?? 0;
+        final dd = int.tryParse(fullMatch.group(3)!) ?? 1;
+        final mo = int.tryParse(fullMatch.group(4)!) ?? 1;
+        final yy = int.tryParse(fullMatch.group(5)!) ?? m.capturedAt.year;
+        return DateTime(yy, mo, dd, hh, mm, m.capturedAt.second, m.capturedAt.millisecond);
+      }
+      final hmMatch = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(tl);
+      if (hmMatch != null) {
+        final hh = int.tryParse(hmMatch.group(1)!) ?? m.capturedAt.hour;
+        final mm = int.tryParse(hmMatch.group(2)!) ?? m.capturedAt.minute;
+        return DateTime(
+          m.capturedAt.year,
+          m.capturedAt.month,
+          m.capturedAt.day,
+          hh,
+          mm,
+          m.capturedAt.second,
+          m.capturedAt.millisecond,
+        );
+      }
+      return m.capturedAt;
+    }
+
+    final rawThread = c.messages
         .where(
           (m) =>
               m.targetName.trim().toLowerCase() ==
               targetName.trim().toLowerCase(),
         )
         .toList()
-      ..sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+      ..sort((a, b) => effectiveTime(a).compareTo(effectiveTime(b)));
+
+    // Loại bỏ bản ghi trùng nội dung giữa Zalo Web và Zalo App trong cùng hội thoại
+    final threadMsgs = <ZaloMessage>[];
+    final seenInThread = <String>{};
+    for (final m in rawThread) {
+      final normTxt = m.text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      final key = '${m.isSelf ? "1" : "0"}|$normTxt|${m.timeLabel.trim()}';
+      if (seenInThread.add(key)) {
+        threadMsgs.add(m);
+      }
+    }
 
     return Scaffold(
       backgroundColor: AppTheme.background,
@@ -770,6 +811,21 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Xóa cache hội thoại này để gom lại sạch',
+            onPressed: () async {
+              await c.clearLocalThreadMessages(targetName);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Đã dọn cache "$targetName" — mở Zalo lướt lại để gom chuẩn thời gian.'),
+                    duration: const Duration(seconds: 3),
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.cleaning_services_outlined, size: 19),
+          ),
           IconButton(
             tooltip: 'Mở app Zalo để cuộn lấy thêm tin cũ',
             onPressed: () => c.openZaloAppNative(),

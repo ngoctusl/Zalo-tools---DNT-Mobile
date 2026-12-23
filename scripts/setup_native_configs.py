@@ -5448,6 +5448,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 class ZaloAccessibilityService : AccessibilityService() {{
@@ -5465,7 +5466,7 @@ class ZaloAccessibilityService : AccessibilityService() {{
         @Volatile
         var totalEventCount: Int = 0
         @Volatile
-        var lastDebugInfo: String = "" 
+        var lastDebugInfo: String = ""
 
         private val zaloPackages = setOf("com.zing.zalo", "com.zing.zalo.beta")
         private val pendingCaptured = ArrayDeque<Map<String, Any?>>()
@@ -5482,12 +5483,18 @@ class ZaloAccessibilityService : AccessibilityService() {{
             "nhập tin nhắn", "tin nhắn", "đã gửi", "đã nhận", "đã xem", "trả lời",
             "chuyển tiếp", "thu hồi", "sao chép", "xóa", "ghim", "thích", "gửi",
             "hình ảnh", "nhãn dán", "ghi âm", "cuộc gọi thoại", "cuộc gọi video",
-            "nhấn để tải", "đang tải", "mở", "xem thêm", "hôm nay", "hôm qua"
+            "nhấn để tải", "đang tải", "mở", "xem thêm", "hôm nay", "hôm qua",
+            "gọi lại", "đã có trên máy"
         )
 
         private val timeOnlyRegex = Regex("^\\\\d{{1,2}}:\\\\d{{2}}(\\\\s*(AM|PM|SA|CH))?$", RegexOption.IGNORE_CASE)
-        private val dateOnlyRegex = Regex("^(\\\\d{{1,2}}/\\\\d{{1,2}}(/\\\\d{{2,4}})?|T[2-7]|CN|Thứ\\\\s+[2-7]|Chủ\\\\s+nhật).*$", RegexOption.IGNORE_CASE)
-        private val fileExtRegex = Regex("([^\\\\n/\\\\\\\\:*?\\"<>|]{{2,140}}\\\\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv))", RegexOption.IGNORE_CASE)
+        private val fullDateTimeRegex = Regex("(\\\\d{{1,2}}):(\\\\d{{2}})\\\\s+(\\\\d{{1,2}})/(\\\\d{{1,2}})/(\\\\d{{4}})")
+        private val dateOnlyRegex = Regex("(\\\\d{{1,2}})/(\\\\d{{1,2}})/(\\\\d{{4}})")
+        private val trailingTimeRegex = Regex("\\\\s+(\\\\d{{1,2}}):(\\\\d{{2}})\\\\s*$")
+        private val leadingTimeRegex = Regex("^(\\\\d{{1,2}}):(\\\\d{{2}})\\\\s+")
+        private val fileAfterTagRegex = Regex("\\\\[File\\\\]\\\\s*([^\\\\n]+?\\\\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv))", RegexOption.IGNORE_CASE)
+        private val fileTokenRegex = Regex("([A-Za-z0-9_\\\\-\\\\.\\\\u00C0-\\\\u024F\\\\u1E00-\\\\u1EFF]+\\\\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv))", RegexOption.IGNORE_CASE)
+        private val statusNoiseRegex = Regex("\\\\[(i|s)\\\\]|Đã có trên máy|GỌI LẠI|Đã gửi|Đã nhận|Đã xem", RegexOption.IGNORE_CASE)
 
         fun isServiceEnabled(context: Context): Boolean {{
             return try {{
@@ -5539,6 +5546,22 @@ class ZaloAccessibilityService : AccessibilityService() {{
             }}
         }}
 
+        private fun buildEpochMs(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long {{
+            return try {{
+                val cal = Calendar.getInstance()
+                cal.set(Calendar.YEAR, year)
+                cal.set(Calendar.MONTH, (month - 1).coerceIn(0, 11))
+                cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 31))
+                cal.set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+                cal.set(Calendar.MINUTE, minute.coerceIn(0, 59))
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                cal.timeInMillis
+            }} catch (_: Exception) {{
+                0L
+            }}
+        }}
+
         private fun findMatchingLocalZaloFile(fileName: String): String {{
             val clean = fileName.trim().lowercase()
             if (clean.isEmpty()) return ""
@@ -5558,7 +5581,8 @@ class ZaloAccessibilityService : AccessibilityService() {{
                 val list = d.listFiles() ?: continue
                 for (f in list) {{
                     if (!f.isFile || f.length() <= 0L) continue
-                    if (f.name.lowercase() == clean) return f.absolutePath
+                    val fn = f.name.lowercase()
+                    if (fn == clean || fn.endsWith(clean) || clean.endsWith(fn)) return f.absolutePath
                 }}
             }}
             return ""
@@ -5633,6 +5657,14 @@ class ZaloAccessibilityService : AccessibilityService() {{
 
     override fun onInterrupt() {{}}
 
+    private data class CapturedNode(
+        val text: String,
+        val rect: Rect,
+        val viewId: String,
+        val innerLeft: Int,
+        val innerRight: Int
+    )
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {{
         if (!captureEnabled) return
         val pkgName = event?.packageName?.toString() ?: ""
@@ -5674,7 +5706,7 @@ class ZaloAccessibilityService : AccessibilityService() {{
 
             var detectedTitle = ""
             var bestHeaderScore = -1
-            val rawTexts = mutableListOf<Triple<String, Rect, String>>()
+            val rawNodes = mutableListOf<CapturedNode>()
             val seenNodeRects = HashSet<String>()
 
             fun walk(node: AccessibilityNodeInfo?, depth: Int) {{
@@ -5706,7 +5738,26 @@ class ZaloAccessibilityService : AccessibilityService() {{
                                     }}
                                 }}
                             }} else if (r.top >= bodyTopMin && r.bottom <= bodyBottomMax) {{
-                                rawTexts.add(Triple(text, r, viewId))
+                                // Inspect child bounds when parent container spans nearly full screen width
+                                var innerL = r.left
+                                var innerR = r.right
+                                if (r.width() > (screenW * 0.85f).toInt() && node.childCount > 0) {{
+                                    for (ci in 0 until node.childCount) {{
+                                        val ch = try {{ node.getChild(ci) }} catch (_: Exception) {{ null }}
+                                        if (ch != null) {{
+                                            val cr = Rect()
+                                            ch.getBoundsInScreen(cr)
+                                            if (cr.width() > 40 && cr.width() < (screenW * 0.80f).toInt()) {{
+                                                innerL = cr.left
+                                                innerR = cr.right
+                                                try {{ ch.recycle() }} catch (_: Exception) {{}}
+                                                break
+                                            }}
+                                            try {{ ch.recycle() }} catch (_: Exception) {{}}
+                                        }}
+                                    }}
+                                }}
+                                rawNodes.add(CapturedNode(text, r, viewId, innerL, innerR))
                             }}
                         }}
                     }}
@@ -5725,13 +5776,12 @@ class ZaloAccessibilityService : AccessibilityService() {{
             if (detectedTitle.isBlank() && lastActiveConversation.isNotBlank() && (now - lastActiveConvAtMs) < 10L * 60L * 1000L) {{
                 detectedTitle = lastActiveConversation
             }}
-            lastDebugInfo = "SK #$totalEventCount • ${{rawTexts.size}} khung chữ • Nhóm: ${{if (detectedTitle.isNotEmpty()) detectedTitle else "(chưa thấy tiêu đề)"}}"
-            if (detectedTitle.isBlank() || rawTexts.isEmpty()) return
+            lastDebugInfo = "SK #$totalEventCount • ${{rawNodes.size}} khung chữ • Nhóm: ${{if (detectedTitle.isNotEmpty()) detectedTitle else "(chưa thấy tiêu đề)"}}"
+            if (detectedTitle.isBlank() || rawNodes.isEmpty()) return
             lastActiveConversation = detectedTitle
             lastActiveConvAtMs = now
 
-            // Prune stale dedup entries
-            if (recentDedup.size > 800) {{
+            if (recentDedup.size > 1200) {{
                 val cutoff = now - dedupTtlMs
                 val it = recentDedup.entries.iterator()
                 while (it.hasNext()) {{
@@ -5739,55 +5789,166 @@ class ZaloAccessibilityService : AccessibilityService() {{
                 }}
             }}
 
-            // Sort body text nodes top-to-bottom, left-to-right
-            rawTexts.sortWith(compareBy<Triple<String, Rect, String>> {{ it.second.top }}.thenBy {{ it.second.left }})
+            rawNodes.sortWith(compareBy<CapturedNode> {{ it.rect.top }}.thenBy {{ it.rect.left }})
+
+            val nowCal = Calendar.getInstance()
+            var ctxYear = nowCal.get(Calendar.YEAR)
+            var ctxMonth = nowCal.get(Calendar.MONTH) + 1
+            var ctxDay = nowCal.get(Calendar.DAY_OF_MONTH)
+            var lastKnownEpochMs = 0L
 
             val batch = mutableListOf<Map<String, Any?>>()
             var lastSenderCandidate = ""
             var lastTimeCandidate = ""
+            var seqOffsetMs = 0L
 
-            for ((txt, rect, viewId) in rawTexts) {{
-                val clean = txt.replace(Regex("\\\\s+"), " ").trim()
-                if (clean.length < 2) continue
-                val low = clean.lowercase()
-                if (timeOnlyRegex.matches(clean)) {{
-                    lastTimeCandidate = clean
-                    continue
-                }}
-                if (dateOnlyRegex.matches(clean) && clean.length <= 24) continue
-                if (ignoredBubbleTexts.contains(low)) continue
-                if (clean.equals(detectedTitle, ignoreCase = true)) continue
+            for (nodeItem in rawNodes) {{
+                val rawClean = nodeItem.text.replace(Regex("\\\\s+"), " ").trim()
+                if (rawClean.length < 2) continue
+                val lowRaw = rawClean.lowercase()
 
-                // Detect small sender label above incoming group bubble
-                val isSenderId = viewId.contains("sender", ignoreCase = true) || viewId.contains("author", ignoreCase = true)
-                if (isSenderId && clean.length <= 42) {{
-                    lastSenderCandidate = clean
+                // 1. Standalone time pill
+                if (timeOnlyRegex.matches(rawClean)) {{
+                    lastTimeCandidate = rawClean.take(5)
                     continue
                 }}
 
-                val isSelf = rect.left > (screenW * 0.36f)
+                // 2. Centered date separator pill (e.g. "15/12/2025", "Hôm qua", "Hôm nay")
+                val dmOnly = dateOnlyRegex.find(rawClean)
+                if (dmOnly != null && rawClean.length <= 28 && !fullDateTimeRegex.containsMatchIn(rawClean)) {{
+                    ctxDay = dmOnly.groupValues[1].toIntOrNull() ?: ctxDay
+                    ctxMonth = dmOnly.groupValues[2].toIntOrNull() ?: ctxMonth
+                    ctxYear = dmOnly.groupValues[3].toIntOrNull() ?: ctxYear
+                    continue
+                }}
+                if (lowRaw == "hôm qua" || lowRaw.startsWith("hôm qua ")) {{
+                    val yCal = Calendar.getInstance()
+                    yCal.add(Calendar.DAY_OF_MONTH, -1)
+                    ctxYear = yCal.get(Calendar.YEAR)
+                    ctxMonth = yCal.get(Calendar.MONTH) + 1
+                    ctxDay = yCal.get(Calendar.DAY_OF_MONTH)
+                    if (rawClean.length <= 16) continue
+                }}
+                if (ignoredBubbleTexts.contains(lowRaw)) continue
+                if (rawClean.equals(detectedTitle, ignoreCase = true)) continue
+
+                // 3. Small sender label above incoming group bubble
+                val isSenderId = nodeItem.viewId.contains("sender", ignoreCase = true) || nodeItem.viewId.contains("author", ignoreCase = true)
+                if (isSenderId && rawClean.length <= 42) {{
+                    lastSenderCandidate = rawClean
+                    continue
+                }}
+
+                // 4. Parse real timestamp embedded inside Zalo's contentDescription/text
+                var msgEpochMs = 0L
+                var displayTimeLabel = ""
+                var working = rawClean
+
+                val fdt = fullDateTimeRegex.find(working)
+                if (fdt != null) {{
+                    val hh = fdt.groupValues[1].toIntOrNull() ?: 0
+                    val mm = fdt.groupValues[2].toIntOrNull() ?: 0
+                    val dd = fdt.groupValues[3].toIntOrNull() ?: ctxDay
+                    val mo = fdt.groupValues[4].toIntOrNull() ?: ctxMonth
+                    val yy = fdt.groupValues[5].toIntOrNull() ?: ctxYear
+                    ctxDay = dd; ctxMonth = mo; ctxYear = yy
+                    msgEpochMs = buildEpochMs(yy, mo, dd, hh, mm)
+                    displayTimeLabel = "${{hh.toString().padStart(2, '0')}}:${{mm.toString().padStart(2, '0')}} ${{dd.toString().padStart(2, '0')}}/${{mo.toString().padStart(2, '0')}}/$yy"
+                    working = working.replace(fdt.value, " ").trim()
+                }} else {{
+                    val tmTrail = trailingTimeRegex.find(working)
+                    val tmLead = if (tmTrail == null) leadingTimeRegex.find(working) else null
+                    val tm = tmTrail ?: tmLead
+                    if (tm != null) {{
+                        val hh = tm.groupValues[1].toIntOrNull() ?: 0
+                        val mm = tm.groupValues[2].toIntOrNull() ?: 0
+                        msgEpochMs = buildEpochMs(ctxYear, ctxMonth, ctxDay, hh, mm)
+                        val hhmm = "${{hh.toString().padStart(2, '0')}}:${{mm.toString().padStart(2, '0')}}"
+                        val isToday = (ctxYear == nowCal.get(Calendar.YEAR) && ctxMonth == (nowCal.get(Calendar.MONTH) + 1) && ctxDay == nowCal.get(Calendar.DAY_OF_MONTH))
+                        displayTimeLabel = if (isToday) hhmm else "$hhmm ${{ctxDay.toString().padStart(2, '0')}}/${{ctxMonth.toString().padStart(2, '0')}}/$ctxYear"
+                        working = working.replace(tm.value, " ").trim()
+                    }} else if (lastTimeCandidate.contains(":")) {{
+                        val parts = lastTimeCandidate.split(":")
+                        val hh = parts[0].toIntOrNull() ?: 0
+                        val mm = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                        msgEpochMs = buildEpochMs(ctxYear, ctxMonth, ctxDay, hh, mm)
+                        val isToday = (ctxYear == nowCal.get(Calendar.YEAR) && ctxMonth == (nowCal.get(Calendar.MONTH) + 1) && ctxDay == nowCal.get(Calendar.DAY_OF_MONTH))
+                        displayTimeLabel = if (isToday) lastTimeCandidate else "$lastTimeCandidate ${{ctxDay.toString().padStart(2, '0')}}/${{ctxMonth.toString().padStart(2, '0')}}/$ctxYear"
+                    }}
+                }}
+
+                // Strip trailing duplicate HH:mm if both fullDateTime and trailing HH:mm appeared
+                working = trailingTimeRegex.replace(working, "").trim()
+
+                // 5. Extract clean attachment filename BEFORE stripping [File]
+                var attName = ""
+                var attPath = ""
+                val fmTag = fileAfterTagRegex.find(working)
+                val fmTok = if (fmTag == null) fileTokenRegex.find(working) else null
+                if (fmTag != null) {{
+                    attName = fmTag.groupValues[1].trim()
+                }} else if (fmTok != null) {{
+                    attName = fmTok.groupValues[1].trim()
+                }}
+                if (attName.isNotEmpty()) {{
+                    attPath = findMatchingLocalZaloFile(attName)
+                }}
+
+                // 6. Determine isSelf accurately (text/call semantics + viewId + left/right margin geometry)
+                val lowWork = working.lowercase()
+                val explicitSelf = lowWork.contains("cuộc gọi thoại đi") ||
+                    lowWork.contains("cuộc gọi video đi") ||
+                    rawClean.contains("[s]Đã gửi", ignoreCase = true) ||
+                    rawClean.contains("[s]Đã nhận", ignoreCase = true) ||
+                    rawClean.contains("[s]Đã xem", ignoreCase = true) ||
+                    nodeItem.viewId.contains("out", ignoreCase = true) ||
+                    nodeItem.viewId.contains("self", ignoreCase = true) ||
+                    nodeItem.viewId.contains("right", ignoreCase = true)
+                val explicitOther = lowWork.contains("cuộc gọi thoại đến") ||
+                    lowWork.contains("cuộc gọi video đến") ||
+                    nodeItem.viewId.contains("recv", ignoreCase = true) ||
+                    nodeItem.viewId.contains("left", ignoreCase = true)
+
+                val leftMargin = nodeItem.innerLeft.coerceAtLeast(0)
+                val rightMargin = (screenW - nodeItem.innerRight).coerceAtLeast(0)
+                val geomSelf = (leftMargin > (screenW * 0.18f).toInt() && rightMargin < (screenW * 0.16f).toInt() && leftMargin > (rightMargin * 1.4f).toInt()) ||
+                    (nodeItem.innerLeft > (screenW * 0.34f).toInt())
+
+                val isSelf = when {{
+                    explicitSelf -> true
+                    explicitOther -> false
+                    else -> geomSelf
+                }}
+
+                // Clean Zalo accessibility markers ([i], [s], GỌI LẠI, Đã có trên máy) from display text
+                var cleanDisplay = statusNoiseRegex.replace(working, " ").replace(Regex("\\\\s+"), " ").trim()
+                if (cleanDisplay.isEmpty() && attName.isNotEmpty()) cleanDisplay = "[Tệp] $attName"
+                if (cleanDisplay.length < 2) continue
+                if (ignoredBubbleTexts.contains(cleanDisplay.lowercase())) continue
+
+                // Anchor epoch ms so messages without explicit timestamp stay ordered right next to their screen neighbors
+                if (msgEpochMs <= 0L) {{
+                    msgEpochMs = if (lastKnownEpochMs > 0L) (lastKnownEpochMs + 1000L) else now
+                }}
+                seqOffsetMs += 100L
+                val finalEpochMs = msgEpochMs + seqOffsetMs
+                lastKnownEpochMs = msgEpochMs
+
                 val sender = if (isSelf) "Tôi" else (if (lastSenderCandidate.isNotEmpty()) lastSenderCandidate else detectedTitle)
                 if (!isSelf) lastSenderCandidate = ""
 
-                val dedupKey = "${{detectedTitle.lowercase()}}|${{clean.lowercase()}}"
+                // Dedup on normalized clean text (ignoring timestamp noise)
+                val dedupKey = "${{detectedTitle.lowercase()}}|${{cleanDisplay.lowercase()}}"
                 val prevTs = recentDedup[dedupKey]
                 if (prevTs != null && (now - prevTs) < dedupTtlMs) continue
                 recentDedup[dedupKey] = now
 
-                var attName = ""
-                var attPath = ""
-                val fm = fileExtRegex.find(clean)
-                if (fm != null) {{
-                    attName = fm.groupValues[1].trim()
-                    attPath = findMatchingLocalZaloFile(attName)
-                }}
-
                 val item = mapOf(
                     "targetName" to detectedTitle,
                     "sender" to sender,
-                    "text" to clean,
-                    "timeLabel" to lastTimeCandidate,
-                    "capturedAtMs" to now,
+                    "text" to cleanDisplay,
+                    "timeLabel" to displayTimeLabel,
+                    "capturedAtMs" to finalEpochMs,
                     "isSelf" to isSelf,
                     "attachmentName" to attName,
                     "attachmentPath" to attPath
