@@ -325,13 +325,40 @@ class AppController extends ChangeNotifier {
     return sent;
   }
 
-  /// Xóa tin nhắn cục bộ của 1 cuộc trò chuyện để gom lại sạch sẽ từ đầu (tránh rác cũ)
+  /// Xóa sạch tin nhắn cục bộ + Vault + chữ ký chống trùng của 1 cuộc trò chuyện để gom lại sạch từ đầu
   Future<void> clearLocalThreadMessages(String targetName) async {
-    final norm = targetName.trim().toLowerCase();
+    final clean = targetName.trim();
+    final norm = clean.toLowerCase();
     if (norm.isEmpty) return;
+    final toRemove = messages
+        .where((m) => m.targetName.trim().toLowerCase() == norm)
+        .toList();
+    for (final m in toRemove) {
+      _messageSignatures.remove(MessageFilterService.contentSignature(m));
+      _processedMessageIds.remove('${m.targetName}::${m.id}');
+    }
     messages.removeWhere((m) => m.targetName.trim().toLowerCase() == norm);
+    await _vault.deleteTargetVault(clean);
     await _storage.saveMessages(messages);
     notifyListeners();
+  }
+
+  /// Tìm đường dẫn tệp gốc trên máy từ tên tệp (tự làm sạch tiền tố [File])
+  String findLocalZaloFilePath(String rawFileName) {
+    final clean = rawFileName
+        .replaceAll(RegExp(r'^\[File\]\s*', caseSensitive: false), '')
+        .trim()
+        .toLowerCase();
+    if (clean.isEmpty) return '';
+    for (final f in localZaloFiles) {
+      final name = (f['name'] ?? '').toString().trim().toLowerCase();
+      final path = (f['path'] ?? '').toString().trim();
+      if (path.isEmpty) continue;
+      if (name == clean || name.endsWith(clean) || clean.endsWith(name)) {
+        if (File(path).existsSync()) return path;
+      }
+    }
+    return '';
   }
 
   Future<void> analyzeLocalZaloFile(

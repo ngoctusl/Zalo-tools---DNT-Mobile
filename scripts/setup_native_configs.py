@@ -5484,7 +5484,10 @@ class ZaloAccessibilityService : AccessibilityService() {{
             "chuyển tiếp", "thu hồi", "sao chép", "xóa", "ghim", "thích", "gửi",
             "hình ảnh", "nhãn dán", "ghi âm", "cuộc gọi thoại", "cuộc gọi video",
             "nhấn để tải", "đang tải", "mở", "xem thêm", "hôm nay", "hôm qua",
-            "gọi lại", "đã có trên máy"
+            "gọi lại", "đã có trên máy", "lưu my documents", "lưu vào my documents",
+            "lưu file", "lưu về máy", "lưu vào cloud", "lưu vào cloud của tôi",
+            "tải xuống", "chia sẻ", "xem trước", "mở bằng", "xem ảnh", "lưu ảnh",
+            "đã lưu", "lưu vào bộ sưu tập", "chuyển đến"
         )
 
         private val timeOnlyRegex = Regex("^\\\\d{{1,2}}:\\\\d{{2}}(\\\\s*(AM|PM|SA|CH))?$", RegexOption.IGNORE_CASE)
@@ -5700,12 +5703,16 @@ class ZaloAccessibilityService : AccessibilityService() {{
             val screenW = dm.widthPixels.coerceAtLeast(360)
             val screenH = dm.heightPixels.coerceAtLeast(640)
 
-            val headerTopMax = (screenH * 0.16f).toInt()
-            val bodyTopMin = (screenH * 0.09f).toInt()
-            val bodyBottomMax = (screenH * 0.92f).toInt()
+            val headerTopMin = (screenH * 0.02f).toInt()
+            val headerTopMax = (screenH * 0.115f).toInt()
+            val headerBottomMax = (screenH * 0.145f).toInt()
+            val bodyTopMin = (screenH * 0.105f).toInt()
+            val bodyBottomMax = (screenH * 0.90f).toInt()
 
             var detectedTitle = ""
             var bestHeaderScore = -1
+            var hasChatInputBox = false
+            var hasBottomNavTab = false
             val rawNodes = mutableListOf<CapturedNode>()
             val seenNodeRects = HashSet<String>()
 
@@ -5715,23 +5722,37 @@ class ZaloAccessibilityService : AccessibilityService() {{
                 val t2 = node.contentDescription?.toString()?.trim() ?: ""
                 val text = if (t1.isNotEmpty()) t1 else t2
                 val viewId = node.viewIdResourceName ?: ""
+                val cls = node.className?.toString() ?: ""
+
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.bottom > 0 && r.top < screenH) {{
+                    val lowCheck = text.lowercase()
+                    // Detect Zalo main screen bottom tabs so we NEVER capture chat list previews into a conversation
+                    if (r.top > (screenH * 0.85f).toInt() && (lowCheck == "danh bạ" || lowCheck == "khám phá" || lowCheck == "nhật ký" || lowCheck == "cá nhân")) {{
+                        hasBottomNavTab = true
+                    }}
+                    // Detect real chat input box (EditText or message input bar in lower half)
+                    if (r.top > (screenH * 0.45f).toInt() && (cls.contains("EditText", ignoreCase = true) || lowCheck == "tin nhắn" || lowCheck == "nhập tin nhắn" || viewId.contains("chat_input", ignoreCase = true) || viewId.contains("input_msg", ignoreCase = true))) {{
+                        hasChatInputBox = true
+                    }}
+                }}
+
                 if (text.isNotEmpty()) {{
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
                     if (r.width() > 0 && r.height() > 0 && r.bottom > 0 && r.top < screenH) {{
                         val rectKey = "${{r.left}},${{r.top}},${{text.take(40)}}"
                         if (seenNodeRects.add(rectKey)) {{
                             val low = text.lowercase()
-                            if (r.top in 0..headerTopMax && r.bottom <= (screenH * 0.20f).toInt()) {{
-                                val isIgnored = ignoredHeaders.any {{ low == it || low.startsWith("truy cập") || low.startsWith("hoạt động") || low.startsWith("quay lại") || low.startsWith("gọi") || low.startsWith("tìm kiếm") || low.startsWith("menu") || low.startsWith("tùy chọn") }} ||
+                            if (r.top in headerTopMin..headerTopMax && r.bottom <= headerBottomMax) {{
+                                val isIgnored = ignoredHeaders.any {{ low == it || low.startsWith("truy cập") || low.startsWith("hoạt động") || low.startsWith("quay lại") || low.startsWith("gọi") || low.startsWith("tìm kiếm") || low.startsWith("menu") || low.startsWith("tùy chọn") || low.startsWith("tin nhắn ghim") || low.startsWith("đang gọi") || low.startsWith("đang kết nối") }} ||
                                     low.endsWith("thành viên") ||
                                     timeOnlyRegex.matches(text) ||
-                                    text.length > 65
+                                    text.length > 60
                                 if (!isIgnored && text.length >= 2) {{
                                     var score = 10
-                                    if (viewId.contains("title", ignoreCase = true) || viewId.contains("name", ignoreCase = true) || viewId.contains("header", ignoreCase = true)) score += 30
+                                    if (viewId.contains("title", ignoreCase = true) || viewId.contains("name", ignoreCase = true) || viewId.contains("header", ignoreCase = true) || viewId.contains("action_bar", ignoreCase = true)) score += 35
                                     if (t1.isNotEmpty()) score += 10
-                                    if (r.left < screenW * 0.50f) score += 10
+                                    if (r.left < screenW * 0.45f) score += 10
                                     if (score > bestHeaderScore) {{
                                         bestHeaderScore = score
                                         detectedTitle = text
@@ -5757,7 +5778,13 @@ class ZaloAccessibilityService : AccessibilityService() {{
                                         }}
                                     }}
                                 }}
-                                rawNodes.add(CapturedNode(text, r, viewId, innerL, innerR))
+                                val clsName = node.className?.toString() ?: ""
+                                val isActionBtn = clsName.contains("Button", ignoreCase = true) ||
+                                    viewId.contains("btn", ignoreCase = true) ||
+                                    viewId.contains("action", ignoreCase = true)
+                                if (!isActionBtn) {{
+                                    rawNodes.add(CapturedNode(text, r, viewId, innerL, innerR))
+                                }}
                             }}
                         }}
                     }}
@@ -5773,11 +5800,25 @@ class ZaloAccessibilityService : AccessibilityService() {{
             }}
 
             walk(activeRoot, 0)
-            if (detectedTitle.isBlank() && lastActiveConversation.isNotBlank() && (now - lastActiveConvAtMs) < 10L * 60L * 1000L) {{
+            // Strict guard: only capture on a confirmed open chat screen (has input bar, no main-screen bottom tabs)
+            if (hasBottomNavTab || !hasChatInputBox) {{
+                lastActiveConversation = ""
+                lastActiveConvAtMs = 0L
+                lastDebugInfo = "SK #$totalEventCount • Đang ở danh sách/màn hình ngoài (bỏ qua để không lưu nhầm nhóm)"
+                return
+            }}
+            // Short 2.5s grace only during fast scroll inside the same open chat
+            if (detectedTitle.isBlank() && lastActiveConversation.isNotBlank() && (now - lastActiveConvAtMs) < 2500L) {{
                 detectedTitle = lastActiveConversation
             }}
             lastDebugInfo = "SK #$totalEventCount • ${{rawNodes.size}} khung chữ • Nhóm: ${{if (detectedTitle.isNotEmpty()) detectedTitle else "(chưa thấy tiêu đề)"}}"
             if (detectedTitle.isBlank() || rawNodes.isEmpty()) return
+            // Transition settle guard: when switching to a different conversation, skip the first frame so animating messages from the previous chat are never saved into the new chat
+            if (lastActiveConversation.isNotEmpty() && !detectedTitle.equals(lastActiveConversation, ignoreCase = true)) {{
+                lastActiveConversation = detectedTitle
+                lastActiveConvAtMs = now
+                return
+            }}
             lastActiveConversation = detectedTitle
             lastActiveConvAtMs = now
 
@@ -5803,7 +5844,7 @@ class ZaloAccessibilityService : AccessibilityService() {{
             var seqOffsetMs = 0L
 
             for (nodeItem in rawNodes) {{
-                val rawClean = nodeItem.text.replace(Regex("\\\\s+"), " ").trim()
+                val rawClean = nodeItem.text.replace('\u00A0', ' ').replace(Regex("\\\\s+"), " ").trim()
                 if (rawClean.length < 2) continue
                 val lowRaw = rawClean.lowercase()
 

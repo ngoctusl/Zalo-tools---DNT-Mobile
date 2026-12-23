@@ -84,6 +84,120 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
     }
   }
 
+  Future<void> _handleAttachmentTap(
+    BuildContext context,
+    AppController c, {
+    required String targetName,
+    required String fileName,
+    required String localPath,
+  }) async {
+    var path = localPath;
+    if (path.isEmpty) {
+      await c.scanLocalZaloFiles();
+      path = c.findLocalZaloFilePath(fileName);
+    }
+    if (!context.mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  fileName,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  path.isNotEmpty
+                      ? 'Đã tìm thấy tệp gốc trên máy.'
+                      : 'Tệp này chưa có trong /Download/Zalo/. Hãy mở app Zalo và chạm tải tệp 1 lần.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: path.isNotEmpty
+                        ? Colors.green.shade700
+                        : AppTheme.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                if (path.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            Navigator.of(sheetCtx).pop();
+                            final ok = await c.openLocalFile(path);
+                            if (!ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Không tìm thấy ứng dụng phù hợp để mở tệp này.'),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                          label: const Text('Mở tệp'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: c.isAnalyzing
+                              ? null
+                              : () async {
+                                  Navigator.of(sheetCtx).pop();
+                                  await c.analyzeLocalZaloFile(
+                                    {'name': fileName, 'path': path},
+                                    targetName: targetName,
+                                  );
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Đã gửi AI phân tích "$fileName".'),
+                                      ),
+                                    );
+                                  }
+                                },
+                          icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                          label: const Text('Phân tích AI'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.of(sheetCtx).pop();
+                        await c.openZaloAppNative();
+                      },
+                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                      label: const Text('Mở app Zalo để tải tệp'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -91,9 +205,17 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
       builder: (context, _) {
         final c = widget.controller;
 
-        // Nếu đang mở chi tiết 1 cuộc trò chuyện
+        // Nếu đang mở chi tiết 1 cuộc trò chuyện: chặn vuốt/bấm Back hệ thống để quay về danh sách hội thoại thay vì thoát app
         if (_selectedTarget != null) {
-          return _buildChatDetail(context, c, _selectedTarget!);
+          return PopScope(
+            canPop: c.currentTabIndex != 1,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && _selectedTarget != null && c.currentTabIndex == 1) {
+                setState(() => _selectedTarget = null);
+              }
+            },
+            child: _buildChatDetail(context, c, _selectedTarget!),
+          );
         }
 
         // Nhóm tin nhắn theo targetName
@@ -898,49 +1020,82 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
                                   style: const TextStyle(fontSize: 13.5),
                                 ),
                               if (m.attachments.isNotEmpty)
-                                ...m.attachments.map(
-                                  (att) => Container(
-                                    margin: const EdgeInsets.only(top: 5),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.background,
+                                ...m.attachments.map((att) {
+                                  final cleanName = att.name
+                                      .replaceAll(
+                                        RegExp(r'^\[File\]\s*', caseSensitive: false),
+                                        '',
+                                      )
+                                      .trim();
+                                  final resolvedPath = att.localPath.isNotEmpty
+                                      ? att.localPath
+                                      : c.findLocalZaloFilePath(cleanName);
+                                  final hasLocal = resolvedPath.isNotEmpty;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 5),
+                                    child: InkWell(
                                       borderRadius: BorderRadius.circular(8),
-                                      border:
-                                          Border.all(color: AppTheme.border),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          att.localPath.isNotEmpty
-                                              ? Icons.check_circle_outline
-                                              : Icons.attach_file_rounded,
-                                          size: 15,
-                                          color: att.localPath.isNotEmpty
-                                              ? Colors.green
-                                              : AppTheme.primaryAdaptive,
+                                      onTap: () => _handleAttachmentTap(
+                                        context,
+                                        c,
+                                        targetName: targetName,
+                                        fileName: cleanName.isNotEmpty
+                                            ? cleanName
+                                            : att.name,
+                                        localPath: resolvedPath,
+                                      ),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 6,
                                         ),
-                                        const SizedBox(width: 5),
-                                        Flexible(
-                                          child: Text(
-                                            att.localPath.isNotEmpty
-                                                ? '${att.name} (Có tệp gốc)'
-                                                : att.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                            ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.background,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: hasLocal
+                                                ? Colors.green.withAlpha(120)
+                                                : AppTheme.border,
                                           ),
                                         ),
-                                      ],
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              hasLocal
+                                                  ? Icons.check_circle_outline
+                                                  : Icons.attach_file_rounded,
+                                              size: 15,
+                                              color: hasLocal
+                                                  ? Colors.green
+                                                  : AppTheme.primaryAdaptive,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Flexible(
+                                              child: Text(
+                                                hasLocal
+                                                    ? '$cleanName (Mở tệp)'
+                                                    : cleanName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Icon(
+                                              Icons.chevron_right_rounded,
+                                              size: 15,
+                                              color: AppTheme.textSecondary,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
+                                  );
+                                }),
                               const SizedBox(height: 3),
                               Text(
                                 m.timeLabel.isNotEmpty
