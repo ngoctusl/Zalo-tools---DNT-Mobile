@@ -343,6 +343,220 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Quét, làm sạch dữ liệu rác cũ (nút Lưu My Documents/Lưu file, ký tự [i]/[s]/GỌI LẠI),
+  /// bóc tách ngày giờ thực còn dính trong nội dung tin, sửa mình/đối phương cho cuộc gọi đi/đến,
+  /// gộp trùng chéo nguồn và sắp xếp lại toàn bộ lịch sử tin nhắn theo đúng thứ tự thời gian.
+  Future<({int removed, int fixed})> sanitizeAndResortSavedMessages({
+    bool saveImmediately = true,
+  }) async {
+    if (messages.isEmpty) return (removed: 0, fixed: 0);
+
+    const junkTexts = <String>{
+      'lưu my documents',
+      'lưu vào my documents',
+      'lưu file',
+      'lưu về máy',
+      'lưu vào cloud',
+      'lưu vào cloud của tôi',
+      'tải xuống',
+      'chia sẻ',
+      'chuyển tiếp',
+      'xem trước',
+      'mở bằng',
+      'xem ảnh',
+      'lưu ảnh',
+      'đã lưu',
+      'gọi lại',
+      'đã có trên máy',
+      'đã gửi',
+      'đã nhận',
+      'đã xem',
+      'nhập tin nhắn',
+      'lưu vào bộ sưu tập',
+      'chuyển đến',
+    };
+
+    final fullDtRe = RegExp(r'(\d{1,2}):(\d{2})\s+(\d{1,2})/(\d{1,2})/(\d{4})');
+    final trailHmRe = RegExp(r'[\s\u00A0]+(\d{1,2}):(\d{2})\s*$');
+    final leadHmRe = RegExp(r'^(\d{1,2}):(\d{2})[\s\u00A0]+');
+    final noiseRe = RegExp(
+      r'\[(i|s)\]|Đã có trên máy|GỌI LẠI',
+      caseSensitive: false,
+    );
+    final filePrefixRe = RegExp(r'^(?:\d{4}\s+)?\[File\]\s*', caseSensitive: false);
+
+    int removedCount = 0;
+    int fixedCount = 0;
+    final cleaned = <ZaloMessage>[];
+
+    for (final m in messages) {
+      var working = m.text.replaceAll('\u00A0', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      final lowOrig = working.toLowerCase();
+      if (junkTexts.contains(lowOrig)) {
+        removedCount++;
+        continue;
+      }
+
+      var newCapturedAt = m.capturedAt;
+      var newTimeLabel = m.timeLabel.trim();
+      var newIsSelf = m.isSelf;
+      var newSender = m.sender;
+      var changed = false;
+
+      // 1. Extract embedded full HH:mm dd/MM/yyyy from text
+      final fdt = fullDtRe.firstMatch(working);
+      if (fdt != null) {
+        final hh = int.tryParse(fdt.group(1)!) ?? 0;
+        final mm = int.tryParse(fdt.group(2)!) ?? 0;
+        final dd = int.tryParse(fdt.group(3)!) ?? 1;
+        final mo = int.tryParse(fdt.group(4)!) ?? 1;
+        final yy = int.tryParse(fdt.group(5)!) ?? m.capturedAt.year;
+        newCapturedAt = DateTime(yy, mo.clamp(1, 12), dd.clamp(1, 31), hh.clamp(0, 23), mm.clamp(0, 59));
+        newTimeLabel =
+            '${hh.toString().padLeft(2, '0')}:${mm.toString().padLeft(2, '0')} ${dd.toString().padLeft(2, '0')}/${mo.toString().padLeft(2, '0')}/$yy';
+        working = working.replaceFirst(fdt.group(0)!, ' ').trim();
+        changed = true;
+      } else {
+        final tm = trailHmRe.firstMatch(working) ?? leadHmRe.firstMatch(working);
+        if (tm != null) {
+          final hh = int.tryParse(tm.group(1)!) ?? m.capturedAt.hour;
+          final mm = int.tryParse(tm.group(2)!) ?? m.capturedAt.minute;
+          newCapturedAt = DateTime(
+            m.capturedAt.year,
+            m.capturedAt.month,
+            m.capturedAt.day,
+            hh.clamp(0, 23),
+            mm.clamp(0, 59),
+          );
+          newTimeLabel =
+              '${hh.toString().padLeft(2, '0')}:${mm.toString().padLeft(2, '0')}';
+          working = working.replaceFirst(tm.group(0)!, ' ').trim();
+          changed = true;
+        }
+      }
+
+      // Strip trailing duplicate HH:mm left after full date-time extraction
+      final dupTrail = trailHmRe.firstMatch(working);
+      if (dupTrail != null) {
+        working = working.replaceFirst(dupTrail.group(0)!, '').trim();
+        changed = true;
+      }
+
+      // 2. Strip Zalo accessibility noise ([i], [s], Đã có trên máy, GỌI LẠI)
+      final noNoise = working.replaceAll(noiseRe, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (noNoise != working) {
+        working = noNoise;
+        changed = true;
+      }
+
+      if (junkTexts.contains(working.toLowerCase()) && m.attachments.isEmpty) {
+        removedCount++;
+        continue;
+      }
+
+      // 3. Fix outgoing/incoming call direction
+      final lowW = working.toLowerCase();
+      if (lowW.contains('cuộc gọi thoại đi') || lowW.contains('cuộc gọi video đi')) {
+        if (!newIsSelf) {
+          newIsSelf = true;
+          newSender = 'Tôi';
+          changed = true;
+        }
+      } else if (lowW.contains('cuộc gọi thoại đến') || lowW.contains('cuộc gọi video đến')) {
+        if (newIsSelf) {
+          newIsSelf = false;
+          if (newSender == 'Tôi') newSender = m.targetName;
+          changed = true;
+        }
+      }
+
+      // 4. Clean attachment filenames & match local files
+      final newAtts = <ZaloAttachment>[];
+      for (final att in m.attachments) {
+        final cleanAttName = att.name.replaceFirst(filePrefixRe, '').trim();
+        var lp = att.localPath;
+        if (lp.isEmpty && cleanAttName.isNotEmpty) {
+          lp = findLocalZaloFilePath(cleanAttName);
+        }
+        if (cleanAttName != att.name || lp != att.localPath) {
+          changed = true;
+        }
+        newAtts.add(ZaloAttachment(
+          name: cleanAttName.isNotEmpty ? cleanAttName : att.name,
+          url: att.url,
+          mimeType: att.mimeType,
+          sizeLabel: att.sizeLabel,
+          localPath: lp,
+        ));
+      }
+
+      if (working.isEmpty && newAtts.isEmpty) {
+        removedCount++;
+        continue;
+      }
+
+      if (changed) fixedCount++;
+      cleaned.add(ZaloMessage(
+        id: m.id,
+        targetName: m.targetName,
+        sender: newSender,
+        text: working,
+        timeLabel: newTimeLabel,
+        isSelf: newIsSelf,
+        isGroupAdmin: m.isGroupAdmin,
+        senderRole: m.senderRole,
+        replyToSender: m.replyToSender,
+        attachments: newAtts,
+        capturedAt: newCapturedAt,
+        analyzed: m.analyzed,
+      ));
+    }
+
+    // 5. Sort chronologically & deduplicate per conversation
+    cleaned.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+    final deduped = <ZaloMessage>[];
+    final seenIndexByKey = <String, int>{};
+
+    for (final m in cleaned) {
+      final key =
+          '${m.targetName.trim().toLowerCase()}|${m.isSelf ? "1" : "0"}|${m.text.trim().toLowerCase()}';
+      final existingIdx = seenIndexByKey[key];
+      if (existingIdx == null) {
+        seenIndexByKey[key] = deduped.length;
+        deduped.add(m);
+      } else {
+        removedCount++;
+        final prev = deduped[existingIdx];
+        final prevHasFullDate = prev.timeLabel.contains('/');
+        final currHasFullDate = m.timeLabel.contains('/');
+        final currHasLocal = m.attachments.any((a) => a.localPath.isNotEmpty);
+        final prevHasLocal = prev.attachments.any((a) => a.localPath.isNotEmpty);
+        if ((currHasFullDate && !prevHasFullDate) ||
+            (currHasLocal && !prevHasLocal)) {
+          deduped[existingIdx] = m;
+        }
+      }
+    }
+
+    deduped.sort((a, b) => a.capturedAt.compareTo(b.capturedAt));
+
+    if (removedCount > 0 || fixedCount > 0 || deduped.length != messages.length) {
+      messages = deduped;
+      _trimMessagesBalanced();
+      _messageSignatures.clear();
+      _processedMessageIds.clear();
+      for (final m in messages) {
+        _processedMessageIds.add('${m.targetName}::${m.id}');
+        _messageSignatures.add(MessageFilterService.contentSignature(m));
+      }
+      if (saveImmediately) {
+        await _storage.saveMessages(messages);
+      }
+      notifyListeners();
+    }
+    return (removed: removedCount, fixed: fixedCount);
+  }
+
   /// Tìm đường dẫn tệp gốc trên máy từ tên tệp (tự làm sạch tiền tố [File])
   String findLocalZaloFilePath(String rawFileName) {
     final clean = rawFileName
@@ -753,6 +967,7 @@ class AppController extends ChangeNotifier {
       totalMax: 6000,
     );
     messages = vaultHot.isNotEmpty ? vaultHot : cleanLegacy;
+    await sanitizeAndResortSavedMessages(saveImmediately: true);
     vaultStats = await _vault.getStats();
     unawaited(OfflineSttService.instance.getStatus());
     await _localSearch.init();

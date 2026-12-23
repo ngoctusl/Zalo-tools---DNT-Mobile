@@ -313,6 +313,24 @@ class _ZaloNativeScreenState extends State<ZaloNativeScreen> {
                 icon: const Icon(Icons.open_in_new_rounded, size: 20),
               ),
               IconButton(
+                tooltip: 'Chuẩn hóa giờ, dọn rác & sắp xếp lại toàn bộ tin đã lưu',
+                onPressed: () async {
+                  await c.scanLocalZaloFiles();
+                  final res = await c.sanitizeAndResortSavedMessages();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Đã chuẩn hóa: dọn ${res.removed} tin rác/trùng, sửa giờ & tên ${res.fixed} tin.',
+                        ),
+                        duration: const Duration(seconds: 4),
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.auto_fix_high_rounded, size: 20),
+              ),
+              IconButton(
                 tooltip: 'Làm mới trạng thái & tệp máy',
                 onPressed: () async {
                   await c.refreshAccessibilityStatus();
