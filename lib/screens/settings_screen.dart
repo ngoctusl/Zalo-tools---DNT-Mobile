@@ -3077,7 +3077,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   title: Text(
-                    'Tự động tải bản cập nhật mới',
+                    'Tự động tải phiên bản mới',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -3085,7 +3085,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Tự kiểm tra, tải ngầm gói cài đặt mới nhất và nhắc ấn cập nhật để cài đặt.',
+                    'Tự tải sẵn bản cập nhật ở nền và nhắc bạn ấn nút Cập nhật để cài đặt',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: AppTheme.textSecondary,
@@ -3153,7 +3153,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           : const Icon(Icons.refresh_rounded, size: 17),
                       label: Text(_checkingUpdate
                           ? 'Đang kiểm tra...'
-                          : 'Kiểm tra cập nhật'),
+                          : 'Kiểm tra phiên bản mới'),
                     ),
                     if (_latestUpdateInfo?.hasUpdate == true)
                       ValueListenableBuilder<AppUpdateDownloadState>(
@@ -3243,6 +3243,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? await AppUpdateService.instance.getDownloadedApkPath(
             info.latestVersion,
             expectedSize: info.apkSizeBytes,
+            expectedSha256: info.apkSha256,
           )
         : null;
     if (!mounted) return;
@@ -3266,6 +3267,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         context,
         info,
         preDownloadedPath: readyPath,
+      );
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Bạn đang sử dụng phiên bản mới nhất (v$kAppVersion).'),
+          duration: Duration(seconds: 2),
+        ),
       );
     }
   }

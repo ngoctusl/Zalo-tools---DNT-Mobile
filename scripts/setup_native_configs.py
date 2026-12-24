@@ -416,6 +416,211 @@ class MainActivity : FlutterActivity() {{
 
         fun isFlutterAttached(): Boolean = zaloNotifChannel != null
 
+        fun verifyApkIntegrityStatic(
+            context: Context,
+            path: String,
+            expectedSize: Long = 0L,
+            expectedSha256: String = ""
+        ): Map<String, Any> {{
+            val file = File(path)
+            if (!file.exists() || !file.isFile) {{
+                return mapOf("ok" to false, "reason" to "Tệp APK không tồn tại", "size" to 0L, "sha256" to "")
+            }}
+            val len = file.length()
+            val minApkBytes = 5L * 1024L * 1024L
+            if (len < minApkBytes) {{
+                return mapOf("ok" to false, "reason" to "Dung lượng APK quá nhỏ ($len bytes < 5MB)", "size" to len, "sha256" to "")
+            }}
+            if (expectedSize > 0L && len != expectedSize) {{
+                return mapOf("ok" to false, "reason" to "Sai dung lượng APK ($len != $expectedSize)", "size" to len, "sha256" to "")
+            }}
+            // Kiểm tra 4 byte đầu chữ ký ZIP/APK (PK\x03\x04)
+            try {{
+                val head = ByteArray(4)
+                java.io.FileInputStream(file).use {{ fis ->
+                    val n = fis.read(head)
+                    if (n < 4 || head[0] != 0x50.toByte() || head[1] != 0x4B.toByte() || head[2] != 0x03.toByte() || head[3] != 0x04.toByte()) {{
+                        return mapOf("ok" to false, "reason" to "Sai chữ ký đầu tệp ZIP/APK (PK 03 04)", "size" to len, "sha256" to "")
+                    }}
+                }}
+            }} catch (e: Exception) {{
+                return mapOf("ok" to false, "reason" to "Không đọc được header APK: ${{e.message}}", "size" to len, "sha256" to "")
+            }}
+
+            var actualSha = ""
+            val wantSha = expectedSha256.trim().removePrefix("sha256:").lowercase()
+            if (wantSha.length == 64) {{
+                try {{
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(65536)
+                    java.io.FileInputStream(file).use {{ fis ->
+                        while (true) {{
+                            val r = fis.read(buf)
+                            if (r <= 0) break
+                            md.update(buf, 0, r)
+                        }}
+                    }}
+                    actualSha = md.digest().joinToString("") {{ "%02x".format(it) }}
+                    if (!actualSha.equals(wantSha, ignoreCase = true)) {{
+                        return mapOf("ok" to false, "reason" to "Sai mã kiểm tra SHA-256", "size" to len, "sha256" to actualSha)
+                    }}
+                }} catch (e: Exception) {{
+                    return mapOf("ok" to false, "reason" to "Lỗi tính SHA-256: ${{e.message}}", "size" to len, "sha256" to "")
+                }}
+            }}
+
+            // Kiểm tra cấu trúc ZIP có AndroidManifest.xml
+            try {{
+                java.util.zip.ZipFile(file).use {{ zf ->
+                    if (zf.getEntry("AndroidManifest.xml") == null) {{
+                        return mapOf("ok" to false, "reason" to "Gói APK thiếu AndroidManifest.xml", "size" to len, "sha256" to actualSha)
+                    }}
+                }}
+            }} catch (e: Exception) {{
+                return mapOf("ok" to false, "reason" to "Cấu trúc ZIP/APK bị hỏng: ${{e.message}}", "size" to len, "sha256" to actualSha)
+            }}
+
+            // Kiểm tra Android PackageManager đọc được gói APK
+            try {{
+                val pkgInfo = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                if (pkgInfo == null) {{
+                    return mapOf("ok" to false, "reason" to "Android PackageManager không đọc được gói APK", "size" to len, "sha256" to actualSha)
+                }}
+            }} catch (e: Exception) {{
+                return mapOf("ok" to false, "reason" to "Lỗi xác thực gói APK: ${{e.message}}", "size" to len, "sha256" to actualSha)
+            }}
+
+            return mapOf("ok" to true, "reason" to "OK", "size" to len, "sha256" to actualSha)
+        }}
+
+        fun showUpdateProgressNotifStatic(
+            context: Context,
+            version: String,
+            percent: Int,
+            receivedBytes: Long,
+            totalBytes: Long
+        ) {{
+            try {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+                val chId = "zalo_dnt_app_update_progress_v1"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {{
+                    val ch = android.app.NotificationChannel(
+                        chId,
+                        "Tiến trình tải bản cập nhật",
+                        android.app.NotificationManager.IMPORTANCE_LOW
+                    ).apply {{
+                        description = "Hiển thị tiến trình tải ngầm bản cập nhật Zalo Tools"
+                        setSound(null, null)
+                        enableVibration(false)
+                    }}
+                    nm.createNotificationChannel(ch)
+                }}
+                val title = if (version.isNotEmpty()) "Đang tải Zalo Tools v$version..." else "Đang tải bản cập nhật..."
+                val body = if (totalBytes > 0L) {{
+                    val rMb = String.format(Locale.US, "%.1f", receivedBytes / (1024.0 * 1024.0))
+                    val tMb = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                    "${{percent.coerceIn(0, 100)}}% ($rMb / $tMb MB)"
+                }} else {{
+                    "Đang tải xuống..."
+                }}
+                val builder = androidx.core.app.NotificationCompat.Builder(context, chId)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setColor(0xFF0068FF.toInt())
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
+                    .setProgress(100, percent.coerceIn(0, 100), percent < 0)
+                nm.notify(99402, builder.build())
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun cancelUpdateProgressNotifStatic(context: Context) {{
+            try {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                nm?.cancel(99402)
+            }} catch (_: Exception) {{}}
+        }}
+
+        fun showUpdateReadyNotifStatic(
+            context: Context,
+            version: String,
+            path: String,
+            rawNotes: String = "",
+            sizeLabel: String = ""
+        ): Boolean {{
+            return try {{
+                cancelUpdateProgressNotifStatic(context)
+                val file = File(path)
+                if (!file.exists()) return false
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return false
+                val chId = "zalo_dnt_app_update_v2"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {{
+                    val ch = android.app.NotificationChannel(
+                        chId,
+                        "Cập nhật ứng dụng Zalo Tools",
+                        android.app.NotificationManager.IMPORTANCE_HIGH
+                    ).apply {{
+                        description = "Thông báo nổi khi đã tải xong phiên bản mới để chạm cài đặt ngay"
+                        enableVibration(true)
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    }}
+                    nm.createNotificationChannel(ch)
+                }}
+                val tapIntent = Intent(context, MainActivity::class.java).apply {{
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra("extra_install_apk_path", file.absolutePath)
+                    putExtra("extra_install_apk_version", version)
+                }}
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                }} else {{
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                }}
+                val pi = android.app.PendingIntent.getActivity(context, 99401, tapIntent, piFlags)
+                val titleTxt = if (version.isNotEmpty()) "Đã tải xong bản cập nhật v$version" else "Bản cập nhật mới đã sẵn sàng"
+                val previewLines = rawNotes
+                    .split("\\n")
+                    .map {{ it.trim() }}
+                    .filter {{ it.isNotEmpty() }}
+                    .take(3)
+                val firstLine = "Chạm để cài đặt ngay."
+                val expandedBody = if (previewLines.isNotEmpty()) {{
+                    "Chạm để cài đặt ngay.\\n" + previewLines.joinToString("\\n")
+                }} else {{
+                    "Chạm để cài đặt ngay."
+                }}
+                val subTxt = if (sizeLabel.isNotEmpty()) "Cập nhật mới • $sizeLabel" else "Cập nhật mới"
+                val notif = androidx.core.app.NotificationCompat.Builder(context, chId)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setColor(0xFF0068FF.toInt())
+                    .setSubText(subTxt)
+                    .setContentTitle(titleTxt)
+                    .setContentText(firstLine)
+                    .setStyle(
+                        androidx.core.app.NotificationCompat.BigTextStyle()
+                            .setBigContentTitle(titleTxt)
+                            .setSummaryText(subTxt)
+                            .bigText(expandedBody)
+                    )
+                    .setContentIntent(pi)
+                    .addAction(0, "Cài đặt ngay", pi)
+                    .setCategory(androidx.core.app.NotificationCompat.CATEGORY_STATUS)
+                    .setShowWhen(true)
+                    .setAutoCancel(true)
+                    .setDefaults(androidx.core.app.NotificationCompat.DEFAULT_ALL)
+                    .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
+                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                    .build()
+                nm.notify(99401, notif)
+                true
+            }} catch (_: Exception) {{
+                false
+            }}
+        }}
+
         fun enqueueTtsFromNative(
             text: String,
             volume: Float,
@@ -1042,8 +1247,27 @@ class MainActivity : FlutterActivity() {{
                 }} else if (call.method == "installApk") {{
                     val path = call.argument<String>("path") ?: ""
                     result.success(launchApkInstaller(path))
+                }} else if (call.method == "verifyApkIntegrity") {{
+                    val path = call.argument<String>("path") ?: ""
+                    val expectedSize = (call.argument<Number>("expectedSize"))?.toLong() ?: 0L
+                    val expectedSha256 = call.argument<String>("expectedSha256") ?: ""
+                    Thread {{
+                        val res = verifyApkIntegrityStatic(this, path, expectedSize, expectedSha256)
+                        mainHandler.post {{ result.success(res) }}
+                    }}.start()
+                }} else if (call.method == "showUpdateProgressNotification") {{
+                    val version = (call.argument<String>("version") ?: "").trim()
+                    val percent = (call.argument<Number>("percent"))?.toInt() ?: -1
+                    val receivedBytes = (call.argument<Number>("receivedBytes"))?.toLong() ?: 0L
+                    val totalBytes = (call.argument<Number>("totalBytes"))?.toLong() ?: 0L
+                    showUpdateProgressNotifStatic(this, version, percent, receivedBytes, totalBytes)
+                    result.success(true)
+                }} else if (call.method == "cancelUpdateProgressNotification") {{
+                    cancelUpdateProgressNotifStatic(this)
+                    result.success(true)
                 }} else if (call.method == "showUpdateReadyNotification") {{
                     try {{
+                        cancelUpdateProgressNotifStatic(this)
                         val version = (call.argument<String>("version") ?: "").trim()
                         val path = (call.argument<String>("path") ?: "").trim()
                         val rawNotes = (call.argument<String>("notes") ?: "").trim()
@@ -5087,7 +5311,338 @@ class ZaloKeepAliveService : Service() {{
         }} else {{
             startForeground(NOTIF_ID, notif)
         }}
+        ensureBgUpdateSchedulerStarted()
         return START_STICKY
+    }}
+
+    override fun onDestroy() {{
+        try {{ bgUpdateScheduler?.shutdownNow() }} catch (_: Exception) {{}}
+        bgUpdateScheduler = null
+        super.onDestroy()
+    }}
+
+    private var bgUpdateScheduler: java.util.concurrent.ScheduledExecutorService? = null
+
+    private fun ensureBgUpdateSchedulerStarted() {{
+        if (bgUpdateScheduler != null) return
+        try {{
+            val exec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+            bgUpdateScheduler = exec
+            exec.scheduleWithFixedDelay({{
+                try {{ runBackgroundUpdateCheck() }} catch (_: Exception) {{}}
+            }}, 90L, 4L * 60L * 60L, java.util.concurrent.TimeUnit.SECONDS)
+        }} catch (_: Exception) {{}}
+    }}
+
+    private fun compareSemVer(latest: String, current: String): Int {{
+        val re = Regex("(\\\\d+)\\\\.(\\\\d+)(?:\\\\.(\\\\d+))?")
+        val m1 = re.find(latest) ?: return 0
+        val m2 = re.find(current) ?: return 0
+        for (i in 1..3) {{
+            val a = m1.groupValues.getOrNull(i)?.toIntOrNull() ?: 0
+            val b = m2.groupValues.getOrNull(i)?.toIntOrNull() ?: 0
+            if (a != b) return a.compareTo(b)
+        }}
+        return 0
+    }}
+
+    private fun runBackgroundUpdateCheck() {{
+        val flutterPrefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        if (!flutterPrefs.getBoolean("flutter.zalo_ai_auto_update_enabled_v1", true)) return
+
+        val updateDir = java.io.File(filesDir, "updates")
+        if (!updateDir.exists()) updateDir.mkdirs()
+
+        // Tránh xung đột nếu foreground Flutter đang ghi tệp .apk.part (sửa trong 120s gần nhất)
+        val now = System.currentTimeMillis()
+        val activePart = updateDir.listFiles()?.any {{ f ->
+            f.isFile && f.name.endsWith(".apk.part") && (now - f.lastModified()) < 120_000L
+        }} == true
+        if (activePart) return
+
+        val currentVer = try {{
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+        }} catch (_: Exception) {{ "0.0.0" }}
+
+        val owner = "ngoctusl"
+        val repo = "Zalo-tools---DNT-Mobile"
+        val savedEtag = flutterPrefs.getString("flutter.zalo_ai_update_etag_v1", null)
+        val savedJsonStr = flutterPrefs.getString("flutter.zalo_ai_update_json_v1", null)
+
+        var latestVer = ""
+        var apkUrl = ""
+        var expectedSize = 0L
+        var expectedSha256 = ""
+        var releaseNotes = ""
+
+        try {{
+            val apiUrl = java.net.URL("https://api.github.com/repos/$owner/$repo/releases/latest")
+            val conn = (apiUrl.openConnection() as java.net.HttpURLConnection).apply {{
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "ZaloToolsDNT/$currentVer")
+                if (!savedEtag.isNullOrBlank() && !savedJsonStr.isNullOrBlank()) {{
+                    setRequestProperty("If-None-Match", savedEtag)
+                }}
+            }}
+            val code = conn.responseCode
+            var jsonBody: String? = null
+            if (code == 304 && !savedJsonStr.isNullOrBlank()) {{
+                jsonBody = savedJsonStr
+            }} else if (code == 200) {{
+                jsonBody = conn.inputStream.bufferedReader().use {{ it.readText() }}
+                val newEtag = conn.getHeaderField("ETag")
+                flutterPrefs.edit()
+                    .apply {{
+                        if (!newEtag.isNullOrBlank()) putString("flutter.zalo_ai_update_etag_v1", newEtag)
+                        putString("flutter.zalo_ai_update_json_v1", jsonBody)
+                    }}
+                    .apply()
+            }} else if (code == 403 || code == 429) {{
+                // Dự phòng khi gặp 403/Rate Limit: gọi /releases/latest với followRedirects=false
+                val webConn = (java.net.URL("https://github.com/$owner/$repo/releases/latest").openConnection() as java.net.HttpURLConnection).apply {{
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    setRequestProperty("User-Agent", "ZaloToolsDNT/$currentVer")
+                }}
+                val loc = webConn.getHeaderField("Location") ?: ""
+                webConn.disconnect()
+                val tagM = Regex("/releases/tag/[vV]?(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)").find(loc)
+                if (tagM != null) {{
+                    latestVer = tagM.groupValues[1]
+                    apkUrl = "https://github.com/$owner/$repo/releases/download/v$latestVer/Zalo-Tools-DNT-v$latestVer-Android.apk"
+                    try {{
+                        val headConn = (java.net.URL(apkUrl).openConnection() as java.net.HttpURLConnection).apply {{
+                            requestMethod = "HEAD"
+                            instanceFollowRedirects = true
+                            connectTimeout = 15000
+                            readTimeout = 15000
+                            setRequestProperty("User-Agent", "ZaloToolsDNT/$currentVer")
+                        }}
+                        if (headConn.responseCode in 200..299) {{
+                            expectedSize = headConn.contentLengthLong.coerceAtLeast(0L)
+                        }}
+                        headConn.disconnect()
+                    }} catch (_: Exception) {{}}
+                }}
+            }}
+            conn.disconnect()
+
+            if (!jsonBody.isNullOrBlank()) {{
+                val obj = org.json.JSONObject(jsonBody)
+                val tag = obj.optString("tag_name", "").trim()
+                val m = Regex("(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)").find(tag)
+                latestVer = m?.groupValues?.get(1) ?: tag.removePrefix("v").removePrefix("V")
+                releaseNotes = obj.optString("body", "")
+                val assets = obj.optJSONArray("assets")
+                if (assets != null) {{
+                    for (i in 0 until assets.length()) {{
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "")
+                        if (name.lowercase().endsWith(".apk")) {{
+                            apkUrl = a.optString("browser_download_url", "")
+                            expectedSize = a.optLong("size", 0L)
+                            val dig = a.optString("digest", "").trim()
+                            if (dig.lowercase().startsWith("sha256:")) {{
+                                val h = dig.substring(7).trim()
+                                if (h.length == 64) expectedSha256 = h
+                            }}
+                            break
+                        }}
+                    }}
+                }}
+            }}
+        }} catch (_: Exception) {{
+            return
+        }}
+
+        if (latestVer.isBlank() || apkUrl.isBlank() || compareSemVer(latestVer, currentVer) <= 0) return
+
+        val safeVer = latestVer.replace(Regex("[^0-9A-Za-z._-]"), "_")
+        val outFile = java.io.File(updateDir, "zalo_tools_dnt_v$safeVer.apk")
+        val tmpFile = java.io.File(updateDir, "zalo_tools_dnt_v$safeVer.apk.part")
+
+        // Kiểm tra lại file .apk đã lưu sẵn trước khi báo sẵn sàng cài
+        if (outFile.exists()) {{
+            val check = MainActivity.verifyApkIntegrityStatic(this, outFile.absolutePath, expectedSize, expectedSha256)
+            if (check["ok"] == true) {{
+                val sizeLbl = String.format(Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
+                MainActivity.showUpdateReadyNotifStatic(this, latestVer, outFile.absolutePath, releaseNotes, sizeLbl)
+                return
+            }} else {{
+                try {{ outFile.delete() }} catch (_: Exception) {{}}
+            }}
+        }}
+
+        // Dọn các file .apk bản cũ
+        updateDir.listFiles()?.forEach {{ f ->
+            if (f.isFile && f.name.endsWith(".apk") && f.name != outFile.name) {{
+                try {{ f.delete() }} catch (_: Exception) {{}}
+            }}
+        }}
+
+        // Tải an toàn: Atomic .part + Range Resume + Fail-Fast Header/Magic/Overflow + Streaming SHA-256 + 3x clean retry
+        for (attempt in 0 until 3) {{
+            var conn: java.net.HttpURLConnection? = null
+            try {{
+                var existing = if (tmpFile.exists()) tmpFile.length() else 0L
+                if (existing > 0L) {{
+                    var validPartHead = false
+                    if (existing >= 4L && (expectedSize <= 0L || existing < expectedSize)) {{
+                        try {{
+                            val h = ByteArray(4)
+                            java.io.FileInputStream(tmpFile).use {{ fis ->
+                                if (fis.read(h) == 4 && h[0] == 0x50.toByte() && h[1] == 0x4B.toByte() && h[2] == 0x03.toByte() && h[3] == 0x04.toByte()) {{
+                                    validPartHead = true
+                                }}
+                            }}
+                        }} catch (_: Exception) {{}}
+                    }}
+                    if (!validPartHead) {{
+                        try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                        existing = 0L
+                    }}
+                }}
+
+                conn = (java.net.URL(apkUrl).openConnection() as java.net.HttpURLConnection).apply {{
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 25000
+                    readTimeout = 45000
+                    setRequestProperty("User-Agent", "ZaloToolsDNT/$currentVer")
+                    if (existing > 0L) {{
+                        setRequestProperty("Range", "bytes=$existing-")
+                    }}
+                }}
+                val code = conn.responseCode
+                if (code == 416) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    conn.disconnect()
+                    Thread.sleep(1500L)
+                    continue
+                }}
+                if (code !in 200..299) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    conn.disconnect()
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                val ctype = (conn.contentType ?: "").lowercase()
+                if (ctype.startsWith("text/") || ctype.contains("application/json")) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    conn.disconnect()
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                val isResume = (code == 206 && existing > 0L)
+                if (!isResume && existing > 0L) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    existing = 0L
+                }}
+                val respLen = conn.contentLengthLong
+                if (expectedSize > 0L && respLen > 0L && (existing + respLen) != expectedSize) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    conn.disconnect()
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                val totalTarget = if (expectedSize > 0L) expectedSize else if (respLen > 0L) (existing + respLen) else 0L
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                if (isResume && existing > 0L) {{
+                    val preBuf = ByteArray(65536)
+                    java.io.FileInputStream(tmpFile).use {{ fis ->
+                        while (true) {{
+                            val r = fis.read(preBuf)
+                            if (r <= 0) break
+                            md.update(preBuf, 0, r)
+                        }}
+                    }}
+                }}
+
+                var received = existing
+                var checkedHead = isResume
+                var lastNotifMs = 0L
+                val buf = ByteArray(65536)
+                var aborted = false
+
+                conn.inputStream.use {{ inp ->
+                    java.io.FileOutputStream(tmpFile, isResume).use {{ fos ->
+                        while (true) {{
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            if (!checkedHead) {{
+                                checkedHead = true
+                                val isPk = n >= 4 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() && buf[2] == 0x03.toByte() && buf[3] == 0x04.toByte()
+                                if (!isPk) {{
+                                    aborted = true
+                                    break
+                                }}
+                            }}
+                            received += n
+                            if (expectedSize > 0L && received > expectedSize) {{
+                                aborted = true
+                                break
+                            }}
+                            md.update(buf, 0, n)
+                            fos.write(buf, 0, n)
+                            val tNow = System.currentTimeMillis()
+                            if (tNow - lastNotifMs >= 700L) {{
+                                lastNotifMs = tNow
+                                val pct = if (totalTarget > 0L) ((received * 100L) / totalTarget).toInt().coerceIn(0, 100) else -1
+                                MainActivity.showUpdateProgressNotifStatic(this, latestVer, pct, received, totalTarget)
+                            }}
+                        }}
+                        fos.flush()
+                    }}
+                }}
+                conn.disconnect()
+
+                if (aborted) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    MainActivity.cancelUpdateProgressNotifStatic(this)
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                val streamSha = md.digest().joinToString("") {{ "%02x".format(it) }}
+                if (expectedSha256.length == 64 && !streamSha.equals(expectedSha256, ignoreCase = true)) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    MainActivity.cancelUpdateProgressNotifStatic(this)
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                val check = MainActivity.verifyApkIntegrityStatic(this, tmpFile.absolutePath, expectedSize, expectedSha256)
+                if (check["ok"] != true) {{
+                    try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                    MainActivity.cancelUpdateProgressNotifStatic(this)
+                    Thread.sleep(if (attempt == 0) 1500L else 3000L)
+                    continue
+                }}
+
+                if (outFile.exists()) try {{ outFile.delete() }} catch (_: Exception) {{}}
+                if (tmpFile.renameTo(outFile)) {{
+                    val sizeLbl = String.format(Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
+                    MainActivity.showUpdateReadyNotifStatic(this, latestVer, outFile.absolutePath, releaseNotes, sizeLbl)
+                    return
+                }}
+            }} catch (_: Exception) {{
+                try {{ conn?.disconnect() }} catch (_: Exception) {{}}
+                try {{ tmpFile.delete() }} catch (_: Exception) {{}}
+                MainActivity.cancelUpdateProgressNotifStatic(this)
+                if (attempt < 2) {{
+                    try {{ Thread.sleep(if (attempt == 0) 1500L else 3000L) }} catch (_: Exception) {{}}
+                }}
+            }}
+        }}
+        MainActivity.cancelUpdateProgressNotifStatic(this)
     }}
 }}
 

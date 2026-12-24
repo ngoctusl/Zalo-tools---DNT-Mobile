@@ -71,6 +71,7 @@ class _ZaloWebScreenState extends State<ZaloWebScreen> {
     final readyPath = await svc.getDownloadedApkPath(
       info.latestVersion,
       expectedSize: info.apkSizeBytes,
+      expectedSha256: info.apkSha256,
     );
     if (!mounted) return;
     if (readyPath == null && info.hasApkAsset) {
