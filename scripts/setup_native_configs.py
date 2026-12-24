@@ -4724,6 +4724,7 @@ import android.os.IBinder
 import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 import org.json.JSONObject
 
 class ZaloKeepAliveService : Service() {{
@@ -5470,7 +5471,7 @@ class ZaloKeepAliveService : Service() {{
         if (outFile.exists()) {{
             val check = MainActivity.verifyApkIntegrityStatic(this, outFile.absolutePath, expectedSize, expectedSha256)
             if (check["ok"] == true) {{
-                val sizeLbl = String.format(Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
+                val sizeLbl = String.format(java.util.Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
                 MainActivity.showUpdateReadyNotifStatic(this, latestVer, outFile.absolutePath, releaseNotes, sizeLbl)
                 return
             }} else {{
@@ -5629,7 +5630,7 @@ class ZaloKeepAliveService : Service() {{
 
                 if (outFile.exists()) try {{ outFile.delete() }} catch (_: Exception) {{}}
                 if (tmpFile.renameTo(outFile)) {{
-                    val sizeLbl = String.format(Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
+                    val sizeLbl = String.format(java.util.Locale.US, "%.1f MB", outFile.length() / (1024.0 * 1024.0))
                     MainActivity.showUpdateReadyNotifStatic(this, latestVer, outFile.absolutePath, releaseNotes, sizeLbl)
                     return
                 }}
