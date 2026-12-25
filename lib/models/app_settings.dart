@@ -485,7 +485,7 @@ class AppSettings {
     this.simulateZaloBubbleAfterReply = true,
     this.globalKnowledgeFiles = const [],
     this.autoSaveZaloFileMode = AutoSaveZaloFileMode.relevantAndOfficialDocs,
-    this.minNotifyImportance = MessageNotifyThreshold.all,
+    this.minNotifyImportance = MessageNotifyThreshold.mediumAndHigh,
     this.themeMode = AppThemeMode.system,
   });
 

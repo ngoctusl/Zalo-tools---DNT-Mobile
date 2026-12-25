@@ -1,3 +1,4 @@
-Phiên bản 2.5.66:
-- Sửa lỗi biên dịch thiếu khai báo Locale trong dịch vụ chạy nền cập nhật tự động.
-- Giữ trọn hệ thống Tự cập nhật chuẩn 4 lớp: chống giới hạn 403 bằng ETag cache và dự phòng chuyển hướng, tải nối tiếp nguyên tử vào bộ nhớ bền vững kèm kiểm tra chữ ký tệp và SHA-256 trong luồng, xác thực toàn vẹn gói APK và thông báo cài đặt một chạm.
+Phiên bản 2.5.67:
+- Nâng cấp trí tuệ bộ lọc cá nhân 2 tầng cho AI: yêu cầu AI lập luận nguyên nhân liên quan trước khi chấm điểm, nhận diện chính xác tin giao cho người/lớp/tổ khác, cuộc trao đổi riêng giữa thành viên khác và tin báo đã xong của người khác.
+- Chặn triệt để tin không liên quan và tin xã giao ngắn trong nhóm (ok, vâng, cảm ơn, sticker...) không còn lọt vào thông báo, đọc giọng nói hay mục Việc & Hẹn, kể cả với tài liệu đính kèm không liên quan.
+- Nâng ngưỡng thông báo mặc định sang Từ Trung bình trở lên để tránh làm phiền bởi tin xã giao.

@@ -2804,12 +2804,11 @@ class AppController extends ChangeNotifier {
     final matchedTarget = matchedIdx >= 0 ? targets[matchedIdx] : null;
     final isGrp = matchedTarget?.isGroup ?? true;
     final srcQuote = isGrp ? 'Nhóm "$targetName"' : '"$targetName"';
+    final hasSpokenReplyPre = spokenReplySuffix.trim().isNotEmpty;
     if (settings.strictPersonalFilter &&
-        settings.hasUserProfile &&
         !isRelevantToUser &&
-        newTasks.isEmpty &&
-        newReminders.isEmpty) {
-      statusLog = '$srcQuote: tin không liên quan trực tiếp đến bạn (đã bỏ qua báo thức).';
+        !hasSpokenReplyPre) {
+      statusLog = '$srcQuote: tin không liên quan trực tiếp đến bạn (đã lọc bỏ khỏi thông báo).';
       notifyListeners();
       return;
     }
@@ -2830,6 +2829,17 @@ class AppController extends ChangeNotifier {
     final hasSpokenReply = spokenReplySuffix.trim().isNotEmpty;
     final threshold =
         matchedTarget?.minNotifyImportance ?? settings.minNotifyImportance;
+    if (isGrp &&
+        settings.strictPersonalFilter &&
+        effectiveImportance == MessageImportance.low &&
+        newTasks.isEmpty &&
+        newReminders.isEmpty &&
+        !hasSpokenReply) {
+      statusLog =
+          '$srcQuote: tin xã giao mức Thấp trong nhóm (đã tự động bỏ qua thông báo).';
+      notifyListeners();
+      return;
+    }
     if (!threshold.allows(effectiveImportance) && !hasSpokenReply) {
       statusLog =
           '$srcQuote: tin mức ${effectiveImportance.shortLabel} (dưới ngưỡng "${threshold.shortLabel}", bỏ qua thông báo).';

@@ -306,14 +306,65 @@ class AiService {
         '- Khi soạn "suggestedReply", BẮT BUỘC dùng đúng cách xưng hô, giọng điệu, cấp bậc và góc nhìn phù hợp với hồ sơ/vai trò này.');
     if (settings.strictPersonalFilter) {
       buf.writeln(
-          '- Đánh giá "isRelevantToUser": đặt true CHỈ KHI nội dung liên quan trực tiếp đến người dùng (nhắc tên/biệt danh, trùng chức vụ/lớp/môn/tổ/ban kiêm nhiệm/thông tin khác ở trên) HOẶC là thông báo chung áp dụng cho toàn thể/cả nhóm (@All, mọi người, tất cả thành viên).');
+          '- LẬP LUẬN TRƯỚC KHI CHẤM "isRelevantToUser" (điền ngắn vào "relevanceReason"):');
       buf.writeln(
-          '- Nếu nội dung CHỈ giao việc, nhắc lịch hoặc gọi đích danh người khác, lớp khác, tổ/ban khác không khớp với hồ sơ của Tôi: BẮT BUỘC đặt "isRelevantToUser": false, để "tasks": [], "extractedTasks": [], "reminders": [] và "voiceSummary": "" để không tạo báo thức hay đọc giọng nói làm phiền.');
+          '  + CHỈ đặt "isRelevantToUser": true khi: (1) nhắc trực tiếp tên/biệt danh/@tag/chức vụ/lớp/môn/tổ/ban kiêm nhiệm của Tôi; HOẶC (2) là thông báo/chỉ đạo/lịch họp/hạn nộp thực sự áp dụng cho TOÀN THỂ nhóm (@All, tất cả thành viên, toàn trường) mà Tôi phải thực hiện; HOẶC (3) chat cá nhân 1-1 có câu hỏi/công việc/thông tin thực chất.');
+      buf.writeln(
+          '  + BẮT BUỘC đặt "isRelevantToUser": false (và để "tasks": [], "extractedTasks": [], "reminders": [], "voiceSummary": "") khi: (a) chỉ nhắc/giao việc/nhắc lịch cho người khác, lớp khác, môn khác, tổ/ban khác không khớp hồ sơ của Tôi; (b) 2 thành viên khác trong nhóm đang trao đổi riêng với nhau; (c) tin xã giao, xác nhận ngắn, cảm ơn, chúc mừng, sticker/emoji ("ok", "vâng", "dạ", "cảm ơn", "đã nhận", "nhất trí", "👍"); (d) thành viên khác báo họ đã xong việc ("em nộp rồi", "lớp khác đã ký").');
     } else {
       buf.writeln(
           '- Ưu tiên trích xuất các công việc, lịch hẹn và tóm tắt liên quan đến hồ sơ/vai trò trên hoặc áp dụng chung cho cả nhóm.');
     }
     return buf.toString();
+  }
+
+  static bool? _parseStrictRelevanceBool(dynamic raw) {
+    if (raw is bool) return raw;
+    if (raw is String) {
+      final low = raw.trim().toLowerCase();
+      if (low == 'true' || low == '1' || low == 'yes') return true;
+      if (low == 'false' || low == '0' || low == 'no') return false;
+    }
+    return null;
+  }
+
+  static final RegExp _socialOnlyRegex = RegExp(
+    r'^(ok|oke|okay|okie|uk|uh|uhm|ừ|ừm|vâng|dạ|dạ vâng|vâng ạ|dạ ạ|rồi|rồi ạ|đã nhận|đã rõ|rõ rồi|nhất trí|đồng ý|cảm ơn|cám ơn|cảm ơn ạ|thanks|thank you|tks|tk|ty|chúc mừng|tuyệt vời|hay quá|đẹp quá|haha|hihi|kaka|hjhj|like|đã thả cảm xúc|đã bày tỏ cảm xúc|sticker|nhãn dán|biểu cảm|[\s\.,!~\-\+\?👍👌❤️♥️🙏🎉👏😊😄😁😂🤣😍🥰🤝✅💯🔥]+)+$',
+    caseSensitive: false,
+  );
+
+  static bool _isPureSocialChatterBatch(
+    List<ZaloMessage> messages, {
+    required bool isGroup,
+    required AppSettings settings,
+  }) {
+    if (!isGroup || messages.isEmpty) return false;
+    final incoming = messages.where((m) => !m.isSelf).toList();
+    if (incoming.isEmpty) return false;
+
+    final userTokens = <String>[];
+    for (final raw in [settings.userFullName, settings.userAliases]) {
+      for (final part in raw.split(RegExp(r'[,;/|]'))) {
+        final f = _foldVietnamese(part).trim();
+        if (f.length >= 2) userTokens.add(f);
+      }
+    }
+
+    for (final m in incoming) {
+      if (m.attachments.isNotEmpty) return false;
+      final txt = m.text.trim();
+      if (txt.isEmpty) continue;
+      if (txt.contains('?') || txt.contains('@all') || txt.contains('@All')) {
+        return false;
+      }
+      final folded = _foldVietnamese(txt);
+      for (final tok in userTokens) {
+        if (folded.contains(tok)) return false;
+      }
+      if (txt.length > 36) return false;
+      if (!_socialOnlyRegex.hasMatch(txt)) return false;
+    }
+    return true;
   }
 
   static String _foldVietnamese(String input) {
@@ -861,8 +912,9 @@ $transcript
 
 Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng cấu trúc sau:
 {
-  "isRelevantToUser": true,
-  "importance": "high | medium | low (high = việc gấp, lịch họp, hạn nộp, chỉ đạo trực tiếp hoặc công văn quan trọng; medium = thông báo/công việc thường hoặc trao đổi có thông tin hữu ích; low = trò chuyện xã giao, hỏi thăm, cảm ơn, tin không khẩn cấp)",
+  "relevanceReason": "Giải thích ngắn gọn 1 câu vì sao đoạn tin này liên quan hay KHÔNG liên quan trực tiếp đến Tôi",
+  "isRelevantToUser": false,
+  "importance": "high | medium | low (high = việc gấp, lịch họp, hạn nộp, chỉ đạo trực tiếp hoặc công văn quan trọng liên quan đến Tôi/toàn nhóm; medium = thông báo/công việc thường liên quan; low = trò chuyện xã giao, hỏi thăm, cảm ơn, xác nhận ngắn, việc của người khác)", 
   "summary": "Tóm tắt ngắn gọn nội dung chính của các tin nhắn bằng tiếng Việt (2-4 câu)",
   "voiceSummary": "CHỈ tóm tắt ngắn gọn nội dung thực sự có ý nghĩa bằng tiếng Việt (1-2 câu tự nhiên). TUYỆT ĐỐI KHÔNG đọc tên file, tên văn bản dài, số ký hiệu công văn (như 123/CV-PGD), đuôi .pdf/.docx/.xlsx/.jpg, link URL, ký tự đặc biệt hay emoji; tự viết rõ chữ viết tắt (GV->giáo viên, BGH->ban giám hiệu, Đ/c->đồng chí, ko->không) và bỏ ký hiệu lạ sau tên người (Mb/Gv). ${!generateAutoReply ? 'Mục này KHÔNG bật tự trả lời: TUYỆT ĐỐI KHÔNG viết hay nhắc bất kỳ câu trả lời gợi ý nào (không nói \"trả lời như sau\", \"đề xuất trả lời\"). ' : ''}Nếu tin nhắn chỉ là xã giao/vô nghĩa (ok, vâng, cảm ơn, sticker, ảnh không rõ nội dung) thì BẮT BUỘC để chuỗi rỗng \"\". LUÔN gọi chủ máy là \"bạn\", báo gọn từ ${isGroup ? 'nhóm $targetName' : '$targetName (không gọi là nhóm)'}.",
   "tasks": [
@@ -1000,11 +1052,22 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     final suggestedReply =
         parsedReplies.isNotEmpty ? parsedReplies.first.replyText : null;
 
-    final isRelevant = decoded['isRelevantToUser'] is bool
-        ? decoded['isRelevantToUser'] as bool
-        : true;
-    final suppressNonPersonal =
-        settings.strictPersonalFilter && settings.hasUserProfile && !isRelevant;
+    final parsedImportance = _parseMessageImportance(decoded['importance']);
+    final pureSocial = _isPureSocialChatterBatch(
+      messages,
+      isGroup: isGroup,
+      settings: settings,
+    );
+    final rawRel = _parseStrictRelevanceBool(decoded['isRelevantToUser']);
+    var isRelevant = rawRel ??
+        !(isGroup &&
+            parsedImportance == MessageImportance.low &&
+            tasks.isEmpty &&
+            reminders.isEmpty);
+    if (pureSocial) {
+      isRelevant = false;
+    }
+    final suppressNonPersonal = settings.strictPersonalFilter && !isRelevant;
     final filteredTasks = suppressNonPersonal ? <WorkTask>[] : tasks;
 
     // Tự động tạo lịch hẹn & báo thức cho mọi cuộc họp / công việc có mốc ngày giờ sắp tới nếu AI bỏ sót
@@ -1055,8 +1118,10 @@ Yêu cầu trả về JSON thuần (không bọc markdown ```json) theo đúng c
     final filteredReminders =
         suppressNonPersonal ? <ReminderItem>[] : combinedReminders;
 
-    var msgImportance = _parseMessageImportance(decoded['importance']);
-    if (filteredTasks.any((t) => t.priority == TaskPriority.high) ||
+    var msgImportance = pureSocial ? MessageImportance.low : parsedImportance;
+    if (suppressNonPersonal) {
+      msgImportance = MessageImportance.low;
+    } else if (filteredTasks.any((t) => t.priority == TaskPriority.high) ||
         filteredReminders.any((r) => r.isUrgent)) {
       msgImportance = MessageImportance.high;
     }
@@ -1179,7 +1244,8 @@ Thời gian hiện tại: $nowCtx.
 Phân tích file đính kèm "${payload.fileName}" được gửi từ ${isGroup ? 'nhóm Zalo "$targetName"' : 'tin nhắn cá nhân Zalo của "$targetName"'}.$roleHint
 Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
 {
-  "isRelevantToUser": true,
+  "relevanceReason": "Giải thích ngắn gọn 1 câu vì sao tài liệu này liên quan hay KHÔNG liên quan trực tiếp đến Tôi",
+  "isRelevantToUser": false,
   "isOfficialDocument": true,
   "importance": "high | medium | low (high = công văn khẩn, lịch họp, hạn nộp, chỉ đạo quan trọng; medium = tài liệu công việc/thông báo thường; low = ảnh/tệp giải trí, xã giao không quan trọng)",
   "summary": "Tóm tắt nội dung chính của tài liệu bằng tiếng Việt (3-5 câu). Đặt isOfficialDocument = true nếu đây là công văn, văn bản hành chính, quyết định, thông báo, kế hoạch, báo cáo, quy định, thời khóa biểu, danh sách hoặc bảng dữ liệu; đặt false nếu chỉ là ảnh thường/trò chuyện không phải tài liệu",
@@ -1214,9 +1280,8 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
     final summary = decoded['summary']?.toString() ?? callResult.text;
     final voiceSummary = (decoded['voiceSummary']?.toString() ?? '').trim();
 
-    final isRelevant = decoded['isRelevantToUser'] is bool
-        ? decoded['isRelevantToUser'] as bool
-        : true;
+    final isRelevant =
+        _parseStrictRelevanceBool(decoded['isRelevantToUser']) ?? !isGroup;
     final lowerFile = payload.fileName.toLowerCase();
     final docExtHeuristic = lowerFile.endsWith('.pdf') ||
         lowerFile.endsWith('.docx') ||
@@ -1232,12 +1297,14 @@ Hãy trả về JSON thuần (không bọc markdown ```json) theo cấu trúc:
         (decoded['extractedTasks'] as List<dynamic>? ?? [])
             .map((e) => e.toString())
             .toList();
-    final suppressNonPersonal =
-        settings.strictPersonalFilter && settings.hasUserProfile && !isRelevant;
+    final suppressNonPersonal = settings.strictPersonalFilter && !isRelevant;
 
-    var fileImportance = _parseMessageImportance(decoded['importance']);
-    if (reminders.any((r) => r.isUrgent) ||
-        (isOfficialDoc && rawExtractedTasks.isNotEmpty)) {
+    var fileImportance = suppressNonPersonal
+        ? MessageImportance.low
+        : _parseMessageImportance(decoded['importance']);
+    if (!suppressNonPersonal &&
+        (reminders.any((r) => r.isUrgent) ||
+            (isOfficialDoc && rawExtractedTasks.isNotEmpty))) {
       fileImportance = MessageImportance.high;
     }
 
