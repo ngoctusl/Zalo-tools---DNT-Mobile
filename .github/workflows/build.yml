@@ -38,6 +38,8 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Configure Gradle Maven-first repositories
         run: |
@@ -68,6 +70,13 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Detect Flutter SDK version
+        id: flutter_ver
+        run: |
+          FVER=$(flutter --version --machine | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('frameworkVersion','unknown'))")
+          echo "ver=$FVER" >> "$GITHUB_OUTPUT"
+          echo "Flutter SDK version: $FVER"
+
       - name: Cache Pub packages
         uses: actions/cache@v4
         with:
@@ -76,22 +85,63 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pub-
 
-      - name: Generate platform files
+      - name: Cache Flutter Android Gradle skeleton
+        id: android_skel
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/gradlew
+            android/gradlew.bat
+            android/gradle
+            android/settings.gradle
+            android/settings.gradle.kts
+            android/build.gradle
+            android/build.gradle.kts
+            android/app/build.gradle
+            android/app/build.gradle.kts
+            android/app/src/main/res/values/styles.xml
+            android/app/src/main/res/values-night/styles.xml
+            android/app/src/main/res/drawable/launch_background.xml
+            android/app/src/main/res/drawable-v21/launch_background.xml
+          key: ${{ runner.os }}-android-skel-${{ steps.flutter_ver.outputs.ver }}-v1
+
+      - name: Generate Android Gradle skeleton (cache miss only)
+        if: steps.android_skel.outputs.cache-hit != 'true'
         run: |
-          flutter create --org com.dnt.zalowatch --project-name zalo_ai_assistant --platforms=android .
-          rm -rf test
+          TMP_SKEL=/tmp/flutter_android_skel
+          rm -rf "$TMP_SKEL"
+          mkdir -p "$TMP_SKEL"
+          flutter create --org com.dnt.zalowatch --project-name zalo_ai_assistant --platforms=android "$TMP_SKEL"
+          for item in gradlew gradlew.bat gradle settings.gradle settings.gradle.kts build.gradle build.gradle.kts; do
+            if [ -e "$TMP_SKEL/android/$item" ]; then
+              cp -r "$TMP_SKEL/android/$item" "android/$item"
+            fi
+          done
+          for item in build.gradle build.gradle.kts; do
+            if [ -e "$TMP_SKEL/android/app/$item" ]; then
+              cp "$TMP_SKEL/android/app/$item" "android/app/$item"
+            fi
+          done
+          for rel in values/styles.xml values-night/styles.xml drawable/launch_background.xml drawable-v21/launch_background.xml; do
+            if [ -e "$TMP_SKEL/android/app/src/main/res/$rel" ]; then
+              mkdir -p "android/app/src/main/res/$(dirname "$rel")"
+              cp "$TMP_SKEL/android/app/src/main/res/$rel" "android/app/src/main/res/$rel"
+            fi
+          done
+          chmod +x android/gradlew || true
+          rm -rf "$TMP_SKEL"
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Configure Android & patch pub-cache
+      - name: Configure Android Gradle & patch pub-cache
         run: python3 scripts/setup_native_configs.py
 
       - name: Build Android Release APK (arm64-v8a 64-bit)
         run: |
           for attempt in 1 2 3; do
             echo "Build attempt $attempt/3..."
-            if flutter build apk --release --target-platform android-arm64 --no-pub; then
+            if flutter build apk --release --target-platform android-arm64 --no-pub --android-skip-build-dependency-validation; then
               exit 0
             fi
             echo "Build failed, clearing failed Gradle Kotlin metadata & waiting 25s before retry..."
@@ -106,6 +156,7 @@ jobs:
       - name: Publish GitHub Release (direct .apk, no zip)
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: v${{ steps.meta.outputs.version }}
           name: Zalo Tools - DNT v${{ steps.meta.outputs.version }}
           make_latest: true

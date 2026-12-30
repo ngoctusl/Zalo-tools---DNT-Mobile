@@ -1,4 +1,3 @@
-Phiên bản 2.5.67:
-- Nâng cấp trí tuệ bộ lọc cá nhân 2 tầng cho AI: yêu cầu AI lập luận nguyên nhân liên quan trước khi chấm điểm, nhận diện chính xác tin giao cho người/lớp/tổ khác, cuộc trao đổi riêng giữa thành viên khác và tin báo đã xong của người khác.
-- Chặn triệt để tin không liên quan và tin xã giao ngắn trong nhóm (ok, vâng, cảm ơn, sticker...) không còn lọt vào thông báo, đọc giọng nói hay mục Việc & Hẹn, kể cả với tài liệu đính kèm không liên quan.
-- Nâng ngưỡng thông báo mặc định sang Từ Trung bình trở lên để tránh làm phiền bởi tin xã giao.
+Phiên bản 2.5.68:
+- Tối ưu mạnh tốc độ đóng gói GitHub Actions: tách sẵn toàn bộ mã Android Kotlin, XML, biểu tượng, khóa ký số và cấu hình Gradle vào thư mục android/, cache khung Gradle theo phiên bản Flutter để bỏ qua bước tạo lại dự án.
+- Tắt R8 minify/shrinkResources và Android Lint khi đóng gói Release, bật Gradle Daemon, UseParallelGC, vfs.watch=false và Kotlin in-process để rút ngắn đáng kể thời gian build mà vẫn giữ nguyên 100% tính năng và chữ ký cập nhật đè.
